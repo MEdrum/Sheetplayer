@@ -2,6 +2,9 @@ interface Stem {
   media: HTMLAudioElement;
   source: MediaElementAudioSourceNode;
   gain: GainNode;
+  meter: AnalyserNode;
+  samples: Float32Array<ArrayBuffer>;
+  loudness: number;
   ready: Promise<void>;
   level: number;
   lastSeek: number;
@@ -18,6 +21,7 @@ export class RecordedVoiceEngine {
   private abort = new AbortController();
   private active = false;
   private lastTick = 0;
+  private nextMeterAt = 0;
 
   constructor(private reportError: (message: string) => void) {}
 
@@ -43,9 +47,11 @@ export class RecordedVoiceEngine {
     const source = context.createMediaElementSource(media);
     const gain = context.createGain();
     gain.gain.value = 0;
-    source.connect(gain).connect(context.destination);
+    const meter = context.createAnalyser();
+    meter.fftSize = 4096;
+    source.connect(meter).connect(gain).connect(context.destination);
     const stem: Stem = {
-      media, source, gain, level: 0, lastSeek: -Infinity, starting: false,
+      media, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0, lastSeek: -Infinity, starting: false,
       ready: this.waitForMedia(media, voice).catch((error) => {
         if (this.tracks.get(voice) === stem) {
           this.tracks.delete(voice);
@@ -81,14 +87,25 @@ export class RecordedVoiceEngine {
     });
   }
 
-  synchronize(seconds: number, tick: number, speed: number, levels: Record<string, number>, seek: boolean): void {
+  synchronize(seconds: number, tick: number, speed: number, levels: Record<string, number>, output: number, seek: boolean): void {
     const context = this.context;
     if (!context || context.state !== "running") return;
     const forced = !this.active || seek || tick < this.lastTick;
     this.active = true;
     this.lastTick = tick;
-    this.mix(levels);
     const now = context.currentTime;
+    if (now >= this.nextMeterAt) {
+      this.nextMeterAt = now + 0.25;
+      for (const stem of this.tracks.values()) {
+        if (stem.media.paused || stem.media.seeking) continue;
+        stem.meter.getFloatTimeDomainData(stem.samples);
+        let sum = 0;
+        for (const sample of stem.samples) sum += sample * sample;
+        const rms = Math.sqrt(sum / stem.samples.length);
+        if (rms > 0.025) stem.loudness += (rms - stem.loudness) * (rms > stem.loudness ? 0.32 : 0.05);
+      }
+    }
+    this.mix(levels, output);
     for (const [voice, stem] of this.tracks) {
       const { media } = stem;
       if (!(levels[voice] > 0) || seconds >= media.duration) {
@@ -114,11 +131,15 @@ export class RecordedVoiceEngine {
     }
   }
 
-  mix(levels: Record<string, number>): void {
+  mix(levels: Record<string, number>, output: number): void {
     const context = this.context;
     if (!context || !this.active) return;
+    const count = Math.max(1, Object.values(levels).filter((value) => value > 0).length);
+    // Reserve peak headroom for the recorded bus and for synthesized parts.
+    const headroom = output * 0.48 / (1.5 * count);
     for (const [voice, stem] of this.tracks) {
-      const level = levels[voice] ?? 0;
+      const correction = Math.min(1.5, 0.14 / stem.loudness);
+      const level = (levels[voice] ?? 0) * correction * headroom;
       if (stem.level === level) continue;
       stem.gain.gain.setTargetAtTime(level, context.currentTime, 0.015);
       stem.level = level;
@@ -142,6 +163,7 @@ export class RecordedVoiceEngine {
     stem.media.removeAttribute("src");
     stem.media.load();
     stem.source.disconnect();
+    stem.meter.disconnect();
     stem.gain.disconnect();
   }
 

@@ -23,6 +23,9 @@
   let audioError = "";
   let settingsError = "";
   let settingsOpen = false;
+  let catalogOpen = false;
+  let mixerOpen = false;
+  let outputVolume = 0.75;
   let scoreHost: HTMLDivElement;
   let player: HTMLElement;
   let playerHeading: HTMLHeadingElement;
@@ -37,20 +40,26 @@
   let playAttempt = 0;
   let seekFrame = 0;
   let seekTarget = 0;
-  let mixer: HTMLElement;
+  let followObserver: ResizeObserver | undefined;
+  let lastFollowMeasure = -1;
   let current = 0;
   let duration = 0;
   let speed = settings.tempo / 100;
   let zoom = 100;
-  let follow = true;
+  let followMode: "off" | "regular" | "smooth" = "regular";
   let metronome = false;
   let countIn = false;
   let loop = false;
   let loopOpen = false;
   let loopStart = 1;
   let loopEnd = 1;
+  let loopStartTick: number | null = null;
+  let loopEndTick: number | null = null;
   let measureCount = 0;
   let loopError = "";
+  let pickLoop: "start" | "end" | null = null;
+  let pickedStart = 1;
+  let currentMeasure = 1;
   let notationPart = "all";
   let soloPart: number | null = null;
   let fullscreen = false;
@@ -118,7 +127,8 @@
       }
       if (mode === "recorded") recordedLevels[trackKey(track)] = volume;
     }
-    engine?.mix(recordedLevels);
+    if (renderer && ready) renderer.masterVolume = outputVolume * 0.45;
+    engine?.mix(recordedLevels, outputVolume);
   }
 
   async function loadCatalog(restoreSelection = false) {
@@ -144,6 +154,7 @@
 
   async function loadScore(score: Score, reveal = false) {
     request?.abort();
+    followObserver?.disconnect();
     cancelAnimationFrame(seekFrame);
     seekFrame = 0;
     playAttempt++;
@@ -157,6 +168,11 @@
     const controller = new AbortController();
     request = controller;
     selected = score;
+    catalogOpen = mixerOpen = loopOpen = false;
+    currentMeasure = 1;
+    lastFollowMeasure = -1;
+    pickLoop = null;
+    loopStartTick = loopEndTick = null;
     scoreLoading = true;
     scoreError = audioError = loopError = openNotice = "";
     ready = playing = preparing = loop = false;
@@ -173,7 +189,7 @@
       await tick();
       if (controller.signal.aborted) return;
       playerHeading.focus({ preventScroll: true });
-      if (matchMedia("(max-width: 720px)").matches) player.scrollIntoView({ block: "start" });
+      if (matchMedia("(max-width: 720px)").matches) window.scrollTo(0, 0);
     }
 
     try {
@@ -191,14 +207,45 @@
       const parsed = alphaTab.importer.ScoreLoader.loadScoreFromBytes(bytes);
       const api = new alphaTab.AlphaTabApi(scoreHost, {
         core: { fontDirectory: "/font/", enableLazyLoading: true },
-        display: { scale: zoom / 100, layoutMode: horizontal ? "horizontal" : "page" },
+        display: {
+          scale: zoom / 100,
+          layoutMode: horizontal || followMode === "smooth" ? "horizontal" : "page"
+        },
         player: {
           playerMode: "enabledsynthesizer", soundFont: "/soundfont/sonivox.sf2",
-          scrollElement: scoreHost, scrollMode: follow ? "offscreen" : "off",
-          enableCursor: true
+          scrollElement: scoreHost, scrollMode: "off",
+          enablePlaybackRangeSelection: false, resetPlaybackRangeOnClick: false,
+          nativeBrowserSmoothScroll: false, enableCursor: true
         }
       });
       renderer = api;
+      followObserver = new ResizeObserver(() => {
+        if (followMode === "smooth" && updateFollowOffset() && api.score) {
+          api.updateSettings();
+          api.render();
+        }
+      });
+      followObserver.observe(scoreHost);
+      updateFollowOffset();
+      scoreHost.addEventListener("click", (event) => {
+        if (!pickLoop || event.button !== 0) return;
+        const surface = scoreHost.querySelector(".at-surface");
+        if (!surface) return;
+        const bounds = surface.getBoundingClientRect();
+        const beat = api.boundsLookup?.getBeatAtPos(event.clientX - bounds.left, event.clientY - bounds.top);
+        if (!beat) return;
+        const measure = beat.voice.bar.masterBar.index + 1;
+        if (pickLoop === "start") {
+          pickedStart = measure;
+          pickLoop = "end";
+        } else {
+          loopStart = Math.min(pickedStart, measure);
+          loopEnd = Math.max(pickedStart, measure);
+          loopStartTick = loopEndTick = null;
+          setPicking(null);
+          applyLoop(true);
+        }
+      }, { signal: controller.signal });
       api.error.on((error) => {
         if (controller.signal.aborted) return;
         scoreLoading = false;
@@ -222,6 +269,12 @@
       let lastTick = -1;
       api.playerPositionChanged.on((event) => {
         if (controller.signal.aborted) return;
+        const bar = barAtTick(api, event.currentTick);
+        if (bar) {
+          currentMeasure = bar.masterBar.index + 1;
+          if (event.isSeek) lastFollowMeasure = -1;
+          if (playing || event.isSeek) followAhead(api, currentMeasure - 1, event.currentTick, bar.end);
+        }
         const seconds = event.currentTime * speed / 1000;
         const whole = Math.floor(seconds * 10) / 10;
         if (current !== whole) current = whole;
@@ -229,12 +282,12 @@
         if (duration !== total) duration = total;
         // Count-in and stationary position events should not start the TeachMe track.
         if (playing && (event.isSeek || event.currentTick !== lastTick) && (event.currentTick > 0 || lastTick > 0)) {
-          nextEngine.synchronize(seconds, event.currentTick, speed, recordedLevels, event.isSeek);
+          nextEngine.synchronize(seconds, event.currentTick, speed, recordedLevels, outputVolume, event.isSeek);
         }
         lastTick = event.currentTick;
       });
       api.playbackRangeChanged.on(({ playbackRange }) => {
-        if (!playbackRange) {
+        if (!controller.signal.aborted && !playbackRange) {
           loop = false;
           api.isLooping = false;
         }
@@ -318,8 +371,9 @@
   function updateDisplay() {
     if (!renderer) return;
     renderer.settings.display.scale = zoom / 100;
-    renderer.settings.display.layoutMode = horizontal ? 1 : 0;
-    renderer.settings.player.scrollMode = follow ? 2 : 0;
+    renderer.settings.display.layoutMode = horizontal || followMode === "smooth" ? 1 : 0;
+    updateFollowOffset();
+    lastFollowMeasure = -1;
     renderer.settings.notation.displayTranspositionPitches = tracks.map(() => transpose);
     renderer.updateSettings();
     renderer.render();
@@ -331,9 +385,56 @@
     void updateSource(false);
   }
 
-  function toggleFollow() {
-    follow = !follow;
-    if (renderer) renderer.settings.player.scrollMode = follow ? 2 : 0;
+  function updateFollowOffset() {
+    if (!renderer) return false;
+    const anchor = followMode === "smooth" ? scoreHost.clientWidth / 3 : 0;
+    const changed = renderer.settings.player.scrollOffsetX !== -anchor;
+    renderer.settings.player.scrollMode = followMode === "smooth" ? 3 : 0;
+    renderer.settings.player.scrollOffsetX = -anchor;
+    renderer.settings.display.padding = anchor
+      ? [Math.ceil(anchor), 35, Math.ceil(anchor * 2), 35]
+      : scoreHost.clientWidth < 600 ? [14, 20] : [35, 35];
+    return changed;
+  }
+
+  function barAtTick(api: AlphaTabApi, position: number) {
+    const bars = api.tickCache?.masterBars ?? [];
+    let left = 0;
+    let right = bars.length;
+    while (left < right) {
+      const middle = Math.floor((left + right) / 2);
+      if (bars[middle].start <= position) left = middle + 1;
+      else right = middle;
+    }
+    return bars[Math.max(0, left - 1)];
+  }
+
+  function followAhead(api: AlphaTabApi, index: number, position: number, endTick: number) {
+    if (followMode !== "regular") return;
+    const bar = api.boundsLookup?.findMasterBarByIndex(index);
+    if (!bar) return;
+    const next = api.boundsLookup?.findMasterBarByIndex(index + 1);
+    const { realBounds: bounds } = bar;
+    if (horizontal) {
+      if (lastFollowMeasure === index) return;
+      lastFollowMeasure = index;
+      if (bounds.x < scoreHost.scrollLeft || (next?.realBounds.x ?? bounds.x + bounds.w) > scoreHost.scrollLeft + scoreHost.clientWidth * 0.75) {
+        scoreHost.scrollTo({ left: Math.max(0, bounds.x - scoreHost.clientWidth * 0.15), behavior: "smooth" });
+      }
+      return;
+    }
+    const barVisible = bounds.y >= scoreHost.scrollTop && bounds.y + Math.min(bounds.h, scoreHost.clientHeight * 0.6) <= scoreHost.scrollTop + scoreHost.clientHeight;
+    const nextSystem = next && next.staffSystemBounds !== bar.staffSystemBounds ? next.realBounds : null;
+    const previewNext = nextSystem && position >= endTick - 960 && nextSystem.y > scoreHost.scrollTop + scoreHost.clientHeight * 0.8;
+    if (previewNext) {
+      if (lastFollowMeasure !== index + 1) {
+        lastFollowMeasure = index + 1;
+        scoreHost.scrollTo({ top: Math.max(0, nextSystem.y - scoreHost.clientHeight * 0.55), behavior: "smooth" });
+      }
+    } else if (!barVisible && lastFollowMeasure !== index && lastFollowMeasure !== index + 1) {
+      lastFollowMeasure = index;
+      scoreHost.scrollTo({ top: Math.max(0, bounds.y - 16), behavior: "smooth" });
+    }
   }
 
   function showPart(part: string) {
@@ -342,25 +443,101 @@
     renderer.renderTracks(part === "all" ? tracks : tracks.filter((track) => String(track.index) === part));
   }
 
-  function applyLoop() {
+  function applyLoop(reposition = false) {
     const api = renderer;
     const score = api?.score;
     const cache = api?.tickCache;
     if (!api || !score || !cache) return;
     const bars = score.masterBars.map((bar) => cache.getMasterBar(bar));
-    const range = selectionRange(bars, loopStart, loopEnd);
-    if (!range) {
+    const measures = selectionRange(bars, loopStart, loopEnd);
+    if (!measures) {
       loopError = "Choose a start and end measure in order.";
+      return;
+    }
+    const range = { startTick: loopStartTick ?? measures.startTick, endTick: loopEndTick ?? measures.endTick };
+    if (range.startTick >= range.endTick) {
+      loopError = "The out point must come after the in point.";
       return;
     }
     loopError = "";
     api.playbackRange = range;
     api.isLooping = true;
     loop = true;
-    api.tickPosition = range.startTick;
+    if (reposition || api.tickPosition < range.startTick || api.tickPosition >= range.endTick) api.tickPosition = range.startTick;
+  }
+
+  function setPicking(value: typeof pickLoop) {
+    pickLoop = value;
+    if (renderer) renderer.settings.player.enableSeekToClick = value === null;
+  }
+
+  function loopCurrentMeasure() {
+    if (!renderer) return;
+    const bar = barAtTick(renderer, renderer.tickPosition);
+    if (!bar) return;
+    loopStart = loopEnd = bar.masterBar.index + 1;
+    loopStartTick = bar.start;
+    loopEndTick = bar.end;
+    setPicking(null);
+    applyLoop(!playing);
+    if (!playing && loop) void togglePlayback();
+  }
+
+  function setLoopPoint(point: "start" | "end", measure: number) {
+    setPicking(null);
+    if (point === "start") {
+      loopStartTick = null;
+      loopStart = measure;
+      if (loopEnd < measure) {
+        loopEnd = measure;
+        loopEndTick = null;
+      }
+    } else {
+      loopEndTick = null;
+      loopEnd = measure;
+      if (loopStart > measure) {
+        loopStart = measure;
+        loopStartTick = null;
+      }
+    }
+    if (loop) applyLoop();
+  }
+
+  function setPointAtPlayhead(point: "start" | "end") {
+    const api = renderer;
+    if (!api) return;
+    const position = api.tickPosition;
+    const bar = barAtTick(api, position);
+    if (!bar) return;
+    const measure = bar.masterBar.index + 1;
+    const bars = api.score?.masterBars;
+    const cache = api.tickCache;
+    setPicking(null);
+    if (point === "start") {
+      const endBar = bars?.[loopEnd - 1];
+      const end = loopEndTick ?? (endBar && cache?.getMasterBar(endBar).end) ?? bar.end;
+      loopStart = measure;
+      loopStartTick = position;
+      if (end <= position) {
+        loopEnd = measure;
+        loopEndTick = bar.end;
+      }
+    } else {
+      const startBar = bars?.[loopStart - 1];
+      const start = loopStartTick ?? (startBar && cache?.getMasterBar(startBar).start) ?? bar.start;
+      loopEnd = measure;
+      loopEndTick = position;
+      if (start >= position) {
+        loopStart = measure;
+        loopStartTick = bar.start;
+        if (position === bar.start) loopEndTick = bar.end;
+      }
+    }
+    if (loop) applyLoop();
   }
 
   function clearLoop() {
+    setPicking(null);
     if (renderer) {
       renderer.isLooping = false;
       renderer.playbackRange = null;
@@ -407,9 +584,15 @@
   }
 
   function volumeFor(track: model.Track, level: number) {
-    settings.voiceVolumes[preference(track)] = level;
+    settings = { ...settings, voiceVolumes: { ...settings.voiceVolumes, [preference(track)]: level } };
     applyMix();
     saveSettings();
+  }
+
+  function setOutputVolume(level: number) {
+    outputVolume = level;
+    localStorage.setItem("sheetplayer-output-volume", String(level));
+    applyMix();
   }
 
   async function updateSource(persist = true) {
@@ -492,13 +675,16 @@
     await sync?.dispose();
     const response = await fetch("/api/settings", { method: "DELETE" }).catch(() => undefined);
     if (!response?.ok) {
-      startSync();
+      const storedVolume = localStorage.getItem("sheetplayer-output-volume");
+    if (storedVolume !== null && Number.isFinite(Number(storedVolume))) outputVolume = Math.max(0, Math.min(1, Number(storedVolume)));
+    startSync();
       settingsError = "Could not clear your settings. Try again.";
       return;
     }
     await sync?.dispose(true);
     localStorage.removeItem("sheetplayer-theme");
     localStorage.removeItem("sheetplayer-accent");
+    localStorage.removeItem("sheetplayer-output-volume");
     location.reload();
   }
 
@@ -516,16 +702,32 @@
     }
   }
 
+  async function showCatalog() {
+    catalogOpen = !catalogOpen;
+    if (!selected || catalogOpen) {
+      await tick();
+      filter?.focus();
+    }
+  }
+
   function keyboard(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      if (pickLoop) setPicking(null);
+      else if (catalogOpen) catalogOpen = false;
+      else if (loopOpen) loopOpen = false;
+      return;
+    }
     if ((event.target as HTMLElement)?.closest("input, select, textarea, button, [contenteditable]") || event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
     if (event.key === "/") {
       event.preventDefault();
-      filter.focus();
+      if (selected && !catalogOpen) void showCatalog();
+      else filter?.focus();
     } else if (selected && event.code === "Space") {
       event.preventDefault();
       void togglePlayback();
     } else if (selected && event.key.toLowerCase() === "l") {
       loopOpen = !loopOpen;
+      if (!loopOpen) setPicking(null);
     }
   }
 
@@ -542,6 +744,7 @@
       request?.abort();
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
+      followObserver?.disconnect();
       renderer?.destroy();
       engine?.destroy();
       void sync?.dispose();
@@ -560,7 +763,10 @@
 <div class="app" data-theme={theme} style:--chosen-accent={accent}>
   <header class="topbar">
     <strong>Sheetplayer</strong>
-    <button type="button" aria-expanded={settingsOpen} on:click={toggleSettings}>Settings</button>
+    <nav aria-label="Player menu">
+      {#if selected}<button type="button" aria-expanded={catalogOpen} on:click={showCatalog}>Scores</button>{/if}
+      <button type="button" aria-expanded={settingsOpen} on:click={toggleSettings}>Settings</button>
+    </nav>
   </header>
 
   {#if settingsOpen}
@@ -590,8 +796,9 @@
   {/if}
   {#if settingsError}<p class="feedback" role="alert">{settingsError}</p>{/if}
 
-  <main class="layout">
-    <aside class="catalog" aria-label="Score catalog">
+  <main class="layout" class:score-open={selected}>
+    {#if !selected || catalogOpen}
+    <aside class="catalog" class:catalog-menu={selected} aria-label="Score catalog">
       <h1>Scores</h1>
       <div class="search">
         <label class="sr-only" for="filter">Filter scores</label>
@@ -615,6 +822,7 @@
         {/each}
       {/if}
     </aside>
+    {/if}
 
     <section class="player" aria-label="Score player" bind:this={player}>
       <div class="player-head">
@@ -627,37 +835,47 @@
 
       {#if openNotice}<p class="muted" role="status">{openNotice}</p>{/if}
 
-      <div class="transport">
+      {#if selected}<div class="transport">
         <div class="transport-buttons">
           <button type="button" aria-label="Return to start" title="Return to start" disabled={!ready} on:click={restart}>↤</button>
           <button class="primary" type="button" disabled={!ready || preparing} on:click={togglePlayback}>{preparing ? "Preparing audio…" : playing ? "Pause" : "Play"} <kbd aria-hidden="true">Space</kbd></button>
           <button type="button" disabled={!ready} on:click={stop}>Stop</button>
-        </div>
-        <label class="seek"><span class="sr-only">Playback position</span><input type="range" min="0" max={Math.max(1, duration)} step="0.1" value={current} disabled={!ready} on:input={(event) => seek(Number(event.currentTarget.value))} /></label>
-        <span class="position">{transportTime(current)} / {transportTime(duration)}</span>
-      </div>
-
-      {#if audioError}<p class="feedback" role="alert">{audioError}</p>{/if}
-
-      <div class="toolbar">
-        <label>Speed <select value={String(speed)} on:change={(event) => setSpeed(Number(event.currentTarget.selectedOptions[0]?.dataset.rate))} disabled={!ready}>
+          <button type="button" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} on:click={() => { loopOpen = !loopOpen; if (!loopOpen) setPicking(null); }}>Loop <kbd aria-hidden="true">L</kbd></button>
+        <label class="transport-speed"><span class="sr-only">Speed</span><select title="Playback speed" value={String(speed)} on:change={(event) => setSpeed(Number(event.currentTarget.selectedOptions[0]?.dataset.rate))} disabled={!ready}>
           {#each [...new Set([0.5, 0.65, 0.75, 0.85, 0.95, 1, 1.05, 1.15, 1.25, 1.5, 2, speed])].sort((a, b) => a - b) as rate}
             <option value={String(rate)} data-rate={rate}>{Math.round(rate * 100)}%</option>
           {/each}
         </select></label>
-        <button type="button" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} on:click={() => loopOpen = !loopOpen}>Loop <kbd aria-hidden="true">L</kbd></button>
-        <button type="button" disabled={!ready} aria-pressed={metronome} on:click={() => { metronome = !metronome; if (renderer) renderer.metronomeVolume = metronome ? 1 : 0; }}>Metronome</button>
-        <button type="button" disabled={!ready} aria-pressed={countIn} on:click={() => { countIn = !countIn; if (renderer) renderer.countInVolume = countIn ? 1 : 0; }}>Count-in</button>
-      </div>
+        </div>
+        <label class="seek"><span class="sr-only">Playback position</span><input type="range" min="0" max={Math.max(1, duration)} step="0.1" value={current} disabled={!ready} on:input={(event) => seek(Number(event.currentTarget.value))} /></label>
+        <span class="position">{transportTime(current)} / {transportTime(duration)}</span>
+      </div>{/if}
+
+      {#if audioError}<p class="feedback" role="alert">{audioError}</p>{/if}
+
 
       {#if loopOpen && ready}
-        <form class="loop-fields" on:submit|preventDefault={applyLoop}>
-          <label>From measure <input type="number" min="1" max={measureCount} required bind:value={loopStart} /></label>
-          <label>Through measure <input type="number" min="1" max={measureCount} required bind:value={loopEnd} /></label>
-          <button class="primary" type="submit">{loop ? "Update loop" : "Set loop"}</button>
-          {#if loop}<button type="button" on:click={clearLoop}>Clear loop</button>{/if}
+        <section class="loop-fields" aria-label="Loop controls">
+          <div class="toolbar">
+            <button type="button" class="primary" on:click={loopCurrentMeasure}>Loop current measure</button>
+            <button type="button" aria-pressed={pickLoop !== null} on:click={() => setPicking(pickLoop ? null : "start")}>Pick on score</button>
+            {#if loop}<button type="button" on:click={clearLoop}>Clear loop</button>{:else}
+              <button type="button" on:click={() => applyLoop(true)}>Set loop</button>
+            {/if}
+          </div>
+          {#if pickLoop}<p role="status">Tap a note in the {pickLoop === "start" ? "first" : "last"} measure to loop.</p>{/if}
+          <div class="loop-points">
+            {#each [{ point: "start", measure: loopStart, name: "In" }, { point: "end", measure: loopEnd, name: "Out" }] as boundary}
+              <div class="loop-point" role="group" aria-label={boundary.name + ' point'}>
+                <button type="button" aria-label={'Move ' + boundary.name.toLowerCase() + ' point back one measure'} disabled={boundary.measure <= 1} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure - 1)}>‹</button>
+                <span aria-live="polite">{boundary.name} {boundary.measure}</span>
+                <button type="button" aria-label={'Move ' + boundary.name.toLowerCase() + ' point forward one measure'} disabled={boundary.measure >= measureCount} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure + 1)}>›</button>
+                <button type="button" aria-label={'Set ' + boundary.name.toLowerCase() + ' point to playhead'} title={'Set to playhead in measure ' + currentMeasure} on:click={() => setPointAtPlayhead(boundary.point as "start" | "end")}>Use playhead</button>
+              </div>
+            {/each}
+          </div>
           {#if loopError}<span role="alert">{loopError}</span>{/if}
-        </form>
+        </section>
       {/if}
 
       {#if selected}
@@ -666,32 +884,41 @@
             <option value="all">All parts</option>
             {#each tracks as track}<option value={String(track.index)}>{track.name || `Part ${track.index + 1}`}</option>{/each}
           </select></label>
+          <label>Follow <select bind:value={followMode} on:change={updateDisplay}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label>
+          <details class="score-options"><summary>More</summary><div class="toolbar">
           <label>Zoom <select bind:value={zoom} on:change={updateDisplay}><option value={75}>75%</option><option value={100}>100%</option><option value={125}>125%</option><option value={150}>150%</option></select></label>
+        <button type="button" disabled={!ready} aria-pressed={metronome} on:click={() => { metronome = !metronome; if (renderer) renderer.metronomeVolume = metronome ? 1 : 0; }}>Metronome</button>
+        <button type="button" disabled={!ready} aria-pressed={countIn} on:click={() => { countIn = !countIn; if (renderer) renderer.countInVolume = countIn ? 1 : 0; }}>Count-in</button>
           <form class="measure-jump" on:submit|preventDefault={jumpToMeasure}>
             <label>Measure <input type="number" min="1" max={measureCount || 1} required disabled={!ready} bind:value={jumpMeasure} /></label>
             <button type="submit" disabled={!ready}>Go</button>
           </form>
-          <button type="button" disabled={!tracks.length} on:click={() => mixer?.scrollIntoView({ block: "nearest" })}>Voices</button>
-          <button type="button" aria-pressed={follow} on:click={toggleFollow}>Follow</button>
-          <button type="button" aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff</button>
+
+          <button type="button" disabled={followMode === "smooth"} aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff</button>
           <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
             {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
           </select></label>
+          </div></details>
         </div>
         {#if scoreLoading}<p class="feedback" role="status">Opening score…</p>{/if}
         {#if scoreError}
           <div class="feedback"><p role="alert">{scoreError}</p><button type="button" on:click={() => selected && loadScore(selected)}>Retry score</button></div>
         {/if}
-        <div class="notation" bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
+        <div class="score-frame" class:smooth-follow={followMode === "smooth" && playing}>
+          <div class="notation" bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
+          {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
+        </div>
         {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}
       {:else}
         <div class="empty">Select a score from the catalog to begin.</div>
       {/if}
 
       {#if tracks.length}
-        <section class="mixer" aria-label="Voice mixer" bind:this={mixer}>
+        <details class="mixer" bind:open={mixerOpen}>
+          <summary>Voice mixer</summary>
+          {#if mixerOpen}
           <div class="mixer-head">
-            <h3>Voice mixer</h3>
+            <label>Output volume <input type="range" min="0" max="1" step="0.05" value={outputVolume} on:input={(event) => setOutputVolume(event.currentTarget.valueAsNumber)} /></label>
             {#if hasStems}
               <label>Default sound <select bind:value={settings.globalAudioSource} on:change={() => updateSource()}><option value="virtual">Synthesized</option><option value="recorded">TeachMe</option></select></label>
             {/if}
@@ -713,7 +940,8 @@
               </select></label>
             </div>
           {/each}
-        </section>
+          {/if}
+        </details>
       {/if}
     </section>
   </main>

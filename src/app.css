@@ -151,7 +151,6 @@ kbd { font: .72rem ui-monospace, monospace; color: var(--muted); pointer-events:
   border-radius: .7rem;
   padding: .7rem;
 }
-.loop-fields input { width: 4.5rem; }
 .notation, .empty {
   border: 1px solid var(--line);
   border-radius: .7rem;
@@ -197,9 +196,7 @@ kbd { font: .72rem ui-monospace, monospace; color: var(--muted); pointer-events:
   .layout { grid-template-columns: 1fr; }
   .catalog { max-height: 19rem; overflow: auto; border-right: 0; border-bottom: 1px solid var(--line); }
   .player { padding: .8rem; }
-  .transport { position: sticky; top: 0; z-index: 3; }
   .search kbd, .transport kbd, .toolbar kbd { display: none; }
-  .notation { height: min(52dvh, 34rem); }
 }
 @media (max-width: 525px) {
   .transport { grid-template-columns: 1fr auto; gap: .45rem; }
@@ -215,3 +212,92 @@ kbd { font: .72rem ui-monospace, monospace; color: var(--muted); pointer-events:
 .pairing p { flex-basis: 100%; color: var(--muted); font-size: .85rem; }
 .measure-jump { display: flex; align-items: center; gap: .3rem; }
 .measure-jump input { width: 4.1rem; }
+
+.topbar { position: sticky; top: 0; z-index: 4; }
+.topbar nav { display: flex; gap: .45rem; }
+.layout.score-open { display: block; position: relative; }
+.catalog-menu {
+  position: fixed;
+  z-index: 5;
+  top: 3.75rem;
+  right: clamp(.5rem, 3vw, 2rem);
+  width: min(25rem, calc(100% - 1rem));
+  max-height: min(65dvh, 29rem);
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  box-shadow: 0 .75rem 2rem #17232130;
+}
+.score-open .player { padding-bottom: 6rem; }
+.score-open .player-head h2 { font-size: clamp(1.3rem, 2.5vw, 2rem); }
+.score-open .transport {
+  position: fixed;
+  z-index: 4;
+  inset: auto max(.5rem, calc((100% - 74rem) / 2)) 0;
+  padding-bottom: max(.55rem, env(safe-area-inset-bottom));
+  box-shadow: 0 -.3rem 1.4rem #17232125;
+}
+.transport-buttons { gap: .3rem; }
+.transport-speed { display: flex; }
+.score-tools, .score-options { position: relative; }
+.score-options summary, .mixer summary { cursor: pointer; font-weight: 650; padding: .5rem .3rem; }
+.score-options[open] > .toolbar {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  width: min(22rem, 85vw);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  padding: .7rem;
+  box-shadow: 0 .45rem 1.2rem #17232125;
+}
+.score-frame { position: relative; min-width: 0; }
+.score-frame .notation { height: max(18rem, calc(100dvh - 15.5rem)); }
+.fixed-cursor {
+  position: absolute;
+  inset: .15rem auto .15rem 33.333%;
+  width: 2px;
+  pointer-events: none;
+  background: #227965;
+}
+.smooth-follow .at-cursor-beat { visibility: hidden; }
+.loop-fields { display: grid; gap: .45rem; }
+.loop-points { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
+.loop-point { display: flex; align-items: center; gap: .3rem; }
+.loop-point span { min-width: 3.2rem; text-align: center; font-variant-numeric: tabular-nums; }
+.loop-point button:first-child, .loop-point button:nth-of-type(2) { min-width: 2.5rem; }
+.mixer summary { padding: .25rem; }
+.mixer-head { margin: .55rem 0; }
+.mixer-head input { width: clamp(5rem, 14vw, 10rem); }
+.voice-row button[aria-pressed="true"], .voice-row button[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--chosen-accent) 28%, #10392e);
+  color: #fff;
+  border-color: #10392e;
+}
+.voice-row button[aria-pressed="false"]:hover { background: var(--surface); }
+.voice-row button:focus-visible { outline-offset: 2px; }
+
+@media (max-width: 720px) {
+  .catalog-menu { top: 3.25rem; }
+  .score-options { position: static; }
+  .score-open .player { padding: .3rem .55rem calc(7rem + env(safe-area-inset-bottom)); gap: .25rem; }
+  .topbar { min-height: 3.25rem; padding: .25rem .55rem; }
+  .topbar strong { font-size: 1.35rem; }
+  .score-open .player-head { gap: .25rem; }
+  .player-head .toolbar button { font-size: .79rem; padding-inline: .35rem; min-height: 2.2rem; }
+  .score-tools { column-gap: .55rem; }
+  .score-tools select { min-height: 2.35rem; font-size: .82rem; }
+  .score-frame .notation { height: max(16rem, calc(100dvh - 13.8rem - env(safe-area-inset-bottom))); }
+  .score-open .transport { inset-inline: .25rem; padding: .28rem .4rem max(.3rem, env(safe-area-inset-bottom)); gap: .25rem; }
+  .loop-fields {
+    position: fixed;
+    z-index: 3;
+    inset: auto .35rem calc(6.6rem + env(safe-area-inset-bottom)) .35rem;
+    padding: .45rem;
+    box-shadow: 0 .35rem 1.4rem #17232135;
+  }
+  .loop-fields button { font-size: .8rem; }
+  .loop-point span { min-width: 2.8rem; }
+}
