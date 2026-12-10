@@ -1,0 +1,188 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { chmodSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
+
+const { DatabaseSync: SqliteDatabase } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const equalDigests = (left: string, right: string) =>
+  timingSafeEqual(Buffer.from(digest(left), "hex"), Buffer.from(digest(right), "hex"));
+const id = () => randomBytes(16).toString("base64url");
+const token = () => randomBytes(32).toString("base64url");
+const adminLifetime = 8 * 60 * 60 * 1000;
+
+export interface Group {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
+export interface Invitation {
+  id: string;
+  name: string;
+  groups: Group[];
+  accent: string;
+  secondaryAccent: string;
+  createdAt: number;
+  expiresAt: number | null;
+  revokedAt: number | null;
+}
+
+export interface NewInvitation {
+  name: string;
+  groupIds: string[];
+  accent: string;
+  secondaryAccent: string;
+  expiresAt: number | null;
+}
+
+export class AccessStore {
+  private db: DatabaseSync;
+
+  constructor(directory = "./data") {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const file = join(directory, "access.sqlite");
+    this.db = new SqliteDatabase(file);
+    chmodSync(file, 0o600);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 3000;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS groups (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS memberships (
+        profile TEXT NOT NULL, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        invitation_id TEXT NOT NULL, added_at INTEGER NOT NULL,
+        PRIMARY KEY (profile, group_id)
+      );
+      CREATE INDEX IF NOT EXISTS memberships_by_group ON memberships(group_id);
+      CREATE TABLE IF NOT EXISTS invitations (
+        id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+        group_ids TEXT NOT NULL, accent TEXT NOT NULL, secondary_accent TEXT NOT NULL,
+        created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS admin_sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+    `);
+  }
+
+  createAdminSession(configuredToken: string, providedToken: string, now = Date.now()): string | null {
+    if (!configuredToken || !equalDigests(configuredToken, providedToken)) return null;
+    const session = token();
+    this.db.prepare("INSERT INTO admin_sessions VALUES (?, ?)").run(digest(session), now + adminLifetime);
+    return session;
+  }
+
+  isAdminSession(session: string | undefined, now = Date.now()): boolean {
+    if (!session) return false;
+    const row = this.db.prepare("SELECT expires_at FROM admin_sessions WHERE token_hash = ?").get(digest(session)) as { expires_at: number } | undefined;
+    if (!row) return false;
+    if (row.expires_at <= now) {
+      this.db.prepare("DELETE FROM admin_sessions WHERE token_hash = ?").run(digest(session));
+      return false;
+    }
+    return true;
+  }
+
+  revokeAdminSession(session: string | undefined): void {
+    if (session) this.db.prepare("DELETE FROM admin_sessions WHERE token_hash = ?").run(digest(session));
+  }
+
+  createGroup(name: string, now = Date.now()): Group {
+    const group = { id: id(), name: name.trim(), createdAt: now };
+    this.db.prepare("INSERT INTO groups VALUES (?, ?, ?)").run(group.id, group.name, group.createdAt);
+    return group;
+  }
+
+  listGroups(): Group[] {
+    return this.db.prepare("SELECT id, name, created_at AS createdAt FROM groups ORDER BY name COLLATE NOCASE")
+      .all().map((row) => ({ id: String(row.id), name: String(row.name), createdAt: Number(row.createdAt) }));
+  }
+
+  deleteGroup(groupId: string): boolean {
+    return this.db.prepare("DELETE FROM groups WHERE id = ?").run(groupId).changes > 0;
+  }
+
+  createInvitation(input: NewInvitation, now = Date.now()): { invitation: Invitation; token: string } {
+    const groups = this.listGroups().filter((group) => input.groupIds.includes(group.id));
+    if (!groups.length || groups.length !== input.groupIds.length ||
+        input.groupIds.length !== new Set(input.groupIds).size) {
+      throw new Error("Choose one or more existing groups.");
+    }
+    const invitationId = id();
+    const inviteToken = token();
+    this.db.prepare(`
+      INSERT INTO invitations (id, token_hash, name, group_ids, accent, secondary_accent, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(invitationId, digest(inviteToken), input.name.trim(), JSON.stringify(input.groupIds),
+      input.accent, input.secondaryAccent, now, input.expiresAt);
+    return {
+      invitation: {
+        id: invitationId, name: input.name.trim(), groups, accent: input.accent,
+        secondaryAccent: input.secondaryAccent, createdAt: now, expiresAt: input.expiresAt, revokedAt: null
+      },
+      token: inviteToken
+    };
+  }
+
+  listInvitations(): Invitation[] {
+    const rows = this.db.prepare(`
+      SELECT id, name, group_ids AS groupIds, accent, secondary_accent AS secondaryAccent,
+        created_at AS createdAt, expires_at AS expiresAt, revoked_at AS revokedAt
+      FROM invitations ORDER BY created_at DESC
+    `).all() as {
+      id: string; name: string; groupIds: string; accent: string; secondaryAccent: string;
+      createdAt: number; expiresAt: number | null; revokedAt: number | null;
+    }[];
+    const groups = this.listGroups();
+    return rows.map(({ groupIds, ...invitation }) => {
+      const ids: string[] = JSON.parse(groupIds);
+      return { ...invitation, groups: groups.filter((group) => ids.includes(group.id)) };
+    });
+  }
+
+  revokeInvitation(invitationId: string, now = Date.now()): boolean {
+    return this.db.prepare("UPDATE invitations SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(now, invitationId).changes > 0;
+  }
+
+  acceptInvitation(profile: string, inviteToken: string, now = Date.now()): { accent: string; secondaryAccent: string } | null {
+    const invitation = this.db.prepare(`
+      SELECT id, group_ids AS groupIds, accent, secondary_accent AS secondaryAccent, expires_at AS expiresAt, revoked_at AS revokedAt
+      FROM invitations WHERE token_hash = ?
+    `).get(digest(inviteToken)) as {
+      id: string; groupIds: string; accent: string; secondaryAccent: string;
+      expiresAt: number | null; revokedAt: number | null;
+    } | undefined;
+    if (!invitation || invitation.revokedAt || (invitation.expiresAt !== null && invitation.expiresAt <= now)) return null;
+    const invitedGroups: string[] = JSON.parse(invitation.groupIds);
+    const existingGroups = new Set(this.listGroups().map((group) => group.id));
+    const groups = invitedGroups.filter((group) => existingGroups.has(group));
+    if (!groups.length) return null;
+    const insert = this.db.prepare(`
+      INSERT OR IGNORE INTO memberships (profile, group_id, invitation_id, added_at) VALUES (?, ?, ?, ?)
+    `);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const group of groups) insert.run(profile, group, invitation.id, now);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return { accent: invitation.accent, secondaryAccent: invitation.secondaryAccent };
+  }
+
+  groupsForProfile(profile: string): Group[] {
+    return this.db.prepare(`
+      SELECT groups.id, groups.name, groups.created_at AS createdAt
+      FROM groups JOIN memberships ON memberships.group_id = groups.id
+      WHERE memberships.profile = ? ORDER BY groups.name COLLATE NOCASE
+    `).all(profile).map((row) => ({ id: String(row.id), name: String(row.name), createdAt: Number(row.createdAt) }));
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

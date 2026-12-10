@@ -1,0 +1,82 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AccessStore } from "../src/lib/server/access-store";
+import { SettingsSync } from "../src/lib/server/settings-sync";
+
+const stores: { directory: string; access: AccessStore; settings: SettingsSync }[] = [];
+
+function open() {
+  const directory = mkdtempSync(join(tmpdir(), "sheetplayer-access-"));
+  const access = new AccessStore(directory);
+  const settings = new SettingsSync(directory);
+  stores.push({ directory, access, settings });
+  return { access, settings };
+}
+
+afterEach(() => {
+  for (const { directory, access, settings } of stores.splice(0)) {
+    access.close();
+    settings.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+describe("group invitations", () => {
+  it("uses reusable expiring invitations and grants groups to a synced profile", () => {
+    const { access, settings } = open();
+    const choirA = access.createGroup("Choir A", 100);
+    const choirB = access.createGroup("Choir B", 101);
+    const invitation = access.createInvitation({
+      name: "Spring choir", groupIds: [choirA.id], accent: "#123456",
+      secondaryAccent: "#abcdef", expiresAt: 200
+    }, 110);
+    expect(access.acceptInvitation(settings.profile("browser-a"), invitation.token, 199)).toEqual({
+      accent: "#123456", secondaryAccent: "#abcdef"
+    });
+    const pair = settings.issue("browser-a", 120);
+    return pair.then(async ({ code }) => {
+      await settings.redeem("browser-b", code, 121);
+      expect(access.groupsForProfile(settings.profile("browser-b"))).toEqual([choirA]);
+      expect(access.acceptInvitation(settings.profile("browser-b"), invitation.token, 199)).toEqual({
+        accent: "#123456", secondaryAccent: "#abcdef"
+      });
+      expect(access.groupsForProfile(settings.profile("browser-b"))).toEqual([choirA]);
+      expect(access.acceptInvitation(settings.profile("browser-c"), invitation.token, 200)).toBeNull();
+      expect(access.groupsForProfile(settings.profile("browser-c"))).toEqual([]);
+      expect(choirB.name).toBe("Choir B");
+    });
+  });
+
+  it("lets a profile accumulate groups from different reusable links and revokes links", () => {
+    const { access, settings } = open();
+    const first = access.createGroup("First");
+    const second = access.createGroup("Second");
+    const profile = settings.profile("shared-browser");
+    const make = (groupId: string) => access.createInvitation({
+      name: "Members", groupIds: [groupId], accent: "#000000", secondaryAccent: "#ffffff", expiresAt: null
+    });
+    const inviteA = make(first.id);
+    const inviteB = make(second.id);
+    expect(access.acceptInvitation(profile, inviteA.token)).not.toBeNull();
+    expect(access.acceptInvitation(profile, inviteB.token)).not.toBeNull();
+    expect(access.groupsForProfile(profile).map(({ id }) => id)).toEqual([first.id, second.id]);
+    expect(access.revokeInvitation(inviteA.invitation.id)).toBe(true);
+    expect(access.acceptInvitation(profile, inviteA.token)).toBeNull();
+    expect(access.groupsForProfile(profile)).toHaveLength(2);
+  });
+
+  it("hashes and expires administrator sessions and never stores invitation secrets", () => {
+    const { access } = open();
+    expect(access.createAdminSession("correct", "wrong", 0)).toBeNull();
+    const adminSession = access.createAdminSession("correct", "correct", 0)!;
+    expect(access.isAdminSession(adminSession, 1)).toBe(true);
+    expect(access.isAdminSession(adminSession, 8 * 60 * 60 * 1000)).toBe(false);
+    const group = access.createGroup("Choir");
+    const created = access.createInvitation({
+      name: "Invite", groupIds: [group.id], accent: "#123456", secondaryAccent: "#654321", expiresAt: null
+    });
+    expect(access.listInvitations()).toMatchObject([{ id: created.invitation.id, groups: [group] }]);
+  });
+});

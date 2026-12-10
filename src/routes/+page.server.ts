@@ -1,7 +1,25 @@
 import type { PageServerLoad } from "./$types";
 import { settingsStore } from "$lib/server/settings-instance";
 
-export const load: PageServerLoad = async ({ locals, setHeaders }) => {
+export const load: PageServerLoad = async ({ locals, cookies, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
-  return { initialSettings: await settingsStore().get(locals.sessionId) };
+  let invitationTheme: { accent: string; secondaryAccent: string } | null = null;
+  let invitationError = false;
+  const inviteResult = cookies.get("sheetplayer_invite_result");
+  if (inviteResult) {
+    cookies.delete("sheetplayer_invite_result", { path: "/" });
+    try {
+      const parsed: unknown = JSON.parse(inviteResult);
+      if (parsed && typeof parsed === "object" && "accent" in parsed && "secondaryAccent" in parsed &&
+          typeof parsed.accent === "string" && /^#[\da-f]{6}$/i.test(parsed.accent) &&
+          typeof parsed.secondaryAccent === "string" && /^#[\da-f]{6}$/i.test(parsed.secondaryAccent)) {
+        invitationTheme = { accent: parsed.accent, secondaryAccent: parsed.secondaryAccent };
+      } else {
+        invitationError = true;
+      }
+    } catch {
+      invitationError = true;
+    }
+  }
+  return { initialSettings: await settingsStore().get(locals.sessionId), invitationTheme, invitationError };
 };

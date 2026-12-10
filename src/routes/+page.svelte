@@ -1570,6 +1570,12 @@
     const secondary = localStorage.getItem("sheetplayer-secondary-accent");
     if (primary && /^#[\da-f]{6}$/i.test(primary)) accent = primary;
     if (secondary && /^#[\da-f]{6}$/i.test(secondary)) secondaryAccent = secondary;
+    if (data.invitationTheme) {
+      accent = data.invitationTheme.accent;
+      secondaryAccent = data.invitationTheme.secondaryAccent;
+      localStorage.setItem("sheetplayer-accent", accent);
+      localStorage.setItem("sheetplayer-secondary-accent", secondaryAccent);
+    }
     const systemPalette = matchMedia("(prefers-color-scheme: dark)");
     const updateSystemPalette = () => { systemDark = systemPalette.matches; };
     updateSystemPalette();
@@ -1613,6 +1619,12 @@
       <button class="icon-button" type="button" aria-label="Settings" title="Settings" aria-expanded={settingsOpen} on:click={toggleSettings}><Icon name="settings" /><ShortcutBadge binding={shortcutFor("settings", overrides)} /></button>
     </nav>
   </header>
+
+  {#if data.invitationTheme}
+    <p class="invite-notice" role="status">Welcome! Your invitation has granted access to its choir group.</p>
+  {:else if data.invitationError}
+    <p class="invite-notice" role="alert">That invitation is invalid, expired, or revoked.</p>
+  {/if}
 
   {#if voiceAction}
     <dialog class="voice-chooser" bind:this={voiceDialog} aria-labelledby="voice-chooser-title" aria-describedby="voice-chooser-description"

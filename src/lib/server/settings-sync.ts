@@ -74,6 +74,13 @@ export class SettingsSync {
     return device;
   }
 
+  profile(session: string): string {
+    return this.transaction(() => {
+      const device = this.device(session) ?? this.createDevice(session, structuredClone(defaultSettings));
+      return device.profile;
+    });
+  }
+
   private disconnect(device: Device): void {
     this.db.prepare("DELETE FROM devices WHERE session = ?").run(device.session);
     this.db.prepare("DELETE FROM profiles WHERE id = ? AND NOT EXISTS (SELECT 1 FROM devices WHERE profile = ?)").run(device.profile, device.profile);
