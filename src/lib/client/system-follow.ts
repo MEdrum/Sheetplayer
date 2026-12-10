@@ -13,14 +13,15 @@ export class SystemFollow {
     this.previousTick = -1;
   }
 
-  move(current: number, upcoming: number | null, tick: number, endTick: number, seek: boolean, scrollTop: number, visibleSystem: number): number | null {
+  move(current: number, upcoming: number | null, tick: number, endTick: number, seek: boolean, scrollTop: number, visibleSystem: number, tempo: number): number | null {
     if (seek || tick < this.previousTick) {
       if (this.last) this.last.pendingUntil = null;
     }
     this.previousTick = tick;
     this.last ??= { system: seek ? visibleSystem : current, pendingUntil: null };
     if (this.last.pendingUntil !== null && tick < this.last.pendingUntil) return null;
-    const anticipate = !seek && upcoming !== null && upcoming > current && tick >= endTick - 960;
+    const leadTicks = 75 * 960 * tempo / 60000;
+    const anticipate = !seek && upcoming !== null && upcoming > current && tick >= endTick - leadTicks;
     const target = anticipate ? upcoming : current;
     if (target === this.last.system) return null;
     const nextTop = Math.max(0, scrollTop + target - this.last.system);

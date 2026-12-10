@@ -282,7 +282,7 @@
         if (bar) {
           currentMeasure = bar.masterBar.index + 1;
           if (event.isSeek) lastFollowMeasure = -1;
-          if (playing || event.isSeek) followAhead(api, currentMeasure - 1, event.currentTick, bar.end, event.isSeek);
+          if (playing || event.isSeek) followAhead(api, currentMeasure - 1, event.currentTick, bar.end, event.isSeek, event.modifiedTempo);
         }
         const seconds = event.currentTime * speed / 1000;
         const whole = Math.floor(seconds * 10) / 10;
@@ -418,7 +418,7 @@
     return bars[Math.max(0, left - 1)];
   }
 
-  function followAhead(api: AlphaTabApi, index: number, position: number, endTick: number, seek: boolean) {
+  function followAhead(api: AlphaTabApi, index: number, position: number, endTick: number, seek: boolean, tempo: number) {
     if (followMode !== "regular") return;
     const lookup = api.boundsLookup;
     const bar = lookup?.findMasterBarByIndex(index);
@@ -443,7 +443,7 @@
     const visibleSystem = seek
       ? lookup?.staffSystems.findLast((system) => system.realBounds.y <= scrollTop)?.realBounds.y
       : undefined;
-    const top = systemFollow.move(currentTop, nextSystem?.realBounds.y ?? null, position, endTick, seek, scrollTop, visibleSystem ?? currentTop);
+    const top = systemFollow.move(currentTop, nextSystem?.realBounds.y ?? null, position, endTick, seek, scrollTop, visibleSystem ?? currentTop, tempo);
     if (top !== null) scoreHost.scrollTop = top;
   }
 
