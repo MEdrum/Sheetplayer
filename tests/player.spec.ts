@@ -31,6 +31,8 @@ test("finds a score, opens a shared address and recovers from a score request er
   await expect(page.getByLabel("Sheet music").locator("svg").first()).toBeVisible({ timeout: 15000 });
   await page.reload();
   await expect(page.getByRole("heading", { name: "Evening Warmup" })).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Score catalog" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Scores", exact: true }).click();
   await page.route("**/api/scores/warmup/musicxml", (route) => route.fulfill({ status: 503, json: { message: "Conversion temporarily unavailable." } }), { times: 1 });
   await page.getByRole("button", { name: /Evening Warmup/ }).click();
   await expect(page.getByRole("alert")).toHaveText("Conversion temporarily unavailable.");
@@ -45,6 +47,7 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   const play = page.getByRole("button", { name: "Play", exact: true });
   await expect(play).toBeEnabled({ timeout: 16000 });
   await page.getByLabel("Show").selectOption({ label: "Alt" });
+  await page.getByText("Voice mixer", { exact: true }).click();
   const focus = page.getByRole("button", { name: "Focus Alt" });
   const mute = page.getByRole("button", { name: "Mute Sopran" });
   await focus.click();
@@ -56,8 +59,11 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   await expect(mute).toHaveAttribute("aria-pressed", "true");
   await page.getByLabel("Speed").selectOption({ label: "75%" });
   await expect(page.getByLabel("Speed")).toHaveValue("0.75");
+  await page.getByText("More", { exact: true }).click();
   await page.getByLabel("Zoom").selectOption({ label: "125%" });
-  for (const label of ["Metronome", "Follow", "Continuous staff"]) {
+  await page.getByLabel("Follow").selectOption("off");
+  await page.getByLabel("Follow").selectOption("regular");
+  for (const label of ["Metronome", "Continuous staff"]) {
     const control = page.getByRole("button", { name: label, exact: true });
     const initial = await control.getAttribute("aria-pressed");
     await control.click();
@@ -66,15 +72,15 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   }
   await page.getByLabel("Transpose").selectOption({ label: "+2" });
   await page.getByLabel("Transpose").selectOption({ label: "0" });
+  await page.locator(".score-options").evaluate((element: HTMLDetailsElement) => { element.open = true; });
   await page.getByLabel("Measure", { exact: true }).fill("2");
   await page.getByRole("button", { name: "Go", exact: true }).click();
   await expect.poll(async () => Number(await page.getByRole("slider", { name: "Playback position" }).inputValue())).toBeCloseTo(2, 1);
   await page.getByRole("button", { name: "Loop", exact: true }).click();
-  await page.getByLabel("From measure").fill("2");
-  await page.getByLabel("Through measure").fill("2");
-  await page.getByRole("button", { name: "Set loop" }).click();
+  await page.getByRole("button", { name: "Loop current measure" }).click();
+  await expect(page.getByRole("group", { name: "In point" })).toContainText("In 2");
+  await expect(page.getByRole("group", { name: "Out point" })).toContainText("Out 2");
   await expect(page.getByRole("button", { name: "Loop", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await play.click();
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
   await expect.poll(async () => Number(await page.getByRole("slider", { name: "Playback position" }).inputValue())).toBeGreaterThan(2);
   await page.waitForTimeout(2800);
@@ -152,6 +158,15 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
     const events: { offset: number; rate: number; pitch: boolean }[] = [];
     let analyser: AnalyserNode | undefined;
     let rate = 0;
+    let nextGain = false;
+    let stemGain: GainNode | undefined;
+    Object.defineProperty(globalThis, "teachMeGain", { value: () => stemGain?.gain.value ?? 0 });
+    const makeGain = AudioContext.prototype.createGain;
+    AudioContext.prototype.createGain = function () {
+      const gain = makeGain.call(this);
+      if (nextGain) { stemGain = gain; nextGain = false; }
+      return gain;
+    };
     Object.defineProperty(globalThis, "recordedClock", { value: events });
     Object.defineProperty(globalThis, "recordedFrequency", {
       value: () => {
@@ -165,6 +180,7 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
     const createSource = AudioContext.prototype.createMediaElementSource;
     AudioContext.prototype.createMediaElementSource = function (media) {
       const source = createSource.call(this, media);
+      nextGain = true;
       analyser = this.createAnalyser();
       analyser.fftSize = 8192;
       analyser.smoothingTimeConstant = 0;
@@ -181,10 +197,12 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   await page.goto("/?score=warmup");
   const play = page.getByRole("button", { name: "Play", exact: true });
   await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.getByText("Voice mixer", { exact: true }).click();
   await page.getByRole("button", { name: "Solo Alt" }).click();
   await page.getByLabel("Alt audio source").selectOption({ label: "TeachMe" });
   await page.getByLabel("Speed").selectOption({ label: "75%" });
   await expect(page.getByLabel("Speed")).toHaveValue("0.75");
+  await page.getByText("More", { exact: true }).click();
   await page.getByLabel("Measure", { exact: true }).fill("2");
   await page.getByRole("button", { name: "Go", exact: true }).click();
   await play.click();
@@ -198,6 +216,13 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   })).toBeLessThan(18);
   expect(event.offset).toBeGreaterThanOrEqual(1.95);
   expect(event.offset).toBeLessThan(2.35);
+  const gain = () => page.evaluate(() => (globalThis as unknown as { teachMeGain: () => number }).teachMeGain());
+  await expect.poll(gain).toBeGreaterThan(0.1);
+  const level = await gain();
+  await page.getByRole("slider", { name: "Alt volume" }).fill("0.5");
+  await expect.poll(gain).toBeLessThan(level * 0.75);
+  await page.getByRole("slider", { name: "Output volume" }).fill("0");
+  await expect.poll(gain).toBeLessThan(0.005);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(play).toBeVisible();
 });
@@ -233,10 +258,76 @@ test("reflects legacy voice levels and lets the singer unmute a migrated part", 
   });
   expect(saved.ok()).toBe(true);
   await page.goto("/?score=warmup");
+  await page.getByText("Voice mixer", { exact: true }).click();
   const mute = page.getByRole("button", { name: "Mute Alt" });
   await expect(mute).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("slider", { name: "Alt volume" })).toHaveValue("0.35");
   await mute.click();
   await expect(mute).toHaveAttribute("aria-pressed", "false");
   await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).voiceMixes.alto).toBeUndefined();
+});
+
+test("adjusts individual loop boundaries and keeps playback at the bottom", async ({ page }) => {
+  await catalog(page);
+  await page.goto("/?score=warmup");
+  const loop = page.getByRole("button", { name: "Loop", exact: true });
+  await expect(loop).toBeEnabled({ timeout: 16000 });
+  const score = await page.getByLabel("Sheet music").boundingBox();
+  const viewport = page.viewportSize()!;
+  if (viewport.width < 600) {
+    const dock = await page.locator(".transport").boundingBox();
+    expect(dock!.y - score!.y).toBeGreaterThan(viewport.height * 0.6);
+  }
+  await loop.click();
+  const end = page.getByRole("group", { name: "Out point" });
+  await page.getByRole("button", { name: "Set out point to playhead" }).click();
+  await expect(end).toContainText("Out 1");
+  await page.getByRole("button", { name: "Move out point forward one measure" }).click();
+  await expect(end).toContainText("Out 2");
+  const position = page.getByRole("slider", { name: "Playback position" });
+  await position.fill("0.8");
+  await page.getByRole("button", { name: "Set in point to playhead" }).click();
+  await page.getByRole("button", { name: "Set loop", exact: true }).click();
+  await expect(position).toHaveValue("0.8");
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await loop.click();
+  await expect(page.getByRole("region", { name: "Loop controls" })).toHaveCount(0);
+  const dock = await page.locator(".transport").boundingBox();
+  expect(dock!.y + dock!.height).toBeCloseTo(page.viewportSize()!.height, 0);
+  await page.getByLabel("Follow").selectOption("smooth");
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  const marker = page.locator(".fixed-cursor");
+  await expect(marker).toBeVisible();
+  const markerBox = (await marker.boundingBox())!;
+  const frame = (await page.locator(".score-frame").boundingBox())!;
+  expect(Math.abs(markerBox.x - frame.x - frame.width / 3)).toBeLessThan(2);
+});
+
+test("chooses loop boundaries directly on the notation", async ({ page }, testInfo) => {
+  await catalog(page);
+  await page.goto("/?score=warmup");
+  const loop = page.getByRole("button", { name: "Loop", exact: true });
+  await expect(loop).toBeEnabled({ timeout: 16000 });
+  await page.getByLabel("Show").selectOption({ label: "Alt" });
+  const notes = page.locator('.notation svg g[class^="b"] text');
+  await expect(notes).toHaveCount(3);
+  await loop.click();
+  await page.getByRole("button", { name: "Pick on score" }).click();
+  const selectNote = async (index: number) => {
+    const note = notes.nth(index);
+    await note.scrollIntoViewIfNeeded();
+    const { x, y } = await note.evaluate((element: SVGTextElement) => {
+      const baseline = element.getStartPositionOfChar(0).matrixTransform(element.getScreenCTM()!);
+      const bounds = element.getBoundingClientRect();
+      return { x: bounds.x + bounds.width / 2, y: baseline.y };
+    });
+    if (testInfo.project.name === "mobile") await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+  };
+  await selectNote(0);
+  await expect(page.getByText(/Tap a note in the last measure/)).toBeVisible();
+  await selectNote(1);
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("group", { name: "In point" })).toContainText("In 1");
+  await expect(page.getByRole("group", { name: "Out point" })).toContainText("Out 2");
 });
