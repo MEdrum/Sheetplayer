@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { SystemFollow } from "../src/lib/client/system-follow";
-import { synchronizedRate } from "../src/lib/client/audio-engine";
 
 const bounds = (y: number) => ({ y, h: 350 });
 
@@ -43,14 +42,5 @@ describe("regular system following", () => {
     expect(move(follow, 440, null, 3840, 7680, true, 225, 40, 120)).toBe(625);
     expect(move(follow, 440, 880, 7560, 7680, false, 625, 440, 120)).toBe(1065);
     expect(move(follow, 40, 440, 100, 3840, false, 1065, 880, 120)).toBe(225);
-  });
-});
-
-describe("TeachMe clock alignment", () => {
-  it("leaves small errors alone and bounds pitch-preserving rate corrections", () => {
-    expect(synchronizedRate(0.75, 0.004)).toBe(0.75);
-    expect(synchronizedRate(1, 0.025)).toBe(1.02);
-    expect(synchronizedRate(0.75, -0.5)).toBe(0.72);
-    expect(synchronizedRate(1.25, 0.5)).toBe(1.3);
   });
 });

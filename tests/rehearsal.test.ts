@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectionRange, transportTime, voiceId } from "../src/lib/client/rehearsal";
+import { selectionRange, singingTrackIndexes, transportTime, voiceId } from "../src/lib/client/rehearsal";
 
 describe("rehearsal controls", () => {
   it("maps localized names without merging divided voices", () => {
@@ -16,5 +16,17 @@ describe("rehearsal controls", () => {
     expect(selectionRange(bars, 0, 3)).toBeNull();
     expect(selectionRange(bars, 1, 4)).toBeNull();
     expect(transportTime(64.9)).toBe("1:04");
+  });
+});
+
+describe("singing part preferences", () => {
+  const names = ["Sopran", "Soprano 2", "Mezzosopran", "Alt", "Tenor", "Bass", "Klavier", "Stimme"];
+
+  it("uses explicit parts and numbered divisions without inferring an unlabeled register", () => {
+    expect([...singingTrackIndexes(names, "soprano")]).toEqual([0, 1]);
+    expect([...singingTrackIndexes(names, "soprano-2")]).toEqual([1]);
+    expect([...singingTrackIndexes(names, "soprano-1")]).toEqual([0]);
+    expect([...singingTrackIndexes(names, "mezzo")]).toEqual([2]);
+    expect([...singingTrackIndexes(["Stimme", "Klavier"], "alto")]).toEqual([]);
   });
 });

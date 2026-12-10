@@ -8,19 +8,12 @@ interface Stem {
   ready: Promise<void>;
   level: number;
   lastSeek: number;
-  lastRateUpdate: number;
+  driftSince: number | null;
   starting: boolean;
 }
 
-const seekTolerance = 0.18;
-const correctionInterval = 0.35;
-
-/** Correct small clock differences without a discontinuous media seek. */
-export function synchronizedRate(speed: number, error: number): number {
-  if (Math.abs(error) < 0.012) return speed;
-  const adjustment = Math.max(-speed * 0.04, Math.min(speed * 0.04, error * 0.8));
-  return Math.round((speed + adjustment) * 1000) / 1000;
-}
+const recoveryThreshold = 0.25;
+const recoveryHold = 1;
 
 /** Aligns pitch-preserving native audio streams to the score transport. */
 export class RecordedVoiceEngine {
@@ -29,6 +22,7 @@ export class RecordedVoiceEngine {
   private abort = new AbortController();
   private active = false;
   private lastTick = 0;
+  private lastAdvance = 0;
   private nextMeterAt = 0;
 
   constructor(private reportError: (message: string) => void) {}
@@ -60,7 +54,7 @@ export class RecordedVoiceEngine {
     source.connect(meter).connect(gain).connect(context.destination);
     const stem: Stem = {
       media, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
-      lastSeek: -Infinity, lastRateUpdate: -Infinity, starting: false,
+      lastSeek: -Infinity, driftSince: null, starting: false,
       ready: this.waitForMedia(media, voice).catch((error) => {
         if (this.tracks.get(voice) === stem) {
           this.tracks.delete(voice);
@@ -122,9 +116,11 @@ export class RecordedVoiceEngine {
   synchronize(seconds: number, tick: number, speed: number, levels: Record<string, number>, output: number, seek: boolean, advance = 0): void {
     const context = this.context;
     if (!context || context.state !== "running") return;
-    const forced = !this.active || seek || tick < this.lastTick;
+    const advanceChanged = advance !== this.lastAdvance;
+    const forced = !this.active || seek || tick < this.lastTick || advanceChanged;
     this.active = true;
     this.lastTick = tick;
+    this.lastAdvance = advance;
     const now = context.currentTime;
     if (now >= this.nextMeterAt) {
       this.nextMeterAt = now + 0.25;
@@ -147,15 +143,19 @@ export class RecordedVoiceEngine {
       }
       if (media.readyState === 0) continue;
       const error = target - media.currentTime;
-      const correction = !media.seeking && now - stem.lastSeek > correctionInterval && Math.abs(error) > seekTolerance;
-      if ((forced && Math.abs(error) > 0.015) || correction) {
+      // Keep native time stretching at a stable rate. Recover only from sustained divergence.
+      if (media.playbackRate !== speed) media.playbackRate = speed;
+      if (forced || media.seeking || media.paused || Math.abs(error) < recoveryThreshold) {
+        stem.driftSince = null;
+      } else {
+        stem.driftSince ??= now;
+      }
+      const recover = stem.driftSince !== null && now - stem.driftSince >= recoveryHold;
+      const starting = media.paused && !media.seeking && !stem.starting && now - stem.lastSeek > 0.2;
+      if (recover || ((forced || starting) && Math.abs(error) > (advanceChanged ? 0.004 : 0.025))) {
         media.currentTime = target;
         stem.lastSeek = now;
-      }
-      if (forced || media.paused || (!media.seeking && now - stem.lastRateUpdate > 0.2)) {
-        const rate = forced || media.paused || correction ? speed : synchronizedRate(speed, error);
-        if (media.playbackRate !== rate) media.playbackRate = rate;
-        stem.lastRateUpdate = now;
+        stem.driftSince = null;
       }
       if (media.paused && !media.seeking && !stem.starting) {
         stem.starting = true;
@@ -192,6 +192,7 @@ export class RecordedVoiceEngine {
       stem.gain.gain.cancelScheduledValues(now);
       stem.gain.gain.value = 0;
       stem.level = 0;
+      stem.driftSince = null;
     }
   }
 

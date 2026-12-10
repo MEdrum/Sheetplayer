@@ -25,3 +25,18 @@ export function transportTime(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
+
+export const singingVoices = ["soprano", "mezzo", "alto", "tenor", "bass"] as const;
+
+/** Prefers an exact division, falling back to an undivided part when available. */
+export function singingTrackIndexes(names: string[], preference: string): Set<number> {
+  const match = /^(soprano|mezzo|alto|tenor|bass)(?:-([123]))?$/.exec(preference);
+  if (!match) return new Set();
+  const ids = names.map(voiceId);
+  const family = match[1];
+  const exact = Boolean(match[2]) && ids.includes(preference);
+  return new Set(ids.flatMap((id, index) => {
+    const matches = exact ? id === preference : id === family || (!match[2] && id.startsWith(family + "-"));
+    return matches ? [index] : [];
+  }));
+}

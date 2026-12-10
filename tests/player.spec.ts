@@ -188,6 +188,16 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
       source.connect(analyser);
       return source;
     };
+    const rates: number[] = [];
+    Object.defineProperty(globalThis, "recordedRates", { value: rates });
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "playbackRate")!;
+    Object.defineProperty(HTMLMediaElement.prototype, "playbackRate", {
+      ...descriptor,
+      set(this: HTMLMediaElement, rate: number) {
+        if (this.src.includes("/audio/alto")) rates.push(rate);
+        descriptor.set!.call(this, rate);
+      }
+    });
     const playMedia = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
       events.push({ offset: this.currentTime, rate: this.playbackRate, pitch: this.preservesPitch });
@@ -223,6 +233,8 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   await expect.poll(gain).toBeLessThan(level * 0.75);
   await page.getByRole("slider", { name: "Output volume" }).fill("0");
   await expect.poll(gain).toBeLessThan(0.005);
+  const rates = await page.evaluate(() => (globalThis as unknown as { recordedRates: number[] }).recordedRates);
+  expect(rates).toEqual([0.75]);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(play).toBeVisible();
 });
@@ -348,4 +360,28 @@ test("keeps floating controls above score highlights", async ({ page }) => {
     return button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
   });
   expect(clickTargetsPlay).toBe(true);
+});
+
+test("highlights the saved singing part across scores", async ({ page }) => {
+  await catalog(page);
+  await page.route("**/api/catalog", (route) => route.fulfill({
+    json: { scores: ["warmup", "encore"].map((id) => ({
+      id, name: id + ".musicxml", path: id + ".musicxml", format: "musicxml", ready: true
+    })), error: null }
+  }));
+  await page.route("**/api/scores/encore/musicxml", (route) => route.fulfill({ contentType: "application/xml", body: xml }));
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByLabel("I sing").selectOption("alto");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const highlights = page.locator(".singing-part-highlight");
+  await expect(highlights.first()).toBeVisible();
+  await page.getByLabel("Show").selectOption({ label: "Sopran" });
+  await expect(highlights).toHaveCount(0);
+  await page.getByRole("button", { name: "Scores", exact: true }).click();
+  await page.getByRole("button", { name: /encore.*musicxml/i }).click();
+  await expect(highlights.first()).toBeVisible();
+  await page.reload();
+  await expect(highlights.first()).toBeVisible();
 });

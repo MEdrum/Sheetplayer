@@ -7,7 +7,7 @@
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
   import { SystemFollow } from "$lib/client/system-follow";
-  import { selectionRange, transportTime, voiceId } from "$lib/client/rehearsal";
+  import { selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
 
   export let data: PageData;
 
@@ -24,6 +24,7 @@
   let audioError = "";
   let settingsError = "";
   let settingsOpen = false;
+  let singingPart = "";
   let catalogOpen = false;
   let mixerOpen = false;
   let outputVolume = 0.75;
@@ -261,6 +262,9 @@
         scoreLoading = false;
         systemFollow.reset();
       });
+      api.postRenderFinished.on(() => {
+        if (!controller.signal.aborted) highlightSingingPart(api);
+      });
       api.playerReady.on(() => {
         if (controller.signal.aborted) return;
         ready = true;
@@ -448,6 +452,37 @@
       { top: scrollTop, height: scoreHost.clientHeight }, visibleSystem?.visualBounds ?? currentSystem, tempo
     );
     if (top !== null) scoreHost.scrollTop = top;
+  }
+
+  function highlightSingingPart(api: AlphaTabApi) {
+    const surface = scoreHost.querySelector(".at-surface");
+    if (!surface) return;
+    surface.querySelector(".singing-part-highlights")?.remove();
+    const matching = singingTrackIndexes(tracks.map((track) => track.name), singingPart);
+    if (!matching.size || !api.boundsLookup) return;
+
+    const layer = document.createElement("div");
+    layer.className = "singing-part-highlights";
+    layer.setAttribute("aria-hidden", "true");
+    for (const system of api.boundsLookup.staffSystems) {
+      for (const staff of system.bars[0]?.bars ?? []) {
+        if (!matching.has(staff.bar.staff.track.index)) continue;
+        const { y, h } = staff.visualBounds;
+        const { x, w } = system.realBounds;
+        const highlight = document.createElement("div");
+        highlight.className = "singing-part-highlight";
+        Object.assign(highlight.style, {
+          left: x + "px", top: y + "px", width: w + "px", height: h + "px"
+        });
+        layer.append(highlight);
+      }
+    }
+    if (layer.childElementCount) surface.append(layer);
+  }
+
+  function saveSingingPart() {
+    localStorage.setItem("sheetplayer-singing-part", singingPart);
+    if (renderer) highlightSingingPart(renderer);
   }
 
   function showPart(part: string) {
@@ -699,6 +734,7 @@
       return;
     }
     await sync?.dispose(true);
+    localStorage.removeItem("sheetplayer-singing-part");
     localStorage.removeItem("sheetplayer-theme");
     localStorage.removeItem("sheetplayer-accent");
     localStorage.removeItem("sheetplayer-output-volume");
@@ -752,6 +788,7 @@
   }
 
   onMount(() => {
+    singingPart = localStorage.getItem("sheetplayer-singing-part") ?? "";
     theme = localStorage.getItem("sheetplayer-theme") ?? "system";
     accent = localStorage.getItem("sheetplayer-accent") ?? "#227965";
     startSync();
@@ -793,6 +830,19 @@
     <section class="preferences" aria-label="Settings">
       <label>Appearance <select bind:value={theme} on:change={saveAppearance}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label>Accent <input type="color" bind:value={accent} on:change={saveAppearance} /></label>
+      <label>I sing
+        <select bind:value={singingPart} on:change={saveSingingPart}>
+          <option value="">No staff highlight</option>
+          {#each singingVoices as voice}
+            <optgroup label={voice[0].toUpperCase() + voice.slice(1)}>
+              <option value={voice}>{voice[0].toUpperCase() + voice.slice(1)} (all)</option>
+              {#each [1, 2, 3] as division}
+                <option value={voice + "-" + division}>{voice[0].toUpperCase() + voice.slice(1)} {division}</option>
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+      </label>
       <button type="button" on:click={clearData}>Clear data</button>
       <div class="pairing">
         <h3>Sync settings</h3>
