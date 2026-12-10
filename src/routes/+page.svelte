@@ -433,7 +433,7 @@
       }
       return;
     }
-    const currentTop = bar.staffSystemBounds?.realBounds.y ?? bounds.y;
+    const currentSystem = bar.staffSystemBounds?.visualBounds ?? bounds;
     const range = api.playbackRange;
     const nextBar = api.isLooping && range && endTick >= range.endTick ? undefined : barAtTick(api, endTick);
     const nextSystem = nextBar?.start === endTick
@@ -441,9 +441,12 @@
       : undefined;
     const scrollTop = scoreHost.scrollTop;
     const visibleSystem = seek
-      ? lookup?.staffSystems.findLast((system) => system.realBounds.y <= scrollTop)?.realBounds.y
+      ? lookup?.staffSystems.findLast((system) => system.realBounds.y <= scrollTop)
       : undefined;
-    const top = systemFollow.move(currentTop, nextSystem?.realBounds.y ?? null, position, endTick, seek, scrollTop, visibleSystem ?? currentTop, tempo);
+    const top = systemFollow.move(
+      currentSystem, nextSystem?.visualBounds ?? null, position, endTick, seek,
+      { top: scrollTop, height: scoreHost.clientHeight }, visibleSystem?.visualBounds ?? currentSystem, tempo
+    );
     if (top !== null) scoreHost.scrollTop = top;
   }
 
