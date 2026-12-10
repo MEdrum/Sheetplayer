@@ -1,0 +1,20 @@
+import { describe, expect, it } from "vitest";
+import { selectionRange, transportTime, voiceId } from "../src/lib/client/rehearsal";
+
+describe("rehearsal controls", () => {
+  it("maps localized names without merging divided voices", () => {
+    expect(voiceId("Alt", 2)).toBe("alto");
+    expect(voiceId("Mezzo-Sopran", 1)).toBe("mezzo");
+    expect(voiceId("Sopran 2", 1)).toBe("soprano-2");
+    expect(voiceId("Trombone", 0)).toBe("track-0");
+  });
+
+  it("includes the full last measure and rejects inverted and invalid ranges", () => {
+    const bars = [{ start: 0, end: 480 }, { start: 480, end: 2400 }, { start: 2400, end: 4320 }];
+    expect(selectionRange(bars, 2, 3)).toEqual({ startTick: 480, endTick: 4320 });
+    expect(selectionRange(bars, 3, 2)).toBeNull();
+    expect(selectionRange(bars, 0, 3)).toBeNull();
+    expect(selectionRange(bars, 1, 4)).toBeNull();
+    expect(transportTime(64.9)).toBe("1:04");
+  });
+});
