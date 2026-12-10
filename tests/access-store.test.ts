@@ -67,6 +67,19 @@ describe("group invitations", () => {
     expect(access.groupsForProfile(profile)).toHaveLength(2);
   });
 
+  it("allows multiple shares per group and multiple groups per share", () => {
+    const { access } = open();
+    const choirA = access.createGroup("Choir A");
+    const choirB = access.createGroup("Choir B");
+    const share = access.createShare("Shared repertoire", "https://cloud.example/s/token", [choirA.id, choirB.id]);
+    expect(access.listShares()).toMatchObject([{ id: share.id, groups: [choirA, choirB] }]);
+    expect(access.createShare("Choir A archive", "https://cloud.example/s/other", [choirA.id]).groups).toEqual([choirA]);
+    expect(access.updateShareGroups(share.id, [choirA.id])).toBe(true);
+    expect(access.listShares().find(({ id }) => id === share.id)?.groups).toEqual([choirA]);
+    expect(access.deleteGroup(choirA.id)).toBe(true);
+    expect(access.listShares().find(({ id }) => id === share.id)?.groups).toEqual([]);
+  });
+
   it("hashes and expires administrator sessions and never stores invitation secrets", () => {
     const { access } = open();
     expect(access.createAdminSession("correct", "wrong", 0)).toBeNull();

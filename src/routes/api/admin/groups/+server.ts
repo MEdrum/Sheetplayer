@@ -1,6 +1,7 @@
 import { json, type RequestHandler } from "@sveltejs/kit";
 import { accessStore } from "$lib/server/access-instance";
 import { adminCookie, requireAdmin } from "$lib/server/admin";
+import { refreshCatalog } from "$lib/server/catalog-state";
 
 export const GET: RequestHandler = ({ cookies, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
@@ -36,5 +37,6 @@ export const DELETE: RequestHandler = ({ cookies, url, setHeaders }) => {
   const groupId = url.searchParams.get("id");
   if (!groupId) return json({ message: "A group ID is required." }, { status: 400 });
   if (!accessStore().deleteGroup(groupId)) return json({ message: "Group not found." }, { status: 404 });
+  void refreshCatalog();
   return json({ deleted: true });
 };

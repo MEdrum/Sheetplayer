@@ -27,7 +27,7 @@ function checkedMusicXml(xml: string): string {
 }
 
 async function downloadSource(score: Score): Promise<Buffer> {
-  const share = env.NEXTCLOUD_SHARE_URL;
+  const share = score.shareUrl ?? env.NEXTCLOUD_SHARE_URL;
   if (!share) throw new Error("The Nextcloud share is not configured.");
   if ((score.size ?? 0) > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
   const response = await fetch(davFileUrl(share, score.path), {
@@ -87,7 +87,7 @@ async function convertMscz(source: Buffer, output: string): Promise<string> {
 
 function versionKey(score: Score): string {
   return createHash("sha256").update(JSON.stringify([
-    env.NEXTCLOUD_SHARE_URL, env.MUSESCORE_BIN, score.path, score.modifiedAt, score.size
+    score.shareUrl ?? env.NEXTCLOUD_SHARE_URL, env.MUSESCORE_BIN, score.path, score.modifiedAt, score.size
   ])).digest("hex");
 }
 

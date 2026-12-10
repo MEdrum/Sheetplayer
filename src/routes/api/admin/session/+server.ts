@@ -10,7 +10,8 @@ export const GET: RequestHandler = ({ cookies, setHeaders }) => {
   return json({ enabled: Boolean(env.ADMIN_TOKEN), authenticated: accessStore().isAdminSession(cookies.get(adminCookie)) });
 };
 
-export const POST: RequestHandler = async ({ request, cookies, url }) => {
+export const POST: RequestHandler = async ({ request, cookies, url, setHeaders }) => {
+  setHeaders({ "cache-control": "private, no-store" });
   if (!env.ADMIN_TOKEN) return json({ message: "Admin access is not configured on this server." }, { status: 503 });
   let body: { token?: unknown };
   try {

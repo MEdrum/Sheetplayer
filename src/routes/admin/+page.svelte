@@ -5,6 +5,7 @@
   export let data: PageData;
 
   type Group = { id: string; name: string };
+  type Share = { id: string; name: string; url: string; groups: Group[] };
   type Invitation = {
     id: string; name: string; groups: Group[]; createdAt: number;
     expiresAt: number | null; revokedAt: number | null;
@@ -14,8 +15,13 @@
   let groupName = "";
   let inviteName = "";
   let groups: Group[] = [];
+  let shares: Share[] = [];
   let invitations: Invitation[] = [];
   let selectedGroups: string[] = [];
+  let selectedShareGroups: string[] = [];
+  let shareGroups: Record<string, string[]> = {};
+  let shareName = "";
+  let shareUrl = "";
   let accent = "#7554a4";
   let secondaryAccent = "#d97755";
   let expiresIn = "week";
@@ -38,12 +44,15 @@
     const session = await api<{ authenticated: boolean }>("/api/admin/session");
     authenticated = session.authenticated;
     if (authenticated) {
-      const [groupResult, invitationResult] = await Promise.all([
+      const [groupResult, invitationResult, shareResult] = await Promise.all([
         api<{ groups: Group[] }>("/api/admin/groups"),
-        api<{ invitations: Invitation[] }>("/api/admin/invitations")
+        api<{ invitations: Invitation[] }>("/api/admin/invitations"),
+        api<{ shares: Share[] }>("/api/admin/shares")
       ]);
       groups = groupResult.groups;
       invitations = invitationResult.invitations;
+      shares = shareResult.shares;
+      shareGroups = Object.fromEntries(shares.map((share) => [share.id, share.groups.map((group) => group.id)]));
     }
   }
 
@@ -67,6 +76,7 @@
       await api("/api/admin/session", "DELETE");
       authenticated = false;
       groups = [];
+      shares = [];
       invitations = [];
     } catch (error) {
       message = error instanceof Error ? error.message : "Sign-out failed.";
@@ -85,6 +95,44 @@
       message = error instanceof Error ? error.message : "Could not create group.";
     } finally {
       busy = false;
+    }
+  }
+
+  async function createShare(event: SubmitEvent) {
+    event.preventDefault();
+    busy = true;
+    message = "";
+    try {
+      await api("/api/admin/shares", "POST", {
+        name: shareName, url: shareUrl, groupIds: selectedShareGroups
+      });
+      shareName = "";
+      shareUrl = "";
+      selectedShareGroups = [];
+      await refresh();
+    } catch (error) {
+      message = error instanceof Error ? error.message : "Could not add share.";
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveShareGroups(share: Share) {
+    try {
+      await api(`/api/admin/shares/${encodeURIComponent(share.id)}`, "PATCH", { groupIds: shareGroups[share.id] });
+      await refresh();
+    } catch (error) {
+      message = error instanceof Error ? error.message : "Could not update share groups.";
+    }
+  }
+
+  async function deleteShare(share: Share) {
+    if (!window.confirm(`Remove "${share.name}" and stop publishing its scores?`)) return;
+    try {
+      await api(`/api/admin/shares/${encodeURIComponent(share.id)}`, "DELETE");
+      await refresh();
+    } catch (error) {
+      message = error instanceof Error ? error.message : "Could not remove share.";
     }
   }
 
@@ -176,6 +224,40 @@
     </section>
 
     <section>
+      <h2>Nextcloud shares</h2>
+      <form onsubmit={createShare}>
+        <label>Share name <input bind:value={shareName} maxlength="80" required /></label>
+        <label>Public share URL <input type="url" bind:value={shareUrl} placeholder="https://cloud.example/s/token?dir=/Choir" required /></label>
+        <fieldset>
+          <legend>Choirs that can access this share</legend>
+          {#each groups as group (group.id)}
+            <label class="check"><input type="checkbox" value={group.id} bind:group={selectedShareGroups} />{group.name}</label>
+          {/each}
+          {#if !groups.length}<p>Create a group first.</p>{/if}
+        </fieldset>
+        <button disabled={busy || !groups.length}>Add share</button>
+      </form>
+      {#if shares.length}
+        <ul>
+          {#each shares as share (share.id)}
+            <li class="share-row">
+              <span><strong>{share.name}</strong><small>{share.groups.map((group) => group.name).join(", ") || "No groups assigned"}</small></span>
+              <div class="row share-actions">
+                <label class="sr-only" for={`share-groups-${share.id}`}>Groups for {share.name}</label>
+                <select id={`share-groups-${share.id}`} multiple size={Math.min(groups.length, 4)} bind:value={shareGroups[share.id]} aria-label={`Groups for ${share.name}`}>
+                  {#each groups as group (group.id)}<option value={group.id}>{group.name}</option>{/each}
+                </select>
+                <button type="button" disabled={!shareGroups[share.id]?.length} onclick={() => saveShareGroups(share)}>Save groups</button>
+                <button type="button" onclick={() => deleteShare(share)}>Remove</button>
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {:else}<p>No group shares configured.</p>{/if}
+      <small>The legacy <code>NEXTCLOUD_SHARE_URL</code> environment variable remains visible to all browser sessions.</small>
+    </section>
+
+    <section>
       <h2>Create invitation</h2>
       <form onsubmit={createInvitation}>
         <label>Invitation name <input bind:value={inviteName} maxlength="80" required /></label>
@@ -240,6 +322,10 @@
   button { min-height: 2.5rem; padding: .45rem .75rem; border: 1px solid #b19d82; border-radius: .45rem; background: white; color: inherit; cursor: pointer; }
   button:disabled { opacity: .6; cursor: default; }
   fieldset { display: flex; flex-wrap: wrap; gap: .8rem 1.2rem; border: 1px solid #cbb99f; border-radius: .45rem; }
+  .share-row { align-items: flex-start; }
+  .share-actions { justify-content: flex-end; flex-wrap: wrap; }
+  .share-actions select { min-width: 10rem; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   .check { display: flex; align-items: center; gap: .4rem; }
   ul { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
   li { border-top: 1px solid #e5d8c5; padding-top: .5rem; }

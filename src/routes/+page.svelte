@@ -142,6 +142,18 @@
   let horizontal = false;
 
   $: visibleScores = scores.filter((score) => score.name.toLowerCase().includes(query.trim().toLowerCase()));
+  $: visibleScoreGroups = (() => {
+    const groups = new Map<string, { id: string; name: string; scores: Score[] }>();
+    for (const score of visibleScores) {
+      const scoreGroups = score.groups?.length ? score.groups : [{ id: "public", name: "Shared with everyone" }];
+      for (const group of scoreGroups) {
+        const section = groups.get(group.id) ?? { ...group, scores: [] };
+        section.scores.push(score);
+        groups.set(group.id, section);
+      }
+    }
+    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
+  })();
   $: hasStems = Boolean(selected && Object.keys(selected.audioTracks ?? {}).length);
 
   const title = (score: Score) => score.name.replace(/\.[^.]+$/, "");
@@ -1773,11 +1785,16 @@
       {:else if !visibleScores.length && !catalogError}
         <p class="muted">{scores.length ? "No matching scores." : "No scores are available."}</p>
       {:else}
-        {#each visibleScores as score (score.id)}
-          <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => loadScore(score, true)}>
-            <span>{title(score)}</span>
-            <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
-          </button>
+        {#each visibleScoreGroups as group (group.id)}
+          <section class="score-group" aria-labelledby={`group-${group.id}`}>
+            <h2 id={`group-${group.id}`}>{group.name}</h2>
+            {#each group.scores as score (score.id)}
+              <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => loadScore(score, true)}>
+                <span>{title(score)}</span>
+                <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
+              </button>
+            {/each}
+          </section>
         {/each}
       {/if}
     </aside>

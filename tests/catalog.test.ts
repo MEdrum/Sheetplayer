@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { catalogRelativePath, parseDavResponse, scoreFromDavEntry, sortScores, webDavUrl } from "../src/lib/server/catalog";
+import { scoreAccessible } from "../src/lib/score-access";
 
 describe("catalog discovery", () => {
   it("recognizes supported score formats", () => {
     expect(scoreFromDavEntry("/choir/song.musicxml", null, 10)?.format).toBe("musicxml");
     expect(scoreFromDavEntry("/choir/readme.pdf", null, 10)).toBeNull();
+  });
+
+  it("namespaces identical paths across shares and restricts group scores", () => {
+    const a = scoreFromDavEntry("/choir/song.musicxml", null, 10, "share-a")!;
+    const b = scoreFromDavEntry("/choir/song.musicxml", null, 10, "share-b")!;
+    expect(a.id).not.toBe(b.id);
+    expect(scoreAccessible({ ...a, groups: [{ id: "choir-a", name: "Choir A" }] }, new Set(["choir-a"]))).toBe(true);
+    expect(scoreAccessible({ ...a, groups: [{ id: "choir-a", name: "Choir A" }] }, new Set(["choir-b"]))).toBe(false);
+    expect(scoreAccessible(a, new Set())).toBe(true);
   });
 
   it("sorts by modification time with deterministic fallback", () => {

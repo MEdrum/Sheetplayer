@@ -2,18 +2,21 @@ import { error } from "@sveltejs/kit";
 import { env } from "$env/dynamic/private";
 import { davFileUrl } from "$lib/server/catalog";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
+import { canAccessScore } from "$lib/server/score-access";
 import type { RequestHandler } from "./$types";
 
-export const GET: RequestHandler = async ({ params, fetch, request }) => {
+export const GET: RequestHandler = async ({ params, fetch, request, locals }) => {
   if (!/^[a-z0-9-]+$/.test(params.voice)) throw error(400, "Invalid voice name.");
   if (!getCatalogSnapshot().refreshedAt) await refreshCatalog();
   const score = getCatalogSnapshot().scores.find((item) => item.id === params.id);
+  if (!score || !canAccessScore(locals.sessionId, score)) throw error(404, "TeachMe track not found.");
   const tracks = score?.audioTracks ?? {};
   const path = Object.hasOwn(tracks, params.voice) ? tracks[params.voice] : undefined;
-  if (!path || !env.NEXTCLOUD_SHARE_URL) throw error(404, "TeachMe track not found.");
+  const share = score.shareUrl ?? env.NEXTCLOUD_SHARE_URL;
+  if (!path || !share) throw error(404, "TeachMe track not found.");
   const range = request.headers.get("range");
   if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) throw error(400, "Invalid audio byte range.");
-  const response = await fetch(davFileUrl(env.NEXTCLOUD_SHARE_URL, path), {
+  const response = await fetch(davFileUrl(share, path), {
     headers: range ? { range, "accept-encoding": "identity" } : { "accept-encoding": "identity" },
     signal: AbortSignal.any([request.signal, AbortSignal.timeout(Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000))])
   }).catch(() => { throw error(502, "Nextcloud could not be reached for the TeachMe track."); });
@@ -23,7 +26,7 @@ export const GET: RequestHandler = async ({ params, fetch, request }) => {
   }
   const headers = new Headers({
     "content-type": response.headers.get("content-type") ?? "application/octet-stream",
-    "cache-control": "private, max-age=3600"
+    "cache-control": "private, no-store"
   });
   for (const name of ["accept-ranges", "content-range", "etag", "last-modified"]) {
     const value = response.headers.get(name);

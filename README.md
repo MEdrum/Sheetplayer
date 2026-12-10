@@ -22,7 +22,7 @@ npm run dev
 
 Set `NEXTCLOUD_SHARE_URL` to a public folder’s share link. A URL ending in `/s/<token>` uses the share root. A URL with `?dir=/name` limits discovery to that subfolder. Set `MUSESCORE_BIN` if the converter executable is outside the default command path. The catalog searches subdirectories, orders scores by modification time with a deterministic path fallback, and preserves the last successful list during upstream outages. Folder paths and file formats distinguish duplicate titles.
 
-Set `ADMIN_TOKEN` to enable `/admin`. Administrators can create choir groups and reusable invitation links with selected groups, theme colors, and an expiry (1, 7, or 30 days, or no expiry). Opening an invitation adds those groups to the visitor’s persistent browser profile; linked devices share the same profile. The invitation URL is a bearer credential, so share it only with its intended choir. Admin sign-in uses an eight-hour, HttpOnly session cookie.
+Set `ADMIN_TOKEN` to enable `/admin`. Administrators can create choir groups, add multiple Nextcloud share URLs to one or more groups, and create reusable invitation links with selected groups, theme colors, and an expiry (1, 7, or 30 days, or no expiry). The catalog and score endpoints only show and serve a choir’s shares to profiles invited into that group. Opening an invitation adds those groups to the visitor’s persistent browser profile; linked devices share the same profile. The invitation URL is a bearer credential, so share it only with its intended choir. Admin sign-in uses an eight-hour, HttpOnly session cookie.
 
 ## Rehearsing a score
 
@@ -91,7 +91,7 @@ For a host installation, run `npm ci && npm run build` and start `node build` wi
 
 A persistent random cookie identifies the browser’s rehearsal settings. Profiles are retained until cleared. Pairing uses a random single-use code valid for 10 minutes. A linked device can unlink another device. Settings are readable by the host administrator. If all linked browsers lose their cookies, the profile cannot be recovered through the app.
 
-Group memberships attach to a synced settings profile, so linked browsers receive the same invitation access. Invitation tokens are stored as hashes and are reusable until revoked or expired. Deleting a group removes its memberships. The invitation’s theme colors are saved in the browser’s local appearance preferences.
+Group memberships attach to a synced settings profile, so linked browsers receive the same invitation access. Invitation tokens are stored as hashes and are reusable until revoked or expired. Deleting a group removes its memberships and share associations. The invitation’s theme colors are saved in the browser’s local appearance preferences. Share URLs are stored on the server and only shown in the admin page. The legacy `NEXTCLOUD_SHARE_URL`, when configured, remains public to all browser sessions for backwards compatibility.
 
 Linked browsers poll for changes while visible. Edits made while offline are queued in the current browser and retried on reconnect. Concurrent edits merge by field. The last accepted update wins when two devices change the same field. Appearance is local to each browser. **Clear data** removes the current browser from its profile and deletes the profile if no linked devices remain.
 
@@ -101,12 +101,14 @@ Back up the settings database with SQLite’s backup command, or stop the app an
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/catalog` | Sorted catalog with refresh status and available TeachMe URLs |
+| `GET /api/catalog` | Per-profile catalog grouped by choir, with refresh status and available TeachMe URLs |
 | `GET /api/scores/:id/musicxml` | Read, extract, or convert an arrangement |
 | `GET /api/scores/:id/audio/:voice` | Stream a validated TeachMe track |
 | `GET/PATCH/DELETE /api/settings` | Read, update changed fields, or clear this browser’s settings |
 | `GET/POST /api/settings/pairing` | List linked devices and issue, redeem, or revoke a pairing |
 | `GET/POST/DELETE /api/admin/groups` | List, create, or delete groups (admin session required) |
+| `GET/POST /api/admin/shares` | List or add group-scoped Nextcloud shares (admin session required) |
+| `PATCH/DELETE /api/admin/shares/:id` | Change share group access or remove a share (admin session required) |
 | `GET/POST /api/admin/invitations` | List or create reusable invitations (admin session required) |
 | `DELETE /api/admin/invitations/:id` | Revoke an invitation (admin session required) |
 | `GET/POST/DELETE /api/admin/session` | Check, create, or revoke an admin session |

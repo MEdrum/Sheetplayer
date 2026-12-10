@@ -37,6 +37,14 @@ export interface NewInvitation {
   expiresAt: number | null;
 }
 
+export interface Share {
+  id: string;
+  name: string;
+  url: string;
+  groups: Group[];
+  createdAt: number;
+}
+
 export class AccessStore {
   private db: DatabaseSync;
 
@@ -58,6 +66,14 @@ export class AccessStore {
         PRIMARY KEY (profile, group_id)
       );
       CREATE INDEX IF NOT EXISTS memberships_by_group ON memberships(group_id);
+      CREATE TABLE IF NOT EXISTS shares (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS group_shares (
+        group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+        PRIMARY KEY (group_id, share_id)
+      );
       CREATE TABLE IF NOT EXISTS invitations (
         id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         group_ids TEXT NOT NULL, accent TEXT NOT NULL, secondary_accent TEXT NOT NULL,
@@ -102,6 +118,62 @@ export class AccessStore {
 
   deleteGroup(groupId: string): boolean {
     return this.db.prepare("DELETE FROM groups WHERE id = ?").run(groupId).changes > 0;
+  }
+
+  createShare(name: string, url: string, groupIds: string[], now = Date.now()): Share {
+    const groups = this.listGroups().filter((group) => groupIds.includes(group.id));
+    if (!groups.length || groups.length !== groupIds.length || groupIds.length !== new Set(groupIds).size) {
+      throw new Error("Choose one or more existing groups.");
+    }
+    const share = { id: id(), name: name.trim(), url, groups, createdAt: now };
+    const addGroup = this.db.prepare("INSERT INTO group_shares VALUES (?, ?)");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("INSERT INTO shares VALUES (?, ?, ?, ?)").run(share.id, share.name, share.url, share.createdAt);
+      for (const groupId of groupIds) addGroup.run(groupId, share.id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return share;
+  }
+
+  listShares(): Share[] {
+    const rows = this.db.prepare("SELECT id, name, url, created_at AS createdAt FROM shares ORDER BY name COLLATE NOCASE")
+      .all() as { id: string; name: string; url: string; createdAt: number }[];
+    const groups = this.listGroups();
+    const links = this.db.prepare("SELECT group_id AS groupId, share_id AS shareId FROM group_shares").all()
+      .map((row) => ({ groupId: String(row.groupId), shareId: String(row.shareId) }));
+    return rows.map((share) => ({
+      ...share,
+      groups: groups.filter((group) => links.some((link) => link.shareId === share.id && link.groupId === group.id))
+    }));
+  }
+
+  updateShareGroups(shareId: string, groupIds: string[]): boolean {
+    const groups = this.listGroups();
+    if (!this.db.prepare("SELECT 1 FROM shares WHERE id = ?").get(shareId)) return false;
+    if (!groupIds.length || groupIds.some((groupId) => !groups.some((group) => group.id === groupId)) ||
+        groupIds.length !== new Set(groupIds).size) {
+      throw new Error("Choose one or more existing groups.");
+    }
+    const remove = this.db.prepare("DELETE FROM group_shares WHERE share_id = ?");
+    const add = this.db.prepare("INSERT INTO group_shares VALUES (?, ?)");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      remove.run(shareId);
+      for (const groupId of groupIds) add.run(groupId, shareId);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return true;
+  }
+
+  deleteShare(shareId: string): boolean {
+    return this.db.prepare("DELETE FROM shares WHERE id = ?").run(shareId).changes > 0;
   }
 
   createInvitation(input: NewInvitation, now = Date.now()): { invitation: Invitation; token: string } {

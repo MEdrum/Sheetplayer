@@ -26,18 +26,19 @@ interface DavPropertyStatus {
   };
 }
 
-export function scoreFromDavEntry(path: string, modifiedAt: string | null, size: number | null): Score | null {
+export function scoreFromDavEntry(path: string, modifiedAt: string | null, size: number | null, sourceId?: string): Score | null {
   const name = path.split("/").at(-1) ?? "";
   const format = formats[name.slice(name.lastIndexOf(".")).toLowerCase()];
   if (!format) return null;
   return {
-    id: createHash("sha256").update(path).digest("hex").slice(0, 20),
+    id: createHash("sha256").update(sourceId ? `${sourceId}\0${path}` : path).digest("hex").slice(0, 20),
     name,
     path,
     format,
     modifiedAt,
     size,
-    ready: format !== "mscz"
+    ready: format !== "mscz",
+    ...(sourceId ? { sourceId } : {})
   };
 }
 
@@ -114,7 +115,7 @@ function teachMeTracks(score: Score, paths: Set<string>): Record<string, string>
   return Object.fromEntries([...matches].filter(([, files]) => files.length === 1).map(([voice, [file]]) => [voice, file]));
 }
 
-export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}): Score[] {
+export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}, sourceId?: string): Score[] {
   const parsed = new XMLParser({
     ignoreAttributes: false,
     removeNSPrefix: true,
@@ -137,7 +138,7 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
     const created = prop?.creationdate;
     const timestamp = [modified, created].find((date) => typeof date === "string" && Number.isFinite(Date.parse(date))) ?? null;
     const length = Number(prop?.getcontentlength);
-    const score = scoreFromDavEntry(path, timestamp, Number.isSafeInteger(length) && length >= 0 ? length : null);
+    const score = scoreFromDavEntry(path, timestamp, Number.isSafeInteger(length) && length >= 0 ? length : null, sourceId);
     if (score) scores.set(path, score);
   }
   return sortScores([...scores.values()].map((score) => {
@@ -156,7 +157,7 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
   }));
 }
 
-export async function fetchCatalog(shareUrl: string, timeoutMs: number, mapping?: AudioMap): Promise<Score[]> {
+export async function fetchCatalog(shareUrl: string, timeoutMs: number, mapping?: AudioMap, sourceId?: string): Promise<Score[]> {
   const url = webDavUrl(shareUrl);
   const response = await fetch(url, {
     method: "PROPFIND",
@@ -165,5 +166,6 @@ export async function fetchCatalog(shareUrl: string, timeoutMs: number, mapping?
     signal: AbortSignal.timeout(timeoutMs)
   });
   if (!response.ok) throw new Error(`Nextcloud returned HTTP ${response.status}.`);
-  return parseDavResponse(await response.text(), url, mapping);
+  return parseDavResponse(await response.text(), url, mapping, sourceId)
+    .map((score) => ({ ...score, sourceId: sourceId ?? "legacy-public", shareUrl }));
 }
