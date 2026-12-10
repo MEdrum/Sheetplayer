@@ -6,7 +6,7 @@ const aliases: Record<string, string> = {
 
 /** Uses a known choir-part alias, retaining labels for distinct numbered parts. */
 export function voiceId(name: string, index: number): string {
-  const match = /^(mezzo[ -]?sopran(?:o)?|soprano?|alto?|tenor|bass)(?:\s*[- ]?\s*(\d+))?$/i.exec(name.trim());
+  const match = /^(mezzo(?:[ -]?soprano?)?|soprano?|alto?|tenor|bass)(?:\s*[- ]?\s*(\d+))?$/i.exec(name.trim());
   if (!match) return `track-${index}`;
   const voice = aliases[match[1].toLowerCase().replace(/[- ]/g, "")];
   return match[2] ? `${voice}-${match[2]}` : voice;

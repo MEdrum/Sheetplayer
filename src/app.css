@@ -307,6 +307,30 @@ kbd { font: .72rem ui-monospace, monospace; color: var(--muted); pointer-events:
 .singing-part-highlights { position: absolute; inset: 0; pointer-events: none; }
 .singing-part-highlight {
   position: absolute;
-  border-inline-start: 3px solid var(--chosen-accent);
-  background: color-mix(in srgb, var(--chosen-accent) 15%, transparent);
+  border-inline-start: 3px solid var(--secondary);
+  background: color-mix(in srgb, var(--secondary) 22%, transparent);
 }
+
+.topbar { border-block-end-color: color-mix(in srgb, var(--line), var(--accent) 44%); }
+.topbar strong { border-inline-start: .22rem solid var(--secondary); padding-inline-start: .5rem; }
+.tool-panel, .shortcut-settings { background: color-mix(in srgb, var(--surface), var(--accent) 7%); }
+.loop-heading { border-inline-start: .2rem solid var(--secondary); padding-inline-start: .4rem; }
+.score-loop-overlay { position: absolute; inset: 0; pointer-events: none; }
+.score-loop-overlay > div { position: absolute; }
+.outside-loop { background: #fffbf18c; }
+.inverted-score .outside-loop { background: #0008; }
+.picked-measure { background: color-mix(in srgb, var(--secondary) 34%, transparent); box-shadow: inset 0 0 0 2px var(--secondary); }
+.voice-chooser {
+  width: min(32rem, calc(100% - 1.5rem));
+  padding: 1rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+}
+.voice-chooser::backdrop { background: #0007; }
+.voice-chooser h2 { font-size: 1.45rem; }
+.voice-chooser .toolbar { margin-block-start: .7rem; }
+.voice-shortcut-actions { margin-block-start: .5rem; }
+.dimmed-staff { position: absolute; background: #fffbf199; backdrop-filter: grayscale(1); }
+.inverted-score .dimmed-staff { background: #0009; }

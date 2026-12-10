@@ -7,6 +7,7 @@
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
   import { SystemFollow } from "$lib/client/system-follow";
+  import { PitchPreview } from "$lib/client/pitch-preview";
   import { selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
 
   export let data: PageData;
@@ -65,7 +66,7 @@
   let pickedStart = 1;
   let currentMeasure = 1;
   let notationPart = "all";
-  let soloPart: number | null = null;
+  const pitchPreview = new PitchPreview();
   let fullscreen = false;
   let sync: BrowserSettings | undefined;
   let pairingBusy = false;
@@ -97,9 +98,13 @@
       || (flag === "mutedVoices" && (preferences.voiceMixes[key] ?? preferences.voiceMixes[alias]) === "muted");
   }
 
+  function isSilenced(track: model.Track) {
+    return (soloPart !== null && soloPart !== track.index) || flagEnabled(track, "mutedVoices", settings);
+  }
+
   function audibleLevel(track: model.Track): number {
     const emphasized = tracks.some((part) => flagEnabled(part, "emphasizedVoices", settings));
-    if ((soloPart !== null && soloPart !== track.index) || flagEnabled(track, "mutedVoices", settings)) return 0;
+    if (isSilenced(track)) return 0;
     const volume = settings.voiceVolumes[preference(track)] ?? settings.voiceVolumes[trackKey(track)] ?? 1;
     return emphasized && !flagEnabled(track, "emphasizedVoices", settings) ? volume * 0.18 : volume;
   }
@@ -133,6 +138,7 @@
     }
     if (renderer && ready) renderer.masterVolume = outputVolume * 0.45;
     engine?.mix(recordedLevels, outputVolume);
+    if (renderer) paintStaffHighlights(renderer);
   }
 
   async function loadCatalog(restoreSelection = false) {
@@ -174,6 +180,7 @@
     selected = score;
     teachMeAdvance = Number(localStorage.getItem("sheetplayer-teachme-timing:" + score.id)) || 0;
     catalogOpen = mixerOpen = loopOpen = false;
+    pitchPreview.stop();
     currentMeasure = 1;
     lastFollowMeasure = -1;
     systemFollow.reset();
@@ -234,13 +241,21 @@
       followObserver.observe(scoreHost);
       updateFollowOffset();
       scoreHost.addEventListener("click", (event) => {
-        if (!pickLoop || event.button !== 0) return;
+        if (event.button !== 0) return;
         const surface = scoreHost.querySelector(".at-surface");
         if (!surface) return;
         const bounds = surface.getBoundingClientRect();
-        const beat = api.boundsLookup?.getBeatAtPos(event.clientX - bounds.left, event.clientY - bounds.top);
-        if (!beat) return;
-        const measure = beat.voice.bar.masterBar.index + 1;
+        const x = event.clientX - bounds.left;
+        const y = event.clientY - bounds.top;
+        if (!pickLoop) {
+          const note = noteAtPoint(api, x, y);
+          if (note) playPitchReferences([note.realValue + transpose]);
+          return;
+        }
+        const bar = api.boundsLookup?.staffSystems.flatMap((system) => system.bars).find(({ realBounds: box }) =>
+          x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h);
+        if (!bar) return;
+        const measure = bar.index + 1;
         if (pickLoop === "start") {
           pickedStart = measure;
           pickLoop = "end";
@@ -263,7 +278,10 @@
         systemFollow.reset();
       });
       api.postRenderFinished.on(() => {
-        if (!controller.signal.aborted) highlightSingingPart(api);
+        if (!controller.signal.aborted) {
+          paintStaffHighlights(api);
+          paintLoop(api, loop, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
+        }
       });
       api.playerReady.on(() => {
         if (controller.signal.aborted) return;
@@ -454,23 +472,30 @@
     if (top !== null) scoreHost.scrollTop = top;
   }
 
-  function highlightSingingPart(api: AlphaTabApi) {
+  function paintStaffHighlights(api: AlphaTabApi) {
     const surface = scoreHost.querySelector(".at-surface");
     if (!surface) return;
     surface.querySelector(".singing-part-highlights")?.remove();
     const matching = singingTrackIndexes(tracks.map((track) => track.name), singingPart);
-    if (!matching.size || !api.boundsLookup) return;
+    const dimmed = new Set(tracks.filter(isSilenced).map((track) => track.index));
+    if ((!matching.size && !dimmed.size) || !api.boundsLookup) return;
 
     const layer = document.createElement("div");
     layer.className = "singing-part-highlights";
     layer.setAttribute("aria-hidden", "true");
     for (const system of api.boundsLookup.staffSystems) {
-      for (const staff of system.bars[0]?.bars ?? []) {
-        if (!matching.has(staff.bar.staff.track.index)) continue;
-        const { y, h } = staff.visualBounds;
+      const firstBar = system.bars[0];
+      if (!firstBar) continue;
+      const staffLines = firstBar.lineAlignedBounds;
+      for (const staff of firstBar.bars) {
+        const index = staff.bar.staff.track.index;
+        if (!matching.has(index) && !dimmed.has(index)) continue;
+        const y = Math.max(staff.visualBounds.y, staffLines.y);
+        const h = Math.min(staff.visualBounds.y + staff.visualBounds.h, staffLines.y + staffLines.h) - y;
+        if (h <= 0) continue;
         const { x, w } = system.realBounds;
         const highlight = document.createElement("div");
-        highlight.className = "singing-part-highlight";
+        highlight.className = dimmed.has(index) ? "dimmed-staff" : "singing-part-highlight";
         Object.assign(highlight.style, {
           left: x + "px", top: y + "px", width: w + "px", height: h + "px"
         });
@@ -480,9 +505,139 @@
     if (layer.childElementCount) surface.append(layer);
   }
 
+  $: if (renderer) paintLoop(renderer, loop, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
+
+  function paintLoop(api: AlphaTabApi, active: boolean, start: number, end: number, picked: number | null) {
+    const surface = scoreHost.querySelector(".at-surface");
+    if (!surface) return;
+    surface.querySelector(".score-loop-overlay")?.remove();
+    if (!api.boundsLookup || (!active && picked === null)) return;
+    const layer = document.createElement("div");
+    layer.className = "score-loop-overlay";
+    layer.setAttribute("aria-hidden", "true");
+    for (const system of api.boundsLookup.staffSystems) {
+      for (const bar of system.bars) {
+        const measure = bar.index + 1;
+        const selected = measure === picked;
+        if (!selected && (!active || (measure >= start && measure <= end))) continue;
+        const mark = document.createElement("div");
+        mark.className = selected ? "picked-measure" : "outside-loop";
+        const { x, y, w, h } = bar.lineAlignedBounds;
+        Object.assign(mark.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
+        layer.append(mark);
+      }
+    }
+    surface.append(layer);
+  }
+
+  function playPitchReferences(pitches: number[], spacing?: number, duration?: number, endingChord?: number[]) {
+    void pitchPreview.play(pitches, outputVolume, spacing, duration, endingChord).catch(() => {
+      audioError = "Could not play the pitch reference. Try again.";
+    });
+  }
+
+  function playPitchReferenceGroups(groups: number[][], spacing: number, duration: number, endingChord: number[]) {
+    void pitchPreview.playGroups(groups, outputVolume, spacing, duration, endingChord).catch(() => {
+      audioError = "Could not play the pitch reference. Try again.";
+    });
+  }
+
+  function noteAtPoint(api: AlphaTabApi, x: number, y: number) {
+    let closest: model.Note | undefined;
+    let distance = Infinity;
+    const tolerance = 4;
+    for (const system of api.boundsLookup?.staffSystems ?? []) {
+      for (const bar of system.bars) {
+        const bounds = bar.realBounds;
+        if (x < bounds.x - tolerance || x > bounds.x + bounds.w + tolerance) continue;
+        for (const staff of bar.bars) {
+          for (const beat of staff.beats) {
+            for (const { note, noteHeadBounds: head } of beat.notes ?? []) {
+              const centerX = head.x + head.w / 2;
+              const centerY = head.y + head.h / 2;
+              if (Math.abs(x - centerX) > head.w / 2 + tolerance || Math.abs(y - centerY) > head.h / 2 + tolerance) continue;
+              const offset = (centerX - x) ** 2 + (centerY - y) ** 2;
+              if (offset >= distance) continue;
+              closest = note;
+              distance = offset;
+            }
+          }
+        }
+      }
+    }
+    return closest;
+  }
+
+  function firstVoicePitches(tracks: readonly model.Track[], api: AlphaTabApi) {
+    const position = api.tickPosition;
+    const cache = api.tickCache;
+    if (!cache) return [];
+    for (const measure of cache.masterBars) {
+      if (measure.end <= position) continue;
+      let firstOnset = Infinity;
+      const pitches = new Set<number>();
+      for (const track of tracks) {
+        for (const staff of track.staves) {
+          for (const voice of staff.bars[measure.masterBar.index]?.voices ?? []) {
+            for (const beat of voice.beats) {
+              const range = cache.getRelativeBeatPlaybackRange(beat);
+              const onset = range?.startTick ?? beat.playbackStart;
+              const end = range?.endTick ?? onset + beat.playbackDuration;
+              const absoluteOnset = measure.start + onset;
+              if (measure.start + end <= position || absoluteOnset > firstOnset) continue;
+              const notes = beat.notes.filter((candidate) => !candidate.isPercussion);
+              if (!notes.length) continue;
+              if (absoluteOnset < firstOnset) {
+                firstOnset = absoluteOnset;
+                pitches.clear();
+              }
+              for (const note of notes) pitches.add(note.realValue + transpose);
+            }
+          }
+        }
+      }
+      if (pitches.size) return [...pitches].sort((a, b) => a - b);
+    }
+    return [];
+  }
+
+  function playVoiceEntryNotes() {
+    const api = renderer;
+    if (!api?.tickCache) return;
+    const families = ["bass", "tenor", "alto", "mezzo", "soprano"];
+    const voices = tracks.filter((track) => !isSilenced(track) && families.includes(trackKey(track).split("-")[0]));
+    const groups = families.map((family) =>
+      firstVoicePitches(voices.filter((track) => trackKey(track).split("-")[0] === family), api)
+    ).filter((pitches) => pitches.length > 0);
+    audioError = groups.length ? "" : "No starting notes for the audible singing parts from this position.";
+    playPitchReferenceGroups(groups, 0.98, 0.8, pitchesAtPlayhead(api, voices));
+  }
+
+  function pitchesAtPlayhead(api: AlphaTabApi, voices: readonly model.Track[]): number[] {
+    const cache = api.tickCache;
+    const measure = barAtTick(api, api.tickPosition);
+    if (!cache || !measure || api.tickPosition >= measure.end) return [];
+    const position = api.tickPosition - measure.start;
+    const pitches = new Set<number>();
+    for (const track of voices) {
+      for (const staff of track.staves) {
+        for (const voice of staff.bars[measure.masterBar.index]?.voices ?? []) {
+          for (const beat of voice.beats) {
+            const range = cache.getRelativeBeatPlaybackRange(beat);
+            const onset = range?.startTick ?? beat.playbackStart;
+            const end = range?.endTick ?? onset + beat.playbackDuration;
+            if (position < onset || position >= end) continue;
+            for (const note of beat.notes) if (!note.isPercussion) pitches.add(note.realValue + transpose);
+          }
+        }
+      }
+    }
+    return [...pitches].sort((a, b) => a - b);
+  }
+
   function saveSingingPart() {
     localStorage.setItem("sheetplayer-singing-part", singingPart);
-    if (renderer) highlightSingingPart(renderer);
+    if (renderer) paintStaffHighlights(renderer);
   }
 
   function showPart(part: string) {
@@ -517,6 +672,11 @@
   function setPicking(value: typeof pickLoop) {
     pickLoop = value;
     if (renderer) renderer.settings.player.enableSeekToClick = value === null;
+  }
+
+  function pickMeasures() {
+    setPicking("start");
+    scoreHost.scrollIntoView({ block: "nearest" });
   }
 
   function loopCurrentMeasure() {
