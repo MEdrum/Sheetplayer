@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDavResponse, scoreFromDavEntry, sortScores, webDavUrl } from "../src/lib/server/catalog";
+import { catalogRelativePath, parseDavResponse, scoreFromDavEntry, sortScores, webDavUrl } from "../src/lib/server/catalog";
 
 describe("catalog discovery", () => {
   it("recognizes supported score formats", () => {
@@ -42,6 +42,7 @@ describe("semester shares and TeachMe discovery", () => {
 
   it("preserves the Nextcloud installation path and selected folder", () => {
     expect(webDavUrl(share).pathname).toBe(root);
+    expect(catalogRelativePath(webDavUrl(share), "/nextcloud/public.php/dav/files/token/Winter Term/Song/Song.mscz")).toBe("Song/Song.mscz");
     expect(() => webDavUrl("https://cloud.example.test/s/token?dir=/../outside")).toThrow();
   });
 

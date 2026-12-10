@@ -68,6 +68,12 @@ export function webDavUrl(shareUrl: string): URL {
   return url;
 }
 
+/** Keeps the share token and installation prefix out of browser-facing paths. */
+export function catalogRelativePath(root: URL | null, path: string): string {
+  const prefix = root && decodeURIComponent(root.pathname) + "/";
+  return prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path.split("/").at(-1) ?? "";
+}
+
 /** Builds a fetch URL for a decoded path within the configured share. */
 export function davFileUrl(share: string, path: string): URL {
   const url = webDavUrl(share);
