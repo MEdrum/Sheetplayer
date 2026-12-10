@@ -955,16 +955,91 @@
     }
     loop = false;
     loopError = "";
+    if (renderer) refreshListeningRange(renderer);
   }
 
   function jumpToMeasure() {
     const api = renderer;
     const measure = api?.score?.masterBars[jumpMeasure - 1];
     if (!api?.tickCache || !measure) return;
-    const target = api.tickCache.getMasterBarStart(measure);
+    seekToScoreTick(api, api.tickCache.getMasterBarStart(measure), measure.index);
+  }
+
+  function stepNote(direction: -1 | 1) {
+    const api = renderer;
+    const cache = api?.tickCache;
+    if (!api || !cache) return;
+    const position = api.tickPosition;
+    const parts = tracks.filter((track) => notationPart === "all" ? !isSilenced(track) : String(track.index) === notationPart);
+    const measures = cache.masterBars;
+    const first = direction === 1 ? 0 : measures.length - 1;
+    for (let i = first; i >= 0 && i < measures.length; i += direction) {
+      const measure = measures[i];
+      if (direction === 1 ? measure.end <= position : measure.start >= position) continue;
+      let target = direction === 1 ? Infinity : -Infinity;
+      let targetBeat: model.Beat | undefined;
+      const pitches = new Set<number>();
+      for (const track of parts) {
+        for (const staff of track.staves) {
+          for (const voice of staff.bars[measure.masterBar.index]?.voices ?? []) {
+            for (const beat of voice.beats) {
+              const onset = measure.start + (cache.getRelativeBeatPlaybackRange(beat)?.startTick ?? beat.playbackStart);
+              // AlphaTab can round a seek's reported position by one MIDI tick.
+              if (direction * (onset - position) <= 1 || direction * (onset - target) > 0) continue;
+              const notes = beat.notes.filter((note) => !note.isPercussion);
+              if (!notes.length) continue;
+              if (onset !== target) {
+                target = onset;
+                targetBeat = beat;
+                pitches.clear();
+              }
+              for (const note of notes) pitches.add(note.realValue + transpose);
+            }
+          }
+        }
+      }
+      if (targetBeat) {
+        seekToScoreTick(api, target, measure.masterBar.index, targetBeat);
+        playPitchReferences([...pitches], 0);
+        return;
+      }
+    }
+  }
+
+  function seekToScoreTick(api: AlphaTabApi, target: number, measure: number, beat?: model.Beat) {
+    revealMeasure(api, measure, beat);
     const range = api.playbackRange;
-    if (range && (target < range.startTick || target >= range.endTick)) clearLoop();
-    api.tickPosition = target;
+    const seconds = secondsAtTick(api, target);
+    if (range && (target < range.startTick || target >= range.endTick)) {
+      if (listening) {
+        const resume = playing;
+        clearListening();
+        clearLoop();
+        api.tickPosition = target;
+        if (resume) void playListening(api, seconds);
+        return;
+      }
+      clearLoop();
+    }
+    if (!seekListening(seconds)) api.tickPosition = target;
+  }
+
+  function revealMeasure(api: AlphaTabApi, index: number, beat?: model.Beat) {
+    const bar = api.boundsLookup?.findMasterBarByIndex(index);
+    if (!bar) return;
+    const { realBounds: bounds } = bar;
+    const beatBounds = beat ? api.boundsLookup?.findBeat(beat)?.realBounds : undefined;
+    const horizontalBounds = beatBounds ?? bounds;
+    const system = bar.staffSystemBounds?.visualBounds ?? bounds;
+    const { scrollLeft, scrollTop, clientWidth, clientHeight } = scoreHost;
+    const anchor = followMode === "smooth" ? clientWidth / 3 : 16;
+    const across = followMode === "smooth" || horizontalBounds.x < scrollLeft || horizontalBounds.x + horizontalBounds.w > scrollLeft + clientWidth;
+    const down = bounds.y < scrollTop || bounds.y + Math.min(bounds.h, clientHeight) > scrollTop + clientHeight;
+    scoreHost.scrollTo({
+      left: across ? Math.max(0, horizontalBounds.x - anchor) : scrollLeft,
+      top: down ? Math.max(0, system.y - 12) : scrollTop
+    });
+    scoreHost.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   async function copyScoreLink() {
