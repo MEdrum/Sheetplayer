@@ -132,7 +132,21 @@ h1, h3 { font-size: 1rem; }
 h2 { font-family: Georgia, serif; font-size: clamp(1.5rem, 3.4vw, 2.75rem); font-weight: 500; overflow-wrap: anywhere; }
 .search { display: flex; align-items: center; gap: .35rem; margin: .8rem 0; }
 .search input { min-width: 0; flex: 1; }
+.shortcut-badge {
+  display: inline-block;
+  margin-inline-start: .22em;
+  padding: .08em .32em;
+  border: 1px solid currentColor;
+  border-radius: .24rem;
+  color: inherit;
+  font: 600 .68rem/1.3 ui-monospace, monospace;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: .8;
+}
 .transport-speed { gap: .22rem; }
+.measure-shortcuts { margin-inline-start: .35rem; }
+.hide-shortcut-symbols .shortcut-badge, .hide-shortcut-symbols .measure-shortcuts { display: none; }
 .score-item {
   display: block;
   width: 100%;
@@ -281,6 +295,19 @@ h2 { font-family: Georgia, serif; font-size: clamp(1.5rem, 3.4vw, 2.75rem); font
 .transport-speed { display: flex; }
 .tool-panel { padding: .55rem; background: var(--surface); border: 1px solid var(--line); border-radius: .65rem; }
 .tool-panel[hidden] { display: none; }
+.shortcut-settings {
+  position: fixed; z-index: 8; inset: 4rem max(.5rem, calc((100% - 65rem) / 2)) 1rem;
+  overflow: auto; overscroll-behavior: contain; padding: .8rem clamp(.8rem, 3vw, 2rem);
+  background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; box-shadow: 0 .4rem 1.8rem #0005;
+}
+.shortcut-settings h2 { font-size: 1.3rem; margin-inline-end: auto; }
+.shortcut-symbols-toggle { display: flex; align-items: center; gap: .45rem; margin-block: .6rem; }
+.shortcut-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); align-items: start; gap: .8rem; margin-block-start: .65rem; }
+.shortcut-group { display: grid; gap: .3rem; padding: .6rem; border: 1px solid var(--line); border-radius: .55rem; }
+.shortcut-row { display: flex; align-items: center; gap: .4rem; border-top: 1px solid var(--line); padding-block-start: .3rem; }
+.shortcut-row span { margin-inline-end: auto; }
+.shortcut-row button { white-space: nowrap; }
+@media (hover: none) { .shortcut-toggle, .shortcut-badge, .measure-shortcuts { display: none; } }
 .score-frame {
   position: relative; min-width: 0; isolation: isolate; z-index: 0;
 }

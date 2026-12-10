@@ -10,7 +10,9 @@
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
   import { invertNotation } from "$lib/client/invert-notation";
+  import { shortcutGroups, shortcuts, shortcutFor, shortcutFromEvent, shortcutLabel, type Command, type ShortcutOverrides } from "$lib/client/button-shortcuts";
   import Icon from "$lib/components/Icon.svelte";
+  import ShortcutBadge from "$lib/components/ShortcutBadge.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
   import { selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
 
@@ -70,6 +72,13 @@
   let speed = settings.tempo / 100;
   let zoom = 100;
   let followMode: "off" | "regular" | "smooth" = "smooth";
+  let shortcutsOpen = false;
+  let showShortcutSymbols = true;
+  let overrides: ShortcutOverrides = {};
+  let capturing: Command | null = null;
+  let shortcutError = "";
+  let heldKey = "";
+  let captureKey = "";
   let viewOpen = false;
   let scoreViewToggle: HTMLButtonElement;
   let measureInput: HTMLInputElement;
@@ -1320,6 +1329,105 @@
     }
   }
 
+  function saveShortcut(binding: string) {
+    if (!capturing) return;
+    if (binding === "Space" && capturing !== "play") {
+      shortcutError = "Space is reserved for playback.";
+      return;
+    }
+    const conflict = binding && shortcuts.find(([id]) => id !== capturing && shortcutFor(id, overrides) === binding);
+    const chordConflict = binding && shortcuts.find(([id]) => {
+      const current = shortcutFor(id, overrides);
+      return id !== capturing && (current.startsWith(binding + "+Arrow") || binding.startsWith(current + "+Arrow"));
+    });
+    if (conflict || chordConflict) {
+      shortcutError = "That key conflicts with " + (conflict || chordConflict)![1] + ".";
+      return;
+    }
+    overrides = { ...overrides, [capturing]: binding };
+    localStorage.setItem("sheetplayer-shortcuts", JSON.stringify(overrides));
+    capturing = null;
+    shortcutError = "";
+  }
+
+  function toggleShortcutSettings() {
+    shortcutsOpen = !shortcutsOpen;
+    capturing = null;
+    captureKey = shortcutError = "";
+    if (shortcutsOpen) {
+      if (loopOpen) toggleLoopControls();
+      void tick().then(() => document.getElementById("shortcut-title")?.focus({ preventScroll: true }));
+    }
+  }
+
+  function shiftLoopPoint(point: "start" | "end", difference: number) {
+    const measure = (point === "start" ? loopStart : loopEnd) + difference;
+    if (measure >= 1 && measure <= measureCount) setLoopPoint(point, measure);
+  }
+
+  function runShortcut(command: Command) {
+    const click = (id: string) => document.querySelector<HTMLButtonElement>('[data-command="' + id + '"]')?.click();
+    switch (command) {
+      case "help": toggleShortcutSettings(); return;
+      case "symbols": toggleShortcutSymbols(); return;
+      case "settings": void toggleSettings(); return;
+      case "retry": click(scoreError ? "retry-score" : "retry-catalog"); return;
+      case "pair": if (settingsOpen) click(command); return;
+      case "link": if (settingsOpen) document.querySelector<HTMLElement>('[data-field="link"]')?.focus(); return;
+      case "scores":
+        if (selected && !catalogOpen) void showCatalog();
+        else filter?.focus();
+        return;
+    }
+    if (!selected) return;
+    switch (command) {
+      case "view": case "practice": case "fullscreen": case "copy": click(command); return;
+      case "mixer": toggleMixerControls(); return;
+      case "follow": case "speed": document.querySelector<HTMLElement>('[data-field="' + command + '"]')?.focus(); return;
+      case "layout":
+        if (followMode !== "smooth") {
+          horizontal = !horizontal;
+          updateDisplay();
+        }
+        return;
+    }
+    if (!ready) return;
+    switch (command) {
+      case "play": void togglePlayback(); break;
+      case "entryNotes": playVoiceEntryNotes(); break;
+      case "stop": stop(); break;
+      case "restart": restart(); break;
+      case "loop": toggleLoopControls(); break;
+      case "repeat": if (loop) clearLoop(); else applyLoop(true); break;
+      case "current": loopCurrentMeasure(); break;
+      case "pick": loopOpen = true; pickMeasures(); break;
+      case "loopStart": setPointAtPlayhead("start"); break;
+      case "loopEnd": setPointAtPlayhead("end"); break;
+      case "startBack": shiftLoopPoint("start", -1); break;
+      case "startForward": shiftLoopPoint("start", 1); break;
+      case "endBack": shiftLoopPoint("end", -1); break;
+      case "endForward": shiftLoopPoint("end", 1); break;
+      case "metronome": case "countIn": click(command); break;
+      case "jump":
+        viewOpen = true;
+        practiceOpen = false;
+        void tick().then(() => measureInput?.focus());
+        break;
+      case "previous":
+      case "next":
+        jumpMeasure = Math.min(measureCount, Math.max(1, currentMeasure + (command === "next" ? 1 : -1)));
+        jumpToMeasure();
+        break;
+      case "previousNote": stepNote(-1); break;
+      case "nextNote": stepNote(1); break;
+      case "mute":
+      case "solo":
+      case "focus":
+        void chooseVoices(command);
+        break;
+    }
+  }
+
   async function chooseVoices(action: VoiceAction) {
     if (!tracks.length) return;
     voiceReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1384,28 +1492,72 @@
     }
   }
 
-  function keyboard(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      if (pickLoop) setPicking(null);
-      else if (catalogOpen) catalogOpen = false;
-      else if (loopOpen) loopOpen = false;
-      return;
-    }
-    if ((event.target as HTMLElement)?.closest("input, select, textarea, button, [contenteditable]") || event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
-    if (event.key === "/") {
-      event.preventDefault();
-      if (selected && !catalogOpen) void showCatalog();
-      else filter?.focus();
-    } else if (selected && event.code === "Space") {
-      event.preventDefault();
-      void togglePlayback();
-    } else if (selected && event.key.toLowerCase() === "l") {
-      loopOpen = !loopOpen;
-      if (!loopOpen) setPicking(null);
+  function releaseKey(event: KeyboardEvent) {
+    const key = event.key.toLowerCase();
+    if (heldKey === key) heldKey = "";
+    if (captureKey === key && capturing) {
+      captureKey = "";
+      saveShortcut(key);
     }
   }
 
+  function toggleShortcutSymbols() {
+    showShortcutSymbols = !showShortcutSymbols;
+    localStorage.setItem("sheetplayer-shortcut-symbols", showShortcutSymbols ? "on" : "off");
+  }
+
+  function keyboard(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || voiceAction) return;
+    if (event.key === "Escape") {
+      if (capturing) { capturing = null; captureKey = shortcutError = ""; }
+      else if (shortcutsOpen) toggleShortcutSettings();
+      else if (pickLoop) setPicking(null);
+      else if (loopOpen) toggleLoopControls();
+      else if (mixerOpen) { mixerOpen = false; mixerToggle?.focus({ preventScroll: true }); }
+      else if (catalogOpen) catalogOpen = false;
+      else if (viewOpen || practiceOpen) viewOpen = practiceOpen = false;
+      else if (settingsOpen) settingsOpen = false;
+      return;
+    }
+    const binding = shortcutFromEvent(event, capturing ? captureKey : heldKey);
+    if (!binding) return;
+    if (capturing) {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (/^[a-z]$/.test(binding)) captureKey = binding;
+      else {
+        captureKey = "";
+        saveShortcut(binding);
+      }
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    const editingText = target?.closest('textarea, [contenteditable]:not([contenteditable=false]), input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=url], [type=tel])');
+    if (editingText || (binding !== "Space" && target?.closest("input, select"))) return;
+    if (binding === "Space") {
+      event.preventDefault();
+      if (!event.repeat) runShortcut("play");
+      return;
+    }
+    if (shortcutsOpen && binding !== shortcutFor("help", overrides) && binding !== shortcutFor("symbols", overrides)) return;
+    if (event.repeat) return;
+    if (/^[a-z]$/.test(binding) && shortcuts.some(([id]) => shortcutFor(id, overrides).startsWith(binding + "+Arrow"))) {
+      heldKey = binding;
+      event.preventDefault();
+      return;
+    }
+    const match = shortcuts.find(([id]) => shortcutFor(id, overrides) === binding);
+    if (!match) return;
+    event.preventDefault();
+    runShortcut(match[0]);
+  }
+
   onMount(() => {
+    showShortcutSymbols = localStorage.getItem("sheetplayer-shortcut-symbols") !== "off";
+    try {
+      const saved = JSON.parse(localStorage.getItem("sheetplayer-shortcuts") ?? "{}");
+      overrides = Object.fromEntries(shortcuts.flatMap(([id]) => typeof saved?.[id] === "string" ? [[id, saved[id]]] : []));
+    } catch { /* Start with defaults if the saved shortcuts are unreadable. */ }
     const follow = sessionStorage.getItem("sheetplayer-follow");
     if (follow === "off" || follow === "regular" || follow === "smooth") followMode = follow;
     backgroundListening = localStorage.getItem("sheetplayer-background-listening") === "on";
@@ -1449,15 +1601,16 @@
   <meta name="theme-color" content={themeColors[activeTheme]} />
 </svelte:head>
 
-<svelte:window on:keydown={keyboard} />
+<svelte:window on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
 <svelte:document on:visibilitychange={watchListeningPosition} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
-<div class="app" data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
+<div class="app" class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
   <header class="topbar">
     <strong>Sheetplayer</strong>
     <nav aria-label="Player menu">
-      {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={showCatalog}><Icon name="scores" /></button>{/if}
-      <button class="icon-button" type="button" aria-label="Settings" title="Settings" aria-expanded={settingsOpen} on:click={toggleSettings}><Icon name="settings" /></button>
+      <button class="shortcut-toggle" type="button" aria-expanded={shortcutsOpen} on:click={toggleShortcutSettings}>Keyboard shortcuts <ShortcutBadge binding={shortcutFor("help", overrides)} /></button>
+      {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={showCatalog}><Icon name="scores" /><ShortcutBadge binding={shortcutFor("scores", overrides)} /></button>{/if}
+      <button class="icon-button" type="button" aria-label="Settings" title="Settings" aria-expanded={settingsOpen} on:click={toggleSettings}><Icon name="settings" /><ShortcutBadge binding={shortcutFor("settings", overrides)} /></button>
     </nav>
   </header>
 
@@ -1473,7 +1626,7 @@
             <button type="button" aria-label={family + " group"}
               aria-pressed={members.every((index) => voiceDraft.has(index)) ? true : members.some((index) => voiceDraft.has(index)) ? "mixed" : false}
               on:click={() => toggleVoiceDraft(members)}>
-              {family[0].toUpperCase() + family.slice(1)}
+              {family[0].toUpperCase() + family.slice(1)} <ShortcutBadge binding={voiceKeys[family]} />
             </button>
           {/if}
         {/each}
@@ -1482,15 +1635,49 @@
         {#each tracks as track, index (track.index)}
           <button type="button" aria-pressed={voiceDraft.has(track.index)} on:click={() => toggleVoiceDraft([track.index])}>
             {track.name || "Part " + (track.index + 1)}
-
+            <ShortcutBadge binding={chooserDigits[index] ?? ""} />
           </button>
         {/each}
       </div>
       <div class="toolbar">
-        <button type="button" class="primary" on:click={() => closeVoiceChooser(true)}>Apply</button>
-        <button type="button" data-cancel-voice-selection on:click={() => closeVoiceChooser()}>Cancel</button>
+        <button type="button" class="primary" on:click={() => closeVoiceChooser(true)}>Apply <ShortcutBadge binding="Enter" /></button>
+        <button type="button" data-cancel-voice-selection on:click={() => closeVoiceChooser()}>Cancel <ShortcutBadge binding="Escape" /></button>
       </div>
     </dialog>
+  {/if}
+
+  {#if shortcutsOpen}
+    <section class="shortcut-settings" aria-labelledby="shortcut-title">
+      <div class="toolbar">
+        <h2 id="shortcut-title" tabindex="-1">Keyboard shortcuts</h2>
+        <button type="button" on:click={() => { overrides = {}; capturing = null; shortcutError = ""; localStorage.removeItem("sheetplayer-shortcuts"); }}>Reset defaults</button>
+        <button type="button" on:click={toggleShortcutSettings}>Done <ShortcutBadge binding="Escape" /></button>
+      </div>
+      <p class="muted">Select a binding, then press the new key or combination. Press Esc to cancel.</p>
+      <label class="shortcut-symbols-toggle"><input type="checkbox" checked={showShortcutSymbols} on:keydown={(event) => {
+        if (event.key === "Enter" && !event.repeat) event.currentTarget.click();
+      }} on:change={toggleShortcutSymbols} /> Show shortcut symbols <ShortcutBadge binding={shortcutFor("symbols", overrides)} /></label>
+      <p class="muted">⇧ means Shift. ⌥ means Alt (Option on Mac).</p>
+      <p class="muted">By default, Shift marks secondary actions, including voice mixer actions. Alt opens panels, moves focus to fields, and runs app utilities.</p>
+      {#if shortcutError}<p class="feedback" role="alert">{shortcutError}</p>{/if}
+      <div class="shortcut-list">
+        {#each shortcutGroups as [group, entries], index}
+          <section class="shortcut-group" aria-labelledby={"shortcut-group-" + index}>
+            <h3 id={"shortcut-group-" + index}>{group}</h3>
+            {#if group === "Loop"}<p class="muted">For a letter and arrow shortcut, hold the letter while pressing the arrow.</p>{/if}
+            {#each entries as [id, label]}
+              <div class="shortcut-row">
+                <span>{label}</span>
+                <button type="button" aria-label={"Change shortcut for " + label} on:click={() => { capturing = id; captureKey = shortcutError = ""; }}>
+                  {capturing === id ? "Press keys…" : shortcutLabel(shortcutFor(id, overrides)) || "Unassigned"}
+                </button>
+                {#if capturing === id && id !== "play"}<button type="button" on:click={() => saveShortcut("")}>Unassign</button>{/if}
+              </div>
+            {/each}
+          </section>
+        {/each}
+      </div>
+    </section>
   {/if}
 
   {#if settingsOpen}
@@ -1532,12 +1719,12 @@
       </section>
       <section class="settings-group pairing" aria-labelledby="settings-sync">
         <h3 id="settings-sync">Sync settings</h3>
-        <button type="button" data-command="pair" disabled={pairingBusy} on:click={() => pair("issue")}>Generate pairing code</button>
+        <button type="button" data-command="pair" disabled={pairingBusy} on:click={() => pair("issue")}>Generate pairing code <ShortcutBadge binding={shortcutFor("pair", overrides)} /></button>
         {#if pairingCode}
           <label>One-time code <input readonly value={pairingCode} on:focus={(event) => event.currentTarget.select()} /></label>
         {/if}
         <form on:submit|preventDefault={() => pair("redeem", { code: enteredCode.trim() })}>
-          <label>Pairing code <input data-field="link" type="text" bind:value={enteredCode} required autocomplete="off" spellcheck="false" maxlength="24" /></label>
+          <label>Pairing code <input data-field="link" type="text" bind:value={enteredCode} required autocomplete="off" spellcheck="false" maxlength="24" /></label> <ShortcutBadge binding={shortcutFor("link", overrides)} />
           <button type="submit" disabled={pairingBusy}>Link this device</button>
         </form>
         {#each devices as device}
@@ -1563,11 +1750,11 @@
       <div class="search">
         <label class="sr-only" for="filter">Filter scores</label>
         <input id="filter" type="search" bind:this={filter} bind:value={query} placeholder="Filter scores" />
-
+        <ShortcutBadge binding={shortcutFor("scores", overrides)} />
       </div>
       {#if catalogError}
         <p class="feedback" role="alert">{catalogError}</p>
-        <button type="button" data-command="retry-catalog" on:click={() => loadCatalog()}>Retry catalog</button>
+        <button type="button" data-command="retry-catalog" on:click={() => loadCatalog()}>Retry catalog <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button>
       {/if}
       {#if catalogLoading && !scores.length}
         <p class="muted" role="status">Loading scores…</p>
@@ -1588,8 +1775,8 @@
       <div class="player-head">
         <h2 tabindex="-1" bind:this={playerHeading}>{selected ? title(selected) : "Choose a score"}</h2>
         <div class="toolbar">
-          {#if selected}<button class="icon-button" type="button" aria-label="Copy link" title="Copy link" data-command="copy" on:click={copyScoreLink}><Icon name="copy" /></button>{/if}
-          <button class="icon-button" type="button" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} disabled={!selected} data-command="fullscreen" on:click={toggleFullscreen}><Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} /></button>
+          {#if selected}<button class="icon-button" type="button" aria-label="Copy link" title="Copy link" data-command="copy" on:click={copyScoreLink}><Icon name="copy" /><ShortcutBadge binding={shortcutFor("copy", overrides)} /></button>{/if}
+          <button class="icon-button" type="button" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} disabled={!selected} data-command="fullscreen" on:click={toggleFullscreen}><Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} /><ShortcutBadge binding={shortcutFor("fullscreen", overrides)} /></button>
         </div>
       </div>
 
@@ -1597,16 +1784,16 @@
 
       {#if selected}<div class="transport">
         <div class="transport-buttons">
-          <button type="button" aria-label="Return to start" title={loop ? "Jump to the loop start without changing playback" : "Jump to the score start without changing playback"} disabled={!ready} on:click={restart}>↤</button>
-          <button class="icon-button primary" type="button" aria-label={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || preparing} on:click={togglePlayback}><Icon name={preparing ? "loading" : playing ? "pause" : "play"} /></button>
-          <button class="icon-button" type="button" aria-label="Stop" title={loop ? "Stop playback and return to the loop start" : "Stop playback and return to the score start"} disabled={!ready} on:click={stop}><Icon name="stop" /></button>
-          <button class="icon-button" type="button" bind:this={loopToggle} aria-label="Loop" title="Loop controls" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} on:click={toggleLoopControls}><Icon name="loop" /></button>
-          {#if tracks.length}<button class="icon-button" type="button" bind:this={mixerToggle} aria-label="Voice mixer" title="Voice mixer" aria-controls="voice-mixer-controls" aria-expanded={mixerOpen} on:click={toggleMixerControls}><Icon name="mixer" /></button>{/if}
+          <button type="button" aria-label="Return to start" title={loop ? "Jump to the loop start without changing playback" : "Jump to the score start without changing playback"} disabled={!ready} on:click={restart}>↤ <ShortcutBadge binding={shortcutFor("restart", overrides)} /></button>
+          <button class="icon-button primary" type="button" aria-label={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || preparing} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={togglePlayback}><Icon name={preparing ? "loading" : playing ? "pause" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
+          <button class="icon-button" type="button" aria-label="Stop" title={loop ? "Stop playback and return to the loop start" : "Stop playback and return to the score start"} disabled={!ready} on:click={stop}><Icon name="stop" /><ShortcutBadge binding={shortcutFor("stop", overrides)} /></button>
+          <button class="icon-button" type="button" bind:this={loopToggle} aria-label="Loop" title="Loop controls" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} aria-keyshortcuts={shortcutFor("loop", overrides)} on:click={toggleLoopControls}><Icon name="loop" /><ShortcutBadge binding={shortcutFor("loop", overrides)} /></button>
+          {#if tracks.length}<button class="icon-button" type="button" bind:this={mixerToggle} aria-label="Voice mixer" title="Voice mixer" aria-controls="voice-mixer-controls" aria-expanded={mixerOpen} aria-keyshortcuts={shortcutFor("mixer", overrides)} on:click={toggleMixerControls}><Icon name="mixer" /><ShortcutBadge binding={shortcutFor("mixer", overrides)} /></button>{/if}
         <label class="transport-speed"><span class="sr-only">Speed</span><select data-field="speed" title="Playback speed" value={String(speed)} on:change={(event) => setSpeed(Number(event.currentTarget.selectedOptions[0]?.dataset.rate))} disabled={!ready}>
           {#each [...new Set([0.5, 0.65, 0.75, 0.85, 0.95, 1, 1.05, 1.15, 1.25, 1.5, 2, speed])].sort((a, b) => a - b) as rate}
             <option value={String(rate)} data-rate={rate}>{Math.round(rate * 100)}%</option>
           {/each}
-        </select></label>
+        </select></label> <ShortcutBadge binding={shortcutFor("speed", overrides)} />
         </div>
         <label class="seek"><span class="sr-only">Playback position</span><input type="range" min="0" max={Math.max(1, duration)} step="0.1" value={current} disabled={!ready} on:input={(event) => seek(Number(event.currentTarget.value))} /></label>
         <span class="position">{transportTime(current)} / {transportTime(duration)}</span>
@@ -1624,29 +1811,29 @@
           {#if pickLoop}
             <div class="toolbar">
               <p role="status">{pickLoop === "start" ? "Click a measure to set the loop start." : `Measure ${pickedStart} selected as the start. Click a measure to set the loop end.`}</p>
-              <button type="button" on:click={() => setPicking(null)}>Cancel</button>
+              <button type="button" on:click={() => setPicking(null)}>Cancel <ShortcutBadge binding="Escape" /></button>
             </div>
           {:else}
             <div class="toolbar">
-              <button type="button" on:click={loopCurrentMeasure}>Loop current measure</button>
-              <button type="button" on:click={pickMeasures}>Pick measures on score</button>
+              <button type="button" on:click={loopCurrentMeasure}>Loop current measure <ShortcutBadge binding={shortcutFor("current", overrides)} /></button>
+              <button type="button" on:click={pickMeasures}>Pick measures on score <ShortcutBadge binding={shortcutFor("pick", overrides)} /></button>
             </div>
             <div class="loop-points">
               {#each [{ point: "start", measure: loopStart, name: "Start" }, { point: "end", measure: loopEnd, name: "End" }] as boundary}
                 <div class="loop-point" role="group" aria-label={boundary.name + " of loop"}>
                   <span aria-live="polite"><strong>{boundary.name}</strong> · Measure {boundary.measure}</span>
                   <div class="loop-adjust">
-                    <button type="button" aria-label={"Move loop " + boundary.point + " to previous measure"} title="Previous measure" disabled={boundary.measure <= 1} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure - 1)}>‹ Previous</button>
-                    <button type="button" aria-label={"Move loop " + boundary.point + " to next measure"} title="Next measure" disabled={boundary.measure >= measureCount} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure + 1)}>Next ›</button>
-                    <button type="button" aria-label={"Set loop " + boundary.point + " to playhead"} title={"Use exact playback position in measure " + currentMeasure} on:click={() => setPointAtPlayhead(boundary.point as "start" | "end")}>Use playhead</button>
+                    <button type="button" aria-label={"Move loop " + boundary.point + " to previous measure"} title="Previous measure" disabled={boundary.measure <= 1} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure - 1)}>‹ Previous <ShortcutBadge binding={shortcutFor(boundary.point === "start" ? "startBack" : "endBack", overrides)} /></button>
+                    <button type="button" aria-label={"Move loop " + boundary.point + " to next measure"} title="Next measure" disabled={boundary.measure >= measureCount} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure + 1)}>Next › <ShortcutBadge binding={shortcutFor(boundary.point === "start" ? "startForward" : "endForward", overrides)} /></button>
+                    <button type="button" aria-label={"Set loop " + boundary.point + " to playhead"} title={"Use exact playback position in measure " + currentMeasure} on:click={() => setPointAtPlayhead(boundary.point as "start" | "end")}>Use playhead <ShortcutBadge binding={shortcutFor(boundary.point === "start" ? "loopStart" : "loopEnd", overrides)} /></button>
                   </div>
                 </div>
               {/each}
             </div>
             <div class="toolbar">
-              {#if loop}<button type="button" on:click={clearLoop}>Turn loop off</button>
-              {:else}<button type="button" class="primary" on:click={() => applyLoop(true)}>Turn loop on</button>{/if}
-              <button type="button" on:click={toggleLoopControls}>Done</button>
+              {#if loop}<button type="button" on:click={clearLoop}>Turn loop off <ShortcutBadge binding={shortcutFor("repeat", overrides)} /></button>
+              {:else}<button type="button" class="primary" on:click={() => applyLoop(true)}>Turn loop on <ShortcutBadge binding={shortcutFor("repeat", overrides)} /></button>{/if}
+              <button type="button" on:click={toggleLoopControls}>Done <ShortcutBadge binding="Escape" /></button>
             </div>
           {/if}
           {#if loopError}<span role="alert">{loopError}</span>{/if}
@@ -1658,7 +1845,7 @@
           <div class="toolbar voice-shortcut-actions">
             {#each ["mute", "solo", "focus"] as action}
               <button type="button" on:click={() => chooseVoices(action as VoiceAction)}>
-                {voiceActionLabels[action as VoiceAction]}
+                {voiceActionLabels[action as VoiceAction]} <ShortcutBadge binding={shortcutFor(action as VoiceAction, overrides)} />
               </button>
             {/each}
           </div>
@@ -1701,16 +1888,16 @@
             <option value="all">All parts</option>
             {#each tracks as track}<option value={String(track.index)}>{track.name || `Part ${track.index + 1}`}</option>{/each}
           </select></label>
-          <label>Follow <select data-field="follow" bind:value={followMode} on:change={setFollow}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label>
-          <button type="button" bind:this={scoreViewToggle} aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view</button>
-          <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools</button>
+          <label>Follow <select data-field="follow" bind:value={followMode} on:change={setFollow}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label> <ShortcutBadge binding={shortcutFor("follow", overrides)} />
+          <button type="button" bind:this={scoreViewToggle} aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view <ShortcutBadge binding={shortcutFor("view", overrides)} /></button>
+          <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools <ShortcutBadge binding={shortcutFor("practice", overrides)} /></button>
         </div>
         <section class="tool-panel toolbar" id="score-view-options" aria-label="Score view" hidden={!viewOpen}>
           <label>Zoom <select bind:value={zoom} on:change={updateDisplay}><option value={75}>75%</option><option value={100}>100%</option><option value={125}>125%</option><option value={150}>150%</option></select></label>
           {#if followMode === "smooth"}
             <span class="muted">Smooth follow uses a continuous staff.</span>
           {:else}
-            <button type="button" aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff</button>
+            <button type="button" aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff <ShortcutBadge binding={shortcutFor("layout", overrides)} /></button>
           {/if}
           <form class="measure-jump" on:submit|preventDefault={submitMeasureJump}>
             <label>Measure <input type="number" min="1" max={measureCount || 1} required disabled={!ready}
@@ -1720,22 +1907,22 @@
               on:click={(event) => {
                 if (selectMeasureOnClick) event.currentTarget.select();
                 selectMeasureOnClick = false;
-              }} /></label>
+              }} /></label> <ShortcutBadge binding={shortcutFor("jump", overrides)} />
             <button type="submit" disabled={!ready}>Go</button>
           </form>
-          <span class="measure-shortcuts muted">Step notes · Step measures</span>
+          <span class="measure-shortcuts muted">Step notes <ShortcutBadge binding={shortcutFor("previousNote", overrides)} /><ShortcutBadge binding={shortcutFor("nextNote", overrides)} /> · Step measures <ShortcutBadge binding={shortcutFor("previous", overrides)} /><ShortcutBadge binding={shortcutFor("next", overrides)} /></span>
         </section>
         <section class="tool-panel toolbar" id="practice-options" aria-label="Practice tools" hidden={!practiceOpen}>
-          <button type="button" title="Play the first pitch for each singing part" disabled={!ready} on:click={playVoiceEntryNotes}>Play starting notes</button>
-            <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={() => { metronome = !metronome; if (renderer) renderer.metronomeVolume = metronome ? 1 : 0; }}>Metronome</button>
-            <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={() => { countIn = !countIn; if (renderer) renderer.countInVolume = countIn ? 1 : 0; }}>Count-in</button>
+          <button type="button" title="Play the first pitch for each singing part" disabled={!ready} on:click={playVoiceEntryNotes}>Play starting notes <ShortcutBadge binding={shortcutFor("entryNotes", overrides)} /></button>
+            <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={() => { metronome = !metronome; if (renderer) renderer.metronomeVolume = metronome ? 1 : 0; }}>Metronome <ShortcutBadge binding={shortcutFor("metronome", overrides)} /></button>
+            <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={() => { countIn = !countIn; if (renderer) renderer.countInVolume = countIn ? 1 : 0; }}>Count-in <ShortcutBadge binding={shortcutFor("countIn", overrides)} /></button>
           <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
             {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
           </select></label>
         </section>
         {#if scoreLoading}<p class="feedback" role="status">Opening score…</p>{/if}
         {#if scoreError}
-          <div class="feedback"><p role="alert">{scoreError}</p><button type="button" data-command="retry-score" on:click={() => selected && loadScore(selected)}>Retry score</button></div>
+          <div class="feedback"><p role="alert">{scoreError}</p><button type="button" data-command="retry-score" on:click={() => selected && loadScore(selected)}>Retry score <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button></div>
         {/if}
         <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
           <div class="notation" class:horizontal-notation={horizontal || followMode === "smooth"}
