@@ -1,61 +1,113 @@
 # Sheetplayer
 
-Sheetplayer is a self-hostable SvelteKit score catalog and player shell for choirs. It has no accounts, payment features, tracking, or local upload flow.
+- [Getting started](#getting-started)
+- [Rehearsing a score](#rehearsing-a-score)
+- [Architecture](#architecture)
+- [Configuration and deployment](#configuration-and-deployment)
+- [Data and privacy](#data-and-privacy)
+- [API](#api)
+- [Testing and licenses](#testing-and-licenses)
+
+Sheetplayer is a self-hostable rehearsal player for choirs. It reads a public, read-only Nextcloud folder and plays the score in each singer’s browser. Choir members can open an arrangement, isolate their part, slow a passage down, and repeat it while following the notes and lyrics.
 
 ## Getting started
 
-Requires Node.js 20 or newer.
+Use Node.js 24 LTS and npm. MSCZ conversion needs MuseScore Studio 4.7 or a newer version compatible with your scores. On a headless Linux host, run the converter with a virtual X display if its Qt packaging requires one.
 
 ```sh
-npm install
+npm ci
 cp .env.example .env
 npm run dev
 ```
 
-Set `NEXTCLOUD_SHARE_URL` to a public, read-only Nextcloud share ending in `/s/<token>`. The server uses the share's recursive WebDAV `PROPFIND` endpoint and never writes to the share.
+Set `NEXTCLOUD_SHARE_URL` to a public folder’s share link. A URL ending in `/s/<token>` uses the share root. A URL with `?dir=/name` limits discovery to that subfolder. Set `MUSESCORE_BIN` if the converter executable is outside the default command path. The catalog searches subdirectories, orders scores by modification time with a deterministic path fallback, and preserves the last successful list during upstream outages. Folder paths and file formats distinguish duplicate titles.
 
-The server starts a background catalog poller using `NEXTCLOUD_POLL_MS` (five minutes by default). MSCZ entries newer than three months are converted eagerly; older entries are converted on first opening. Conversions are keyed by source path, modification time, size, and SHA-256 hash under `DATA_DIR/scores`. Cache entries not accessed for three months are removed.
+## Rehearsing a score
 
-## Docker deployment
+- Find the arrangement in **Scores**. Press **/** to focus catalog search. **Copy link** shares the arrangement’s address on your own installation.
+- In **Show**, choose a part to read its staff and lyrics, or select **All parts**. In the **Voice mixer**, **Solo** isolates one part, **Focus** lowers other parts, and **Mute** silences that part. These controls affect playback independently of the visible staves.
+- Set **Speed**, **Metronome**, or **Count-in**. Use **Measure** to jump to a passage, or set both measure numbers under **Loop** to practice an inclusive range. Press **Space** to play or pause and **L** to open loop controls when focus is outside an input or button.
+- Use **TeachMe** for matching voice stems. Parts without an available stem use synthesized audio. Transposition uses synthesized playback so the heard pitch follows the notation. **Follow** keeps the playback cursor in view, and **Continuous staff**, zoom, and fullscreen adjust how much notation is visible.
+- In **Settings**, choose light, dark, or system appearance and an accent color. Use **Generate pairing code** on one device and enter it on another to share rehearsal preferences.
 
-Copy `.env.example` to `.env`, set `NEXTCLOUD_SHARE_URL`, and start the production container:
+## Architecture
+
+SvelteKit serves the catalog, scores, and browser settings. AlphaTab parses and lays out notation in the browser, with a Web Worker for rendering and a locally served instrument soundfont. TeachMe tracks use a shared Web Audio clock and follow the notation transport through speed changes, seeking, and loop wraps. Rehearsal recordings can differ in timing and are outside automatic stem discovery.
+
+| Format | Processing |
+| --- | --- |
+| MusicXML `score-partwise` | Read through WebDAV and rendered in the browser |
+| Compressed MusicXML (`.mxl`) | Extract the score named in the archive manifest, with a fallback for simple archives |
+| MuseScore archive (`.mscz`) | Convert on demand through MuseScore Studio and cache the resulting MusicXML |
+
+Downloads and archive expansion have size limits. One MuseScore process runs at a time, and requests for the same score version share the result. The catalog is available while conversions run. Cached MusicXML is served from disk, expires after 92 days without access, and is recreated as needed. Score downloads are read-only and use the configured share’s WebDAV endpoint.
+
+### TeachMe mapping
+
+The automatic matcher looks for a `TeachMe` or `TeachMes` subfolder beside the score. It recognizes the arrangement’s title followed by the voice, including labels such as Sopran, Mezzo, Alt, Tenor, and Bass. Extensions are case-insensitive, and duplicate matches for a voice require an explicit choice.
+
+Set `NEXTCLOUD_AUDIO_MAP` to a JSON object when discovery needs an override. The key is the score’s path relative to the configured catalog folder. Values map voice identifiers to existing audio files in that same catalog folder tree.
+
+```json
+{
+  "Warmups/Evening Warmup.mscz": {
+    "soprano": "Voice exports/Evening take A.mp3",
+    "alto": "Voice exports/Evening take B.mp3"
+  }
+}
+```
+
+Only listed files within the configured WebDAV tree are accepted. Use exports made from the same score revision, starting at the same musical position. Tempo or edit discrepancies in rehearsal recordings need an explicit alignment workflow.
+
+## Configuration and deployment
 
 ```sh
 docker compose up -d --build
 ```
 
-The application is available at `http://localhost:3000` by default. Settings persist in the named `sheetplayer-data` volume. Stop it with `docker compose down`; use `docker compose down -v` only when intentionally deleting stored settings.
+Docker Compose uses a pinned MuseScore Studio converter on ARM64 and x86-64, a headless X display, and a named data volume. Set `ORIGIN=http://localhost:3000` for direct local access, or set the exact public HTTPS origin when using a reverse proxy. The health check covers application readiness.
 
-The production image includes MuseScore 3 for server-side MSCZ-to-MusicXML conversion. This makes the image larger than the browser-only development setup. For a host installation, set `MUSESCORE_BIN` to a compatible MuseScore executable.
+For a host installation, run `npm ci && npm run build` and start `node build` with the environment below. Set `HOST` and `PORT` to the desired bind address and port. Set up TLS at the reverse proxy and persist `DATA_DIR`.
 
-## Architecture
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `NEXTCLOUD_SHARE_URL` | Unset | Read-only Nextcloud share and optional folder |
+| `NEXTCLOUD_AUDIO_MAP` | Empty | JSON overrides for TeachMe stems |
+| `NEXTCLOUD_POLL_MS` | `300000` | Catalog refresh interval |
+| `NEXTCLOUD_TIMEOUT_MS` | `15000` | Time limit on upstream requests |
+| `MUSESCORE_BIN` | `musescore` | Executable for MSCZ-to-MusicXML conversion |
+| `DATA_DIR` | `./data` | Settings and score cache |
+| `ORIGIN` | Deployment-specific | Scheme, host, and optional public port |
 
-- SvelteKit server routes provide `GET /api/catalog` and `GET|PUT|DELETE /api/settings`.
-- `hooks.server.ts` creates a cryptographically random anonymous browser cookie.
-- Settings are stored as mode-0600 JSON files under `DATA_DIR` and retained until the user chooses **Clear data**.
-- The browser owns score selection and player state; the server only provides metadata and settings.
-- AlphaTab renders standard staff notation and MusicXML lyrics in the browser. The server exposes MusicXML directly, extracts MXL archives, and converts MSCZ with the configured MuseScore executable.
-- Optional recorded stems are requested as sibling files such as `Song.soprano.wav`, `Song.mezzo.mp3`, or `Song.bass.ogg`. They are decoded and started from one Web Audio clock; missing stems fall back to virtual playback for that voice.
-- The app includes a web manifest, installable icon, and service worker shell cache for PWA installation.
+## Data and privacy
 
-## Commands
+A persistent random cookie identifies the browser’s rehearsal settings. Profiles are retained until cleared. Pairing uses a random single-use code valid for 10 minutes. A linked device can unlink another device. Settings are readable by the host administrator. If all linked browsers lose their cookies, the profile cannot be recovered through the app.
+
+Linked browsers poll for changes while visible. Edits made while offline are queued in the current browser and retried on reconnect. Concurrent edits merge by field. The last accepted update wins when two devices change the same field. Appearance is local to each browser. **Clear data** removes the current browser from its profile and deletes the profile if no linked devices remain.
+
+Back up the settings database with SQLite’s backup command, or stop the app and back up the data volume. Older JSON settings are migrated on first write or pairing. The score cache can be rebuilt from Nextcloud. Keep the data directory private.
+
+## API
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/catalog` | Sorted catalog with refresh status and available TeachMe URLs |
+| `GET /api/scores/:id/musicxml` | Read, extract, or convert an arrangement |
+| `GET /api/scores/:id/audio/:voice` | Stream a validated TeachMe track |
+| `GET/PATCH/DELETE /api/settings` | Read, update changed fields, or clear this browser’s settings |
+| `GET/POST /api/settings/pairing` | List linked devices and issue, redeem, or revoke a pairing |
+
+## Testing and licenses
 
 ```sh
-npm run check
 npm test
+npm run check
+npx playwright install chromium
 npm run test:e2e
 npm run build
-npm run preview
+npm audit --omit=dev
 ```
 
-## Deployment
+Browser tests run one worker across desktop and mobile Chromium viewports. They use an original two-part MusicXML fixture and independent browser profiles. Set `PLAYWRIGHT_BASE_URL` to exercise a built server. [The behavior matrix](./PARITY.md) lists supported rehearsal workflows and known limits.
 
-Build with `npm ci && npm run build`, then run `node build` behind a TLS-terminating reverse proxy. Alternatively use `docker compose up -d --build`. Persist `DATA_DIR`; do not expose it as a static directory.
-
-Browser tests cover both a 1440px desktop viewport and an iPhone 13 viewport. They verify that primary controls remain visible and that the responsive layout does not introduce horizontal overflow.
-
-## Current limitations
-
-Catalog discovery supports `.musicxml`, `.xml`, `.mxl`, and `.mscz`, with newest-first ordering and deterministic path fallback when timestamps are unavailable. AlphaTab provides standard notation, lyrics, cursor, and virtual-instrument playback. Recorded voice stems and complete per-note synchronization still require voice audio assets and timeline metadata from the score collection. Cross-device synchronization is intentionally deferred pending approval of pairing, recovery, conflict, and revocation behavior.
-
-The implementation status is tracked in [`PARITY.md`](./PARITY.md). It is not yet a complete score player: notation rendering, audio playback, and score-specific controls remain follow-up work. The initial scope intentionally excludes local uploads and paid or hosted conversion services.
+Sheetplayer is MIT-licensed. AlphaTab and its Vite plugin are MPL-2.0. Bravura is SIL OFL 1.1 and the SONiVOX soundfont is Apache-2.0. The parser and ZIP library are MIT. MuseScore Studio runs as a separate GPL-3.0 converter in the production image. Package distributions include their license notices.
