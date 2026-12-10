@@ -149,6 +149,84 @@ function toneWave(seconds: number): Buffer {
   return data;
 }
 
+test("keeps a native rehearsal mix playing while hidden and restores the score position", async ({ page }) => {
+  await catalog(page, true);
+  await page.route("**/api/scores/warmup/audio/alto", (route) =>
+    route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (this.src.startsWith("blob:")) Object.assign(window, { listeningMedia: this });
+      return play.call(this);
+    };
+  });
+  const media = () => page.evaluate(() => {
+    const audio = (window as Window & { listeningMedia?: HTMLAudioElement }).listeningMedia;
+    return audio && { time: audio.currentTime, src: audio.src, paused: audio.paused, loop: audio.loop, duration: audio.duration };
+  });
+
+  await page.goto("/?score=warmup");
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await settings.click();
+  await page.getByRole("checkbox", { name: "Background listening" }).check();
+  await settings.click();
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  await page.getByLabel("Alt audio source").selectOption({ label: "TeachMe" });
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
+  await page.getByLabel("Measure", { exact: true }).fill("2");
+  await page.getByRole("button", { name: "Go", exact: true }).click();
+  const position = page.getByRole("slider", { name: "Playback position" });
+  await expect(position).toHaveValue("2");
+  await page.getByRole("button", { name: "Loop", exact: true }).click();
+  await page.getByRole("button", { name: "Loop current measure" }).click();
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  await expect(pause).toBeVisible({ timeout: 20000 });
+  await expect.poll(async () => (await media())?.duration).toBeCloseTo(2);
+  const before = (await media())!;
+  const signal = await page.evaluate(async (src) => {
+    const wave = new DataView(await (await fetch(src)).arrayBuffer());
+    let peak = 0;
+    let sine = 0;
+    let cosine = 0;
+    const rate = wave.getUint32(24, true);
+    for (let i = 44; i < wave.byteLength; i += 2) peak = Math.max(peak, Math.abs(wave.getInt16(i, true)));
+    for (let i = 0; i < rate; i++) {
+      const sample = wave.getInt16(44 + 2 * i, true);
+      const phase = i * 2 * Math.PI * 392 / rate;
+      sine += sample * Math.sin(phase);
+      cosine += sample * Math.cos(phase);
+    }
+    return { peak, teachMe: 2 * Math.hypot(sine, cosine) / rate };
+  }, before.src);
+  expect(signal.teachMe).toBeGreaterThan(100);
+  expect(signal.peak).toBeGreaterThan(signal.teachMe * 1.5);
+  expect(signal.peak).toBeLessThan(32767);
+  expect(before.loop).toBe(true);
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const hiddenPosition = await position.inputValue();
+  await expect.poll(async () => (await media())?.time).toBeGreaterThan(before.time + 0.3);
+  await expect(position).toHaveValue(hiddenPosition);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(async () => Math.abs(Number(await position.inputValue()) - (2 + (await media())!.time))).toBeLessThan(0.25);
+  expect((await media())?.src).toBe(before.src);
+  await pause.click();
+  await expect.poll(async () => (await media())?.paused).toBe(true);
+  await play.click();
+  await expect(pause).toBeVisible();
+  expect((await media())?.src).toBe(before.src);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect.poll(async () => (await media())?.time).toBe(0);
+});
+
 test("starts TeachMe at the selected score position and rate", async ({ page }) => {
   await catalog(page, true);
   const wave = toneWave(6);
