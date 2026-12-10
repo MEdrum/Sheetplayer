@@ -26,7 +26,7 @@ test("finds a score, opens a shared address and recovers from a score request er
   await search.fill("warmup");
   await page.getByRole("button", { name: /Evening Warmup/ }).click();
   await expect(page).toHaveURL(/[?&]score=warmup/);
-  await expect(page.getByRole("heading", { name: "Evening Warmup" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Evening Warmup" })).toBeFocused();
   await page.getByLabel("Sheet music").scrollIntoViewIfNeeded();
   await expect(page.getByLabel("Sheet music").locator("svg").first()).toBeVisible({ timeout: 15000 });
   await page.reload();
@@ -139,15 +139,43 @@ function toneWave(seconds: number): Buffer {
 
 test("starts TeachMe at the selected score position and rate", async ({ page }) => {
   await catalog(page, true);
-  await page.route("**/api/scores/warmup/audio/alto", (route) => route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
+  const wave = toneWave(6);
+  await page.route("**/api/scores/warmup/audio/alto", (route) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? "");
+    const start = Number(range?.[1] ?? 0);
+    const end = Math.min(range?.[2] ? Number(range[2]) : wave.length - 1, wave.length - 1);
+    const headers: Record<string, string> = { "accept-ranges": "bytes", "content-length": String(end - start + 1) };
+    if (range) headers["content-range"] = `bytes ${start}-${end}/${wave.length}`;
+    return route.fulfill({ status: range ? 206 : 200, contentType: "audio/wav", headers, body: wave.subarray(start, end + 1) });
+  });
   await page.addInitScript(() => {
-    const events: { offset: number; rate: number }[] = [];
+    const events: { offset: number; rate: number; pitch: boolean }[] = [];
+    let analyser: AnalyserNode | undefined;
+    let rate = 0;
     Object.defineProperty(globalThis, "recordedClock", { value: events });
-    const start = AudioBufferSourceNode.prototype.start;
-    AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0, duration?: number) {
-      if (this.buffer?.duration === 6) events.push({ offset, rate: this.playbackRate.value });
-      if (duration === undefined) start.call(this, when, offset);
-      else start.call(this, when, offset, duration);
+    Object.defineProperty(globalThis, "recordedFrequency", {
+      value: () => {
+        if (!analyser) return 0;
+        const samples = new Float32Array(analyser.frequencyBinCount);
+        analyser.getFloatFrequencyData(samples);
+        const peak = samples.reduce((best, sample, index) => sample > samples[best] ? index : best, 0);
+        return peak * rate / analyser.fftSize;
+      }
+    });
+    const createSource = AudioContext.prototype.createMediaElementSource;
+    AudioContext.prototype.createMediaElementSource = function (media) {
+      const source = createSource.call(this, media);
+      analyser = this.createAnalyser();
+      analyser.fftSize = 8192;
+      analyser.smoothingTimeConstant = 0;
+      rate = this.sampleRate;
+      source.connect(analyser);
+      return source;
+    };
+    const playMedia = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      events.push({ offset: this.currentTime, rate: this.playbackRate, pitch: this.preservesPitch });
+      return playMedia.call(this);
     };
   });
   await page.goto("/?score=warmup");
@@ -160,10 +188,14 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   await page.getByLabel("Measure", { exact: true }).fill("2");
   await page.getByRole("button", { name: "Go", exact: true }).click();
   await play.click();
-  const clock = () => page.evaluate(() => (globalThis as unknown as { recordedClock: { offset: number; rate: number }[] }).recordedClock);
+  const clock = () => page.evaluate(() => (globalThis as unknown as { recordedClock: { offset: number; rate: number; pitch: boolean }[] }).recordedClock.filter((event) => event.rate === 0.75));
   await expect.poll(clock).not.toHaveLength(0);
   const [event] = await clock();
-  expect(event.rate).toBe(0.75);
+  expect(event.pitch).toBe(true);
+  await expect.poll(() => page.evaluate(() => {
+    const frequency = (globalThis as unknown as { recordedFrequency: () => number }).recordedFrequency();
+    return Math.abs(frequency - 392);
+  })).toBeLessThan(18);
   expect(event.offset).toBeGreaterThanOrEqual(1.95);
   expect(event.offset).toBeLessThan(2.35);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
@@ -188,4 +220,23 @@ test("keeps appearance after reload and fits the score viewport", async ({ page 
     await expect(page.getByRole("button", { name: "Fullscreen", exact: true })).toBeVisible();
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
+
+test("reflects legacy voice levels and lets the singer unmute a migrated part", async ({ page }) => {
+  await catalog(page);
+  await page.goto("/");
+  const saved = await page.request.put("/api/settings", {
+    data: {
+      tempo: 100, globalAudioSource: "virtual", voiceVolumes: { alto: 0.35 },
+      mutedVoices: [], emphasizedVoices: [], voiceMixes: { alto: "muted" }
+    }
+  });
+  expect(saved.ok()).toBe(true);
+  await page.goto("/?score=warmup");
+  const mute = page.getByRole("button", { name: "Mute Alt" });
+  await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("slider", { name: "Alt volume" })).toHaveValue("0.35");
+  await mute.click();
+  await expect(mute).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).voiceMixes.alto).toBeUndefined();
 });
