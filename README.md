@@ -25,11 +25,15 @@ Set `NEXTCLOUD_SHARE_URL` to a public folder’s share link. A URL ending in `/s
 ## Rehearsing a score
 
 - Find the arrangement in **Scores**. Once a score is open, use **Scores** in the top bar to switch arrangements. Press **/** to focus catalog search. **Copy link** shares the arrangement’s address on your own installation.
-- In **Show**, choose a part to read its staff and lyrics, or select **All parts**. In the **Voice mixer**, **Solo** isolates one part, **Focus** lowers other parts, and **Mute** silences that part. These controls affect playback independently of the visible staves.
+- In **Show**, choose a part to read its staff and lyrics, or select **All parts**. In the **Voice mixer**, **Solo** isolates selected parts, **Focus** lowers other parts, and **Mute** silences a part. These controls affect playback independently of the visible staves.
+- **Shift+M**, **Shift+S**, and **Shift+F** open the mute, solo, and focus part choosers. Use **S**, **M**, **A**, **T**, or **B** for a whole voice group, or **1–9** and **0** for individual parts in score order. Press **Enter** to apply or **Esc** to cancel. **Shift+E** plays the **starting notes**, and **Shift+K** toggles shortcut symbols.
 - In **Settings**, choose **I sing** to highlight your part across scores on this browser. Matching uses the written part label and any numbered division. Unlabeled parts are left alone.
-- Set **Speed**, **Metronome**, or **Count-in**. Open **Loop** at the bottom of the screen and choose **Loop current measure** to start repeating wherever the playhead is. **Pick on score** takes two taps on the notation. Move the in and out points by a measure with the arrows, or set either point to the exact playhead position. **More** also has a measure jump. Press **Space** to play or pause and **L** to open loop controls when focus is outside an input or button.
+- Set **Speed** in the playback bar. **Practice tools** contains **Metronome**, **Count-in**, and **Transpose**. **Score view** contains zoom, layout, and the measure jump. **Smooth** follow is the default, and the current tab remembers the selected follow mode.
+- Open **Loop** and choose **Loop current measure** or **Pick measures on score**. The second option takes two taps on the notation. **Previous** and **Next** adjust a boundary by one measure. **Use playhead** sets it to the exact playback position. **Turn loop on** applies the range, and **Done** closes the controls.
+- Press **Space** to play or pause while focus is outside a text field, **L** to open loop controls, and **(** or **)** to set the loop start or end at the playhead. Hold **I** or **O** and press **←** or **→** to move the start or end by a measure. Press **?** or open **Keyboard shortcuts** to review and edit bindings on this device.
 - Use **TeachMe** for matching voice stems. Parts without an available stem use synthesized audio. Transposition uses synthesized playback so the heard pitch follows the notation. **Regular** follow scrolls early to preview the next measure or system and preserves your vertical position among the staves. **Smooth** follow scrolls a continuous staff past a fixed marker one-third from the left. Open the **Voice mixer** accordion to change voice levels or **Output volume**. TeachMe levels are balanced while playing, with headroom reserved for the combined mix. If the stems still sound early or late against the synthesizer or click, open **TeachMe timing** in the mixer. A positive advance moves TeachMe earlier and is saved for this arrangement on this device.
 - In **Settings**, choose light, dark, or system appearance and an accent color. Use **Generate pairing code** on one device and enter it on another to share rehearsal preferences.
+- Turn on **Background listening** in **Settings** on the device you want to use. Press **Play** to prepare a native audio mix of the current voices, metronome, and loop. When you return to Sheetplayer after locking your screen or switching apps, the score follows the current listening position. Playback in the background depends on your browser and operating system. Pause and play to apply mixer and click changes. Count-in is available in live playback. For scores over ten minutes, select a shorter loop.
 
 ## Architecture
 
@@ -99,6 +103,8 @@ Back up the settings database with SQLite’s backup command, or stop the app an
 | `GET/POST /api/settings/pairing` | List linked devices and issue, redeem, or revoke a pairing |
 
 ## Testing and licenses
+
+When adding an action, add an editable shortcut to the relevant group and display its binding beside the control. Use a badge only when the key is handled as a shortcut.
 
 ```sh
 npm test
