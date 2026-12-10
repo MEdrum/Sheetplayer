@@ -55,3 +55,26 @@ export class SettingsStore {
     }
   }
 }
+
+const voiceKey = /^[a-z\d][a-z\d:_-]{0,95}$/i;
+
+export function isSettingsPatch(value: unknown): value is import("../settings-patch").SettingsPatch {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.entries(value).every(([key, field]) => {
+    if (key === "tempo") return typeof field === "number" && field >= 20 && field <= 300;
+    if (key === "globalAudioSource") return field === "virtual" || field === "recorded";
+    if (!field || typeof field !== "object" || Array.isArray(field)) return false;
+    const entries = Object.entries(field);
+    if (entries.length > 500) return false;
+    return entries.every(([name, item]) => {
+      if (!voiceKey.test(name) || ["constructor", "prototype"].includes(name)) return false;
+      switch (key) {
+        case "voiceVolumes": return item === null || (typeof item === "number" && item >= 0 && item <= 1);
+        case "voiceMixes": return item === null || item === "virtual" || item === "recorded" || item === "muted";
+        case "mutedVoices":
+        case "emphasizedVoices": return typeof item === "boolean";
+        default: return false;
+      }
+    }) && ["voiceVolumes", "voiceMixes", "mutedVoices", "emphasizedVoices"].includes(key);
+  });
+}

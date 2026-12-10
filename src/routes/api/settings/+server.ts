@@ -1,26 +1,29 @@
 import { error, json } from "@sveltejs/kit";
-import { env } from "$env/dynamic/private";
-import { isSettings, SettingsStore } from "$lib/server/settings";
+import { isSettings, isSettingsPatch } from "$lib/server/settings";
+import { settingsStore } from "$lib/server/settings-instance";
 import type { RequestHandler } from "./$types";
 
-const store = new SettingsStore(env.DATA_DIR ?? "./data");
+const headers = { "cache-control": "no-store" };
 
-export const GET: RequestHandler = async ({ locals }) => json(await store.get(locals.sessionId));
+export const GET: RequestHandler = async ({ locals }) =>
+  json(await settingsStore().get(locals.sessionId), { headers });
+
+export const PATCH: RequestHandler = async ({ request, locals }) => {
+  if (!/^application\/json(?:$|;)/i.test(request.headers.get("content-type") ?? "")) throw error(415, "Expected JSON.");
+  const value: unknown = await request.json().catch(() => undefined);
+  if (!isSettingsPatch(value)) throw error(400, "Invalid settings changes.");
+  return json(await settingsStore().update(locals.sessionId, value), { headers });
+};
 
 export const PUT: RequestHandler = async ({ request, locals }) => {
-  let value: unknown;
-  try {
-    value = await request.json();
-  } catch {
-    throw error(400, "Settings must be valid JSON.");
-  }
-  if (!isSettings(value)) throw error(400, "Settings must include valid values and a tempo between 20 and 300.");
-  await store.save(locals.sessionId, value);
-  return json(value);
+  if (!/^application\/json(?:$|;)/i.test(request.headers.get("content-type") ?? "")) throw error(415, "Expected JSON.");
+  const value: unknown = await request.json().catch(() => undefined);
+  if (!isSettings(value)) throw error(400, "Invalid settings.");
+  return json(await settingsStore().replace(locals.sessionId, value), { headers });
 };
 
 export const DELETE: RequestHandler = async ({ cookies, locals }) => {
-  await store.clear(locals.sessionId);
+  await settingsStore().clear(locals.sessionId);
   cookies.delete("sheetplayer_session", { path: "/" });
-  return json({ cleared: true });
+  return json({ cleared: true }, { headers });
 };
