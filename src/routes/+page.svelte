@@ -10,6 +10,7 @@
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
   import { invertNotation } from "$lib/client/invert-notation";
+  import Icon from "$lib/components/Icon.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
   import { selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
 
@@ -31,6 +32,14 @@
   let singingPart = "";
   let catalogOpen = false;
   let mixerOpen = false;
+  type VoiceAction = "mute" | "solo" | "focus";
+  let voiceAction: VoiceAction | null = null;
+  let voiceDraft = new Set<number>();
+  let voiceDialog: HTMLDialogElement;
+  let voiceReturnFocus: HTMLElement | null = null;
+  const voiceActionLabels = { mute: "Mute voices", solo: "Solo parts", focus: "Focus voices" };
+  const voiceKeys: Record<string, string> = { soprano: "s", mezzo: "m", alto: "a", tenor: "t", bass: "b" };
+  const chooserDigits = "1234567890";
   let outputVolume = 0.75;
   let teachMeAdvance = 0;
   let scoreHost: HTMLDivElement;
@@ -60,7 +69,14 @@
   let duration = 0;
   let speed = settings.tempo / 100;
   let zoom = 100;
-  let followMode: "off" | "regular" | "smooth" = "regular";
+  let followMode: "off" | "regular" | "smooth" = "smooth";
+  let viewOpen = false;
+  let scoreViewToggle: HTMLButtonElement;
+  let measureInput: HTMLInputElement;
+  let selectMeasureOnClick = false;
+  let practiceOpen = false;
+  let loopToggle: HTMLButtonElement;
+  let mixerToggle: HTMLButtonElement;
   let metronome = false;
   let countIn = false;
   let loop = false;
@@ -75,6 +91,7 @@
   let pickedStart = 1;
   let currentMeasure = 1;
   let notationPart = "all";
+  let soloParts = new Set<number>();
   const pitchPreview = new PitchPreview();
   let fullscreen = false;
   let sync: BrowserSettings | undefined;
@@ -135,7 +152,7 @@
   }
 
   function isSilenced(track: model.Track) {
-    return (soloPart !== null && soloPart !== track.index) || flagEnabled(track, "mutedVoices", settings);
+    return (soloParts.size > 0 && !soloParts.has(track.index)) || flagEnabled(track, "mutedVoices", settings);
   }
 
   function audibleLevel(track: model.Track): number {
@@ -217,8 +234,9 @@
     request = controller;
     selected = score;
     teachMeAdvance = Number(localStorage.getItem("sheetplayer-teachme-timing:" + score.id)) || 0;
-    catalogOpen = mixerOpen = loopOpen = false;
+    voiceAction = null;
     pitchPreview.stop();
+    catalogOpen = mixerOpen = loopOpen = viewOpen = practiceOpen = false;
     currentMeasure = 1;
     lastFollowMeasure = -1;
     systemFollow.reset();
@@ -230,7 +248,7 @@
     current = duration = measureCount = 0;
     tracks = [];
     notationPart = "all";
-    soloPart = null;
+    soloParts = new Set();
     synthLevels.clear();
     transpose = 0;
     const url = new URL(location.href);
@@ -257,7 +275,7 @@
       if (controller.signal.aborted) return;
       const parsed = alphaTab.importer.ScoreLoader.loadScoreFromBytes(bytes);
       const api = new alphaTab.AlphaTabApi(scoreHost, {
-        core: { fontDirectory: "/font/", enableLazyLoading: true },
+        core: { fontDirectory: "/font/", enableLazyLoading: true, includeNoteBounds: true },
         display: {
           scale: zoom / 100,
           layoutMode: horizontal || followMode === "smooth" ? "horizontal" : "page",
@@ -271,6 +289,33 @@
         }
       });
       renderer = api;
+      const cursor = new alphaTab.ToNextBeatAnimatingCursorHandler();
+      cursor.placeBarCursor = (element, beat) => {
+        const { x, y, w, h } = beat.barBounds.masterBarBounds.lineAlignedBounds;
+        element.setBounds(x, y, w, h);
+      };
+      cursor.placeBeatCursor = (element, beat, x) => {
+        const { y, h } = beat.barBounds.masterBarBounds.lineAlignedBounds;
+        element.transitionToX(0, x);
+        element.setBounds(x, y, 1, h);
+        if (listening && playing && !document.hidden && followMode === "smooth") {
+          scoreHost.scrollLeft = Math.max(0, x + api.settings.player.scrollOffsetX);
+        }
+      };
+      api.customCursorHandler = cursor;
+      api.playbackRangeHighlightChanged.on(({ startBeatBounds, highlightBlocks }) => {
+        const start = startBeatBounds?.barBounds.masterBarBounds.staffSystemBounds?.index;
+        if (controller.signal.aborted || start === undefined || !highlightBlocks?.length) return;
+        const blocks = scoreHost.querySelectorAll<HTMLElement>(".at-selection > div");
+        blocks.forEach((element, index) => {
+          const bounds = api.boundsLookup?.staffSystems[start + index]?.bars[0]?.lineAlignedBounds;
+          const block = highlightBlocks[index];
+          if (!bounds || !block) return;
+          Object.assign(element.style, {
+            transform: "none", left: block.x + "px", top: bounds.y + "px", width: block.w + "px", height: bounds.h + "px"
+          });
+        });
+      });
       followObserver = new ResizeObserver(() => {
         if (followMode === "smooth" && updateFollowOffset() && api.score) {
           api.updateSettings();
@@ -988,6 +1033,14 @@
     if (renderer) refreshListeningRange(renderer);
   }
 
+  async function submitMeasureJump() {
+    if (!renderer?.score?.masterBars[jumpMeasure - 1]) return;
+    viewOpen = false;
+    await tick();
+    scoreViewToggle?.focus({ preventScroll: true });
+    jumpToMeasure();
+  }
+
   function jumpToMeasure() {
     const api = renderer;
     const measure = api?.score?.masterBars[jumpMeasure - 1];
@@ -1082,8 +1135,15 @@
   }
 
   function toggleFlag(track: model.Track, flag: "mutedVoices" | "emphasizedVoices") {
+    setVoiceFlag(track, flag, !flagEnabled(track, flag, settings));
+    applyMix();
+    saveSettings();
+  }
+
+  function setVoiceFlag(track: model.Track, flag: "mutedVoices" | "emphasizedVoices", enabled: boolean) {
+    if (flagEnabled(track, flag, settings) === enabled) return;
     const key = preference(track);
-    if (flagEnabled(track, flag, settings)) {
+    if (!enabled) {
       const alias = trackKey(track);
       settings[flag] = settings[flag].filter((value) => value !== key && value !== alias);
       if (flag === "mutedVoices") {
@@ -1095,8 +1155,6 @@
     } else {
       settings[flag] = [...settings[flag], key];
     }
-    applyMix();
-    saveSettings();
   }
 
   function volumeFor(track: model.Track, level: number) {
@@ -1205,10 +1263,14 @@
     await sync?.dispose(true);
     localStorage.removeItem("sheetplayer-singing-part");
     localStorage.removeItem("sheetplayer-theme");
+    localStorage.removeItem("sheetplayer-shortcuts");
+    localStorage.removeItem("sheetplayer-shortcut-symbols");
+    sessionStorage.removeItem("sheetplayer-follow");
     localStorage.removeItem("sheetplayer-invert-score");
     localStorage.removeItem("sheetplayer-accent");
     localStorage.removeItem("sheetplayer-secondary-accent");
     localStorage.removeItem("sheetplayer-output-volume");
+    localStorage.removeItem("sheetplayer-background-listening");
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith("sheetplayer-teachme-timing:")) localStorage.removeItem(key);
     }
@@ -1236,6 +1298,92 @@
     }
   }
 
+  function setFollow() {
+    sessionStorage.setItem("sheetplayer-follow", followMode);
+    updateDisplay();
+  }
+
+  function toggleLoopControls() {
+    loopOpen = !loopOpen;
+    if (loopOpen) mixerOpen = false;
+    if (!loopOpen) {
+      setPicking(null);
+      if (document.activeElement?.closest(".loop-fields")) loopToggle?.focus();
+    }
+  }
+
+  function toggleMixerControls() {
+    mixerOpen = !mixerOpen;
+    if (mixerOpen) {
+      loopOpen = false;
+      setPicking(null);
+    }
+  }
+
+  async function chooseVoices(action: VoiceAction) {
+    if (!tracks.length) return;
+    voiceReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    voiceDraft = new Set(tracks.filter((track) => action === "solo" ? soloParts.has(track.index)
+      : flagEnabled(track, action === "mute" ? "mutedVoices" : "emphasizedVoices", settings)).map((track) => track.index));
+    voiceAction = action;
+    await tick();
+    if (voiceAction === action) {
+      voiceDialog.showModal();
+      voiceDialog.querySelector<HTMLElement>("h2")?.focus();
+    }
+  }
+
+  function toggleVoiceDraft(indexes: number[]) {
+    const next = new Set(voiceDraft);
+    const remove = indexes.every((index) => next.has(index));
+    for (const index of indexes) {
+      if (remove) next.delete(index);
+      else next.add(index);
+    }
+    voiceDraft = next;
+  }
+
+  function toggleSolo(index: number) {
+    const next = new Set(soloParts);
+    if (!next.delete(index)) next.add(index);
+    soloParts = next;
+    applyMix();
+  }
+
+  function closeVoiceChooser(apply = false) {
+    if (apply && voiceAction) {
+      if (voiceAction === "solo") soloParts = voiceDraft;
+      else {
+        const flag = voiceAction === "mute" ? "mutedVoices" : "emphasizedVoices";
+        for (const track of tracks) setVoiceFlag(track, flag, voiceDraft.has(track.index));
+        saveSettings();
+      }
+      applyMix();
+    }
+    voiceDialog.close();
+    voiceAction = null;
+    voiceReturnFocus?.focus({ preventScroll: true });
+    voiceReturnFocus = null;
+  }
+
+  function voiceChoiceKey(event: KeyboardEvent) {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+    if (event.key === "Enter" && (event.target as HTMLElement)?.closest("[data-cancel-voice-selection]")) return;
+    if (event.key === "Escape" || event.key === "Enter") {
+      event.preventDefault();
+      closeVoiceChooser(event.key === "Enter");
+      return;
+    }
+    const binding = event.key.toLowerCase();
+    const part = tracks[chooserDigits.indexOf(binding)];
+    const indexes = part ? [part.index] : tracks.filter((track) =>
+      voiceKeys[trackKey(track).split("-")[0]] === binding).map((track) => track.index);
+    if (indexes.length) {
+      event.preventDefault();
+      if (!event.repeat) toggleVoiceDraft(indexes);
+    }
+  }
+
   function keyboard(event: KeyboardEvent) {
     if (event.key === "Escape") {
       if (pickLoop) setPicking(null);
@@ -1258,6 +1406,11 @@
   }
 
   onMount(() => {
+    const follow = sessionStorage.getItem("sheetplayer-follow");
+    if (follow === "off" || follow === "regular" || follow === "smooth") followMode = follow;
+    backgroundListening = localStorage.getItem("sheetplayer-background-listening") === "on";
+    const volume = localStorage.getItem("sheetplayer-output-volume");
+    if (volume !== null && Number.isFinite(Number(volume))) outputVolume = Math.max(0, Math.min(1, Number(volume)));
     singingPart = localStorage.getItem("sheetplayer-singing-part") ?? "";
     theme = localStorage.getItem("sheetplayer-theme") ?? "system";
     invertScore = localStorage.getItem("sheetplayer-invert-score") === "on";
@@ -1280,9 +1433,12 @@
       systemPalette.removeEventListener("change", updateSystemPalette);
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
+      clearListening();
+      if (backgroundListening) setAudioSessionType("auto");
       followObserver?.disconnect();
       renderer?.destroy();
       engine?.destroy();
+      void pitchPreview.destroy();
       void sync?.dispose();
     };
   });
@@ -1294,16 +1450,48 @@
 </svelte:head>
 
 <svelte:window on:keydown={keyboard} />
-<svelte:document on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
+<svelte:document on:visibilitychange={watchListeningPosition} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
 <div class="app" data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
   <header class="topbar">
     <strong>Sheetplayer</strong>
     <nav aria-label="Player menu">
-      {#if selected}<button type="button" aria-expanded={catalogOpen} on:click={showCatalog}>Scores</button>{/if}
-      <button type="button" aria-expanded={settingsOpen} on:click={toggleSettings}>Settings</button>
+      {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={showCatalog}><Icon name="scores" /></button>{/if}
+      <button class="icon-button" type="button" aria-label="Settings" title="Settings" aria-expanded={settingsOpen} on:click={toggleSettings}><Icon name="settings" /></button>
     </nav>
   </header>
+
+  {#if voiceAction}
+    <dialog class="voice-chooser" bind:this={voiceDialog} aria-labelledby="voice-chooser-title" aria-describedby="voice-chooser-description"
+      on:keydown={voiceChoiceKey} on:cancel|preventDefault={() => closeVoiceChooser()}>
+      <h2 id="voice-chooser-title" tabindex="-1">{voiceActionLabels[voiceAction]}</h2>
+      <p class="muted" id="voice-chooser-description">Use S, M, A, T, or B for a whole voice group. Use 1–9 or 0 for an individual part.</p>
+      <div class="toolbar" role="group" aria-label="Voice groups">
+        {#each singingVoices as family}
+          {@const members = tracks.filter((track) => trackKey(track).split("-")[0] === family).map((track) => track.index)}
+          {#if members.length}
+            <button type="button" aria-label={family + " group"}
+              aria-pressed={members.every((index) => voiceDraft.has(index)) ? true : members.some((index) => voiceDraft.has(index)) ? "mixed" : false}
+              on:click={() => toggleVoiceDraft(members)}>
+              {family[0].toUpperCase() + family.slice(1)}
+            </button>
+          {/if}
+        {/each}
+      </div>
+      <div class="toolbar" role="group" aria-label="Individual parts">
+        {#each tracks as track, index (track.index)}
+          <button type="button" aria-pressed={voiceDraft.has(track.index)} on:click={() => toggleVoiceDraft([track.index])}>
+            {track.name || "Part " + (track.index + 1)}
+
+          </button>
+        {/each}
+      </div>
+      <div class="toolbar">
+        <button type="button" class="primary" on:click={() => closeVoiceChooser(true)}>Apply</button>
+        <button type="button" data-cancel-voice-selection on:click={() => closeVoiceChooser()}>Cancel</button>
+      </div>
+    </dialog>
+  {/if}
 
   {#if settingsOpen}
     <section class="preferences" aria-label="Settings">
@@ -1324,28 +1512,32 @@
         <AccentColor label="Accent" value={accent} onColor={(color) => { accent = color; localStorage.setItem("sheetplayer-accent", color); }} />
         <AccentColor label="Secondary accent" value={secondaryAccent} onColor={(color) => { secondaryAccent = color; localStorage.setItem("sheetplayer-secondary-accent", color); }} />
       </section>
-      <label>I sing
-        <select bind:value={singingPart} on:change={saveSingingPart}>
-          <option value="">No staff highlight</option>
-          {#each singingVoices as voice}
-            <optgroup label={voice[0].toUpperCase() + voice.slice(1)}>
-              <option value={voice}>{voice[0].toUpperCase() + voice.slice(1)} (all)</option>
-              {#each [1, 2, 3] as division}
-                <option value={voice + "-" + division}>{voice[0].toUpperCase() + voice.slice(1)} {division}</option>
-              {/each}
-            </optgroup>
-          {/each}
-        </select>
-      </label>
-      <button type="button" on:click={clearData}>Clear data</button>
-      <div class="pairing">
-        <h3>Sync settings</h3>
-        <button type="button" disabled={pairingBusy} on:click={() => pair("issue")}>Generate pairing code</button>
+      <section class="settings-group" aria-labelledby="settings-rehearsal">
+        <h3 id="settings-rehearsal">Rehearsal</h3>
+        <label>I sing
+          <select bind:value={singingPart} on:change={saveSingingPart}>
+            <option value="">No staff highlight</option>
+            {#each singingVoices as voice}
+              <optgroup label={voice[0].toUpperCase() + voice.slice(1)}>
+                <option value={voice}>{voice[0].toUpperCase() + voice.slice(1)} (all)</option>
+                {#each [1, 2, 3] as division}
+                  <option value={voice + "-" + division}>{voice[0].toUpperCase() + voice.slice(1)} {division}</option>
+                {/each}
+              </optgroup>
+            {/each}
+          </select>
+        </label>
+        <label><input type="checkbox" checked={backgroundListening} on:change={(event) => setBackgroundListening(event.currentTarget.checked)} /> Background listening</label>
+        {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
+      </section>
+      <section class="settings-group pairing" aria-labelledby="settings-sync">
+        <h3 id="settings-sync">Sync settings</h3>
+        <button type="button" data-command="pair" disabled={pairingBusy} on:click={() => pair("issue")}>Generate pairing code</button>
         {#if pairingCode}
           <label>One-time code <input readonly value={pairingCode} on:focus={(event) => event.currentTarget.select()} /></label>
         {/if}
         <form on:submit|preventDefault={() => pair("redeem", { code: enteredCode.trim() })}>
-          <label>Pairing code <input type="text" bind:value={enteredCode} required autocomplete="off" spellcheck="false" maxlength="24" /></label>
+          <label>Pairing code <input data-field="link" type="text" bind:value={enteredCode} required autocomplete="off" spellcheck="false" maxlength="24" /></label>
           <button type="submit" disabled={pairingBusy}>Link this device</button>
         </form>
         {#each devices as device}
@@ -1355,7 +1547,11 @@
           </div>
         {/each}
         {#if pairingMessage}<p role="status">{pairingMessage}</p>{/if}
-      </div>
+      </section>
+      <section class="settings-group" aria-labelledby="settings-data">
+        <h3 id="settings-data">Browser data</h3>
+        <button type="button" on:click={clearData}>Clear data</button>
+      </section>
     </section>
   {/if}
   {#if settingsError}<p class="feedback" role="alert">{settingsError}</p>{/if}
@@ -1367,11 +1563,11 @@
       <div class="search">
         <label class="sr-only" for="filter">Filter scores</label>
         <input id="filter" type="search" bind:this={filter} bind:value={query} placeholder="Filter scores" />
-        <kbd aria-hidden="true">/</kbd>
+
       </div>
       {#if catalogError}
         <p class="feedback" role="alert">{catalogError}</p>
-        <button type="button" on:click={() => loadCatalog()}>Retry catalog</button>
+        <button type="button" data-command="retry-catalog" on:click={() => loadCatalog()}>Retry catalog</button>
       {/if}
       {#if catalogLoading && !scores.length}
         <p class="muted" role="status">Loading scores…</p>
@@ -1392,8 +1588,8 @@
       <div class="player-head">
         <h2 tabindex="-1" bind:this={playerHeading}>{selected ? title(selected) : "Choose a score"}</h2>
         <div class="toolbar">
-          {#if selected}<button type="button" on:click={copyScoreLink}>Copy link</button>{/if}
-          <button type="button" disabled={!selected} on:click={toggleFullscreen}>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</button>
+          {#if selected}<button class="icon-button" type="button" aria-label="Copy link" title="Copy link" data-command="copy" on:click={copyScoreLink}><Icon name="copy" /></button>{/if}
+          <button class="icon-button" type="button" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} disabled={!selected} data-command="fullscreen" on:click={toggleFullscreen}><Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} /></button>
         </div>
       </div>
 
@@ -1401,11 +1597,12 @@
 
       {#if selected}<div class="transport">
         <div class="transport-buttons">
-          <button type="button" aria-label="Return to start" title="Return to start" disabled={!ready} on:click={restart}>↤</button>
-          <button class="primary" type="button" disabled={!ready || preparing} on:click={togglePlayback}>{preparing ? "Preparing audio…" : playing ? "Pause" : "Play"} <kbd aria-hidden="true">Space</kbd></button>
-          <button type="button" disabled={!ready} on:click={stop}>Stop</button>
-          <button type="button" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} on:click={() => { loopOpen = !loopOpen; if (!loopOpen) setPicking(null); }}>Loop <kbd aria-hidden="true">L</kbd></button>
-        <label class="transport-speed"><span class="sr-only">Speed</span><select title="Playback speed" value={String(speed)} on:change={(event) => setSpeed(Number(event.currentTarget.selectedOptions[0]?.dataset.rate))} disabled={!ready}>
+          <button type="button" aria-label="Return to start" title={loop ? "Jump to the loop start without changing playback" : "Jump to the score start without changing playback"} disabled={!ready} on:click={restart}>↤</button>
+          <button class="icon-button primary" type="button" aria-label={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || preparing} on:click={togglePlayback}><Icon name={preparing ? "loading" : playing ? "pause" : "play"} /></button>
+          <button class="icon-button" type="button" aria-label="Stop" title={loop ? "Stop playback and return to the loop start" : "Stop playback and return to the score start"} disabled={!ready} on:click={stop}><Icon name="stop" /></button>
+          <button class="icon-button" type="button" bind:this={loopToggle} aria-label="Loop" title="Loop controls" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} on:click={toggleLoopControls}><Icon name="loop" /></button>
+          {#if tracks.length}<button class="icon-button" type="button" bind:this={mixerToggle} aria-label="Voice mixer" title="Voice mixer" aria-controls="voice-mixer-controls" aria-expanded={mixerOpen} on:click={toggleMixerControls}><Icon name="mixer" /></button>{/if}
+        <label class="transport-speed"><span class="sr-only">Speed</span><select data-field="speed" title="Playback speed" value={String(speed)} on:change={(event) => setSpeed(Number(event.currentTarget.selectedOptions[0]?.dataset.rate))} disabled={!ready}>
           {#each [...new Set([0.5, 0.65, 0.75, 0.85, 0.95, 1, 1.05, 1.15, 1.25, 1.5, 2, speed])].sort((a, b) => a - b) as rate}
             <option value={String(rate)} data-rate={rate}>{Math.round(rate * 100)}%</option>
           {/each}
@@ -1420,67 +1617,51 @@
 
       {#if loopOpen && ready}
         <section class="loop-fields" aria-label="Loop controls">
-          <div class="toolbar">
-            <button type="button" class="primary" on:click={loopCurrentMeasure}>Loop current measure</button>
-            <button type="button" aria-pressed={pickLoop !== null} on:click={() => setPicking(pickLoop ? null : "start")}>Pick on score</button>
-            {#if loop}<button type="button" on:click={clearLoop}>Clear loop</button>{:else}
-              <button type="button" on:click={() => applyLoop(true)}>Set loop</button>
-            {/if}
+          <div class="loop-heading">
+            <h3>Repeat a passage</h3>
+            <span class="muted" aria-live="polite">{loop ? "Loop on" : "Loop off"}</span>
           </div>
-          {#if pickLoop}<p role="status">Tap a note in the {pickLoop === "start" ? "first" : "last"} measure to loop.</p>{/if}
-          <div class="loop-points">
-            {#each [{ point: "start", measure: loopStart, name: "In" }, { point: "end", measure: loopEnd, name: "Out" }] as boundary}
-              <div class="loop-point" role="group" aria-label={boundary.name + ' point'}>
-                <button type="button" aria-label={'Move ' + boundary.name.toLowerCase() + ' point back one measure'} disabled={boundary.measure <= 1} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure - 1)}>‹</button>
-                <span aria-live="polite">{boundary.name} {boundary.measure}</span>
-                <button type="button" aria-label={'Move ' + boundary.name.toLowerCase() + ' point forward one measure'} disabled={boundary.measure >= measureCount} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure + 1)}>›</button>
-                <button type="button" aria-label={'Set ' + boundary.name.toLowerCase() + ' point to playhead'} title={'Set to playhead in measure ' + currentMeasure} on:click={() => setPointAtPlayhead(boundary.point as "start" | "end")}>Use playhead</button>
-              </div>
-            {/each}
-          </div>
+          {#if pickLoop}
+            <div class="toolbar">
+              <p role="status">{pickLoop === "start" ? "Click a measure to set the loop start." : `Measure ${pickedStart} selected as the start. Click a measure to set the loop end.`}</p>
+              <button type="button" on:click={() => setPicking(null)}>Cancel</button>
+            </div>
+          {:else}
+            <div class="toolbar">
+              <button type="button" on:click={loopCurrentMeasure}>Loop current measure</button>
+              <button type="button" on:click={pickMeasures}>Pick measures on score</button>
+            </div>
+            <div class="loop-points">
+              {#each [{ point: "start", measure: loopStart, name: "Start" }, { point: "end", measure: loopEnd, name: "End" }] as boundary}
+                <div class="loop-point" role="group" aria-label={boundary.name + " of loop"}>
+                  <span aria-live="polite"><strong>{boundary.name}</strong> · Measure {boundary.measure}</span>
+                  <div class="loop-adjust">
+                    <button type="button" aria-label={"Move loop " + boundary.point + " to previous measure"} title="Previous measure" disabled={boundary.measure <= 1} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure - 1)}>‹ Previous</button>
+                    <button type="button" aria-label={"Move loop " + boundary.point + " to next measure"} title="Next measure" disabled={boundary.measure >= measureCount} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure + 1)}>Next ›</button>
+                    <button type="button" aria-label={"Set loop " + boundary.point + " to playhead"} title={"Use exact playback position in measure " + currentMeasure} on:click={() => setPointAtPlayhead(boundary.point as "start" | "end")}>Use playhead</button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+            <div class="toolbar">
+              {#if loop}<button type="button" on:click={clearLoop}>Turn loop off</button>
+              {:else}<button type="button" class="primary" on:click={() => applyLoop(true)}>Turn loop on</button>{/if}
+              <button type="button" on:click={toggleLoopControls}>Done</button>
+            </div>
+          {/if}
           {#if loopError}<span role="alert">{loopError}</span>{/if}
         </section>
       {/if}
 
-      {#if selected}
-        <div class="toolbar score-tools">
-          <label>Show <select value={notationPart} disabled={!tracks.length} on:change={(event) => showPart(event.currentTarget.value)}>
-            <option value="all">All parts</option>
-            {#each tracks as track}<option value={String(track.index)}>{track.name || `Part ${track.index + 1}`}</option>{/each}
-          </select></label>
-          <label>Follow <select bind:value={followMode} on:change={updateDisplay}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label>
-          <details class="score-options"><summary>More</summary><div class="toolbar">
-          <label>Zoom <select bind:value={zoom} on:change={updateDisplay}><option value={75}>75%</option><option value={100}>100%</option><option value={125}>125%</option><option value={150}>150%</option></select></label>
-        <button type="button" disabled={!ready} aria-pressed={metronome} on:click={() => { metronome = !metronome; if (renderer) renderer.metronomeVolume = metronome ? 1 : 0; }}>Metronome</button>
-        <button type="button" disabled={!ready} aria-pressed={countIn} on:click={() => { countIn = !countIn; if (renderer) renderer.countInVolume = countIn ? 1 : 0; }}>Count-in</button>
-          <form class="measure-jump" on:submit|preventDefault={jumpToMeasure}>
-            <label>Measure <input type="number" min="1" max={measureCount || 1} required disabled={!ready} bind:value={jumpMeasure} /></label>
-            <button type="submit" disabled={!ready}>Go</button>
-          </form>
-
-          <button type="button" disabled={followMode === "smooth"} aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff</button>
-          <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
-            {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
-          </select></label>
-          </div></details>
-        </div>
-        {#if scoreLoading}<p class="feedback" role="status">Opening score…</p>{/if}
-        {#if scoreError}
-          <div class="feedback"><p role="alert">{scoreError}</p><button type="button" on:click={() => selected && loadScore(selected)}>Retry score</button></div>
-        {/if}
-        <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
-          <div class="notation" use:invertNotation={invertScore} bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
-          {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
-        </div>
-        {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}
-      {:else}
-        <div class="empty">Select a score from the catalog to begin.</div>
-      {/if}
-
       {#if tracks.length}
-        <details class="mixer" bind:open={mixerOpen}>
-          <summary>Voice mixer</summary>
-          {#if mixerOpen}
+        <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" hidden={!mixerOpen}>
+          <div class="toolbar voice-shortcut-actions">
+            {#each ["mute", "solo", "focus"] as action}
+              <button type="button" on:click={() => chooseVoices(action as VoiceAction)}>
+                {voiceActionLabels[action as VoiceAction]}
+              </button>
+            {/each}
+          </div>
           <div class="mixer-head">
             <label>Output volume <input type="range" min="0" max="1" step="0.05" value={outputVolume} on:input={(event) => setOutputVolume(event.currentTarget.valueAsNumber)} /></label>
             {#if hasStems}
@@ -1502,7 +1683,7 @@
               <strong>{name}</strong>
               <label class="voice-volume"><span class="sr-only">{name} volume</span><input type="range" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} /></label>
               <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
-              <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloPart === track.index} on:click={() => { soloPart = soloPart === track.index ? null : track.index; applyMix(); }}>Solo</button>
+              <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
               <button type="button" aria-label={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
               <label><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
                 <option value={undefined}>Default</option>
@@ -1511,9 +1692,61 @@
               </select></label>
             </div>
           {/each}
-          {/if}
-        </details>
+        </section>
       {/if}
+
+      {#if selected}
+        <div class="toolbar score-tools">
+          <label>Show <select value={notationPart} disabled={!tracks.length} on:change={(event) => showPart(event.currentTarget.value)}>
+            <option value="all">All parts</option>
+            {#each tracks as track}<option value={String(track.index)}>{track.name || `Part ${track.index + 1}`}</option>{/each}
+          </select></label>
+          <label>Follow <select data-field="follow" bind:value={followMode} on:change={setFollow}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label>
+          <button type="button" bind:this={scoreViewToggle} aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view</button>
+          <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools</button>
+        </div>
+        <section class="tool-panel toolbar" id="score-view-options" aria-label="Score view" hidden={!viewOpen}>
+          <label>Zoom <select bind:value={zoom} on:change={updateDisplay}><option value={75}>75%</option><option value={100}>100%</option><option value={125}>125%</option><option value={150}>150%</option></select></label>
+          {#if followMode === "smooth"}
+            <span class="muted">Smooth follow uses a continuous staff.</span>
+          {:else}
+            <button type="button" aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff</button>
+          {/if}
+          <form class="measure-jump" on:submit|preventDefault={submitMeasureJump}>
+            <label>Measure <input type="number" min="1" max={measureCount || 1} required disabled={!ready}
+              bind:this={measureInput} bind:value={jumpMeasure}
+              on:focus={(event) => event.currentTarget.select()}
+              on:pointerdown={(event) => { selectMeasureOnClick = document.activeElement !== event.currentTarget; }}
+              on:click={(event) => {
+                if (selectMeasureOnClick) event.currentTarget.select();
+                selectMeasureOnClick = false;
+              }} /></label>
+            <button type="submit" disabled={!ready}>Go</button>
+          </form>
+          <span class="measure-shortcuts muted">Step notes · Step measures</span>
+        </section>
+        <section class="tool-panel toolbar" id="practice-options" aria-label="Practice tools" hidden={!practiceOpen}>
+          <button type="button" title="Play the first pitch for each singing part" disabled={!ready} on:click={playVoiceEntryNotes}>Play starting notes</button>
+            <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={() => { metronome = !metronome; if (renderer) renderer.metronomeVolume = metronome ? 1 : 0; }}>Metronome</button>
+            <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={() => { countIn = !countIn; if (renderer) renderer.countInVolume = countIn ? 1 : 0; }}>Count-in</button>
+          <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
+            {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
+          </select></label>
+        </section>
+        {#if scoreLoading}<p class="feedback" role="status">Opening score…</p>{/if}
+        {#if scoreError}
+          <div class="feedback"><p role="alert">{scoreError}</p><button type="button" data-command="retry-score" on:click={() => selected && loadScore(selected)}>Retry score</button></div>
+        {/if}
+        <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
+          <div class="notation" class:horizontal-notation={horizontal || followMode === "smooth"}
+            use:invertNotation={invertScore} bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
+          {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
+        </div>
+        {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}
+      {:else}
+        <div class="empty">Select a score from the catalog to begin.</div>
+      {/if}
+
     </section>
   </main>
 </div>
