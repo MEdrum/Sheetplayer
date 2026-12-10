@@ -12,6 +12,7 @@
     "test:e2e": "playwright test"
   },
   "devDependencies": {
+    "@coderline/alphatab-vite": "^1.9.0",
     "@playwright/test": "^1.49.1",
     "@sveltejs/adapter-node": "^5.2.12",
     "@sveltejs/kit": "^2.15.2",
@@ -25,7 +26,7 @@
   },
   "dependencies": {
     "@coderline/alphatab": "^1.9.0",
-    "fast-xml-parser": "^4.5.0",
+    "fast-xml-parser": "^5.12.1",
     "fflate": "^0.8.2"
   }
 }
