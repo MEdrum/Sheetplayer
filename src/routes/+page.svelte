@@ -6,6 +6,7 @@
   import type { AudioSource, Score, Settings } from "$lib/types";
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
+  import { renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
   import { selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
