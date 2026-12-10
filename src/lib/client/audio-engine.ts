@@ -1,84 +1,96 @@
-import type { AudioSource } from "$lib/types";
-
-export interface RecordedTrack {
-  voice: string;
-  url: string;
-}
-
 interface ActiveSource {
   source: AudioBufferSourceNode;
   gain: GainNode;
+  level: number;
 }
 
+/** Schedules TeachMe stems against one Web Audio clock and follows the score transport. */
 export class RecordedVoiceEngine {
   private context: AudioContext | null = null;
   private buffers = new Map<string, AudioBuffer>();
-  private active: ActiveSource[] = [];
-  private offset = 0;
-  private startedAt = 0;
-  private playing = false;
+  private pending = new Map<string, Promise<void>>();
+  private active = new Map<string, ActiveSource>();
+  private abort = new AbortController();
+  private anchor: { seconds: number; at: number; speed: number } | null = null;
+  private lastTick = 0;
 
-  async load(tracks: RecordedTrack[]): Promise<void> {
-    this.context ??= new AudioContext();
-    await Promise.all(tracks.map(async (track) => {
-      if (this.buffers.has(track.voice)) return;
-      const response = await fetch(track.url);
-      if (!response.ok) throw new Error(`Recorded ${track.voice} audio is unavailable.`);
-      this.buffers.set(track.voice, await this.context!.decodeAudioData(await response.arrayBuffer()));
-    }));
+  async prepare(tracks: Record<string, string>): Promise<void> {
+    if (!Object.keys(tracks).length || this.abort.signal.aborted) return;
+    const context = this.context ??= new AudioContext();
+    const resume = context.resume();
+    const loads = Object.entries(tracks).map(([voice, url]) => this.load(voice, url, context));
+    await Promise.all([resume, ...loads]);
   }
 
-  async play(selection: Record<string, AudioSource>, volumes: Record<string, number>): Promise<void> {
-    if (!this.context) this.context = new AudioContext();
-    await this.context.resume();
-    this.stopSources();
-    const when = this.context.currentTime + 0.05;
-    for (const [voice, buffer] of this.buffers) {
-      const sourceMode = selection[voice] ?? "virtual";
-      if (sourceMode !== "recorded") continue;
-      const source = this.context.createBufferSource();
-      const gain = this.context.createGain();
-      gain.gain.value = volumes[voice] ?? 1;
-      source.buffer = buffer;
-      source.connect(gain).connect(this.context.destination);
-      source.start(when, this.offset);
-      this.active.push({ source, gain });
+  private load(voice: string, url: string, context: AudioContext): Promise<void> {
+    if (this.buffers.has(voice)) return Promise.resolve();
+    const pending = this.pending.get(voice);
+    if (pending) return pending;
+    const request = (async () => {
+      const response = await fetch(url, { signal: this.abort.signal });
+      if (!response.ok) throw new Error(`The TeachMe track for ${voice} could not be loaded.`);
+      const buffer = await context.decodeAudioData(await response.arrayBuffer());
+      if (!this.abort.signal.aborted) this.buffers.set(voice, buffer);
+    })().finally(() => this.pending.delete(voice));
+    this.pending.set(voice, request);
+    return request;
+  }
+
+  synchronize(seconds: number, tick: number, speed: number, levels: Record<string, number>, seek: boolean): void {
+    const context = this.context;
+    if (!context || context.state !== "running") return;
+    const predicted = this.anchor && this.anchor.seconds + (context.currentTime - this.anchor.at) * this.anchor.speed;
+    if (!this.anchor || seek || tick < this.lastTick || speed !== this.anchor.speed
+      || (predicted !== null && Math.abs(predicted - seconds) > 0.18)) {
+      this.stop();
+      this.anchor = { seconds, at: context.currentTime, speed };
     }
-    this.startedAt = when - this.offset;
-    this.playing = true;
+    this.lastTick = tick;
+    this.mix(levels);
   }
 
-  pause(): void {
-    if (!this.context || !this.playing) return;
-    this.offset = Math.max(0, this.context.currentTime - this.startedAt);
-    this.stopSources();
-    this.playing = false;
+  mix(levels: Record<string, number>): void {
+    const context = this.context;
+    const anchor = this.anchor;
+    if (!context || !anchor) return;
+    const now = context.currentTime;
+    for (const [voice, active] of this.active) {
+      const level = levels[voice] ?? 0;
+      if (active.level !== level) {
+        active.gain.gain.setTargetAtTime(level, now, 0.015);
+        active.level = level;
+      }
+    }
+    for (const [voice, volume] of Object.entries(levels)) {
+      const buffer = this.buffers.get(voice);
+      const offset = Math.max(0, anchor.seconds + (now - anchor.at) * anchor.speed);
+      if (!buffer || this.active.has(voice) || volume === 0 || offset >= buffer.duration) continue;
+      const source = context.createBufferSource();
+      const gain = context.createGain();
+      source.buffer = buffer;
+      source.playbackRate.value = anchor.speed;
+      gain.gain.value = volume;
+      source.connect(gain).connect(context.destination);
+      source.start(now, offset);
+      this.active.set(voice, { source, gain, level: volume });
+    }
   }
 
   stop(): void {
-    this.offset = 0;
-    this.stopSources();
-    this.playing = false;
-  }
-
-  seek(seconds: number): void {
-    this.offset = Math.max(0, seconds);
-    if (this.playing) this.pause();
+    for (const { source, gain } of this.active.values()) {
+      source.stop();
+      source.disconnect();
+      gain.disconnect();
+    }
+    this.active.clear();
+    this.anchor = null;
   }
 
   destroy(): void {
+    this.abort.abort();
     this.stop();
     void this.context?.close();
     this.context = null;
     this.buffers.clear();
-  }
-
-  private stopSources(): void {
-    for (const active of this.active) {
-      try { active.source.stop(); } catch { /* source may already have ended */ }
-      active.source.disconnect();
-      active.gain.disconnect();
-    }
-    this.active = [];
   }
 }
