@@ -9,8 +9,25 @@ const formats: Record<string, ScoreFormat> = {
   ".mscz": "mscz"
 };
 
+const audioExtension = /\.(?:mp3|wav|ogg|m4a|flac)$/i;
+const voiceNames: Record<string, string> = {
+  sopran: "soprano", soprano: "soprano", mezzo: "mezzo",
+  alt: "alto", alto: "alto", tenor: "tenor", bass: "bass"
+};
+
+export type AudioMap = Record<string, Record<string, string>>;
+interface DavPropertyStatus {
+  status?: string;
+  prop?: {
+    resourcetype?: { collection?: unknown };
+    getlastmodified?: string;
+    creationdate?: string;
+    getcontentlength?: string | number;
+  };
+}
+
 export function scoreFromDavEntry(path: string, modifiedAt: string | null, size: number | null): Score | null {
-  const name = path.split("/").filter(Boolean).at(-1) ?? "";
+  const name = path.split("/").at(-1) ?? "";
   const format = formats[name.slice(name.lastIndexOf(".")).toLowerCase()];
   if (!format) return null;
   return {
@@ -26,52 +43,121 @@ export function scoreFromDavEntry(path: string, modifiedAt: string | null, size:
 
 export function sortScores(scores: Score[]): Score[] {
   return [...scores].sort((a, b) => {
-    if (a.modifiedAt && b.modifiedAt) {
-      const difference = Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt);
-      if (Number.isFinite(difference) && difference !== 0) return difference;
-    } else if (a.modifiedAt) return -1;
-    else if (b.modifiedAt) return 1;
-    return a.path.localeCompare(b.path);
+    const timestamp = (score: Score) => (score.modifiedAt && Date.parse(score.modifiedAt)) || 0;
+    return timestamp(b) - timestamp(a) || a.path.localeCompare(b.path);
   });
+}
+
+function pathSegments(path: string): string[] {
+  const segments = path.split("/").filter(Boolean);
+  if (segments.some((part) => part === "." || part === ".." || /[\\\u0000-\u001f]/.test(part))) {
+    throw new Error("Invalid Nextcloud folder or file path.");
+  }
+  return segments;
 }
 
 export function webDavUrl(shareUrl: string): URL {
   const url = new URL(shareUrl);
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error("The share URL must use HTTP or HTTPS.");
-  const match = url.pathname.match(/^(.*\/s\/)([^/]+)\/?$/i);
+  if (!(url.protocol === "https:" || url.protocol === "http:")) throw new Error("The share URL must use HTTP or HTTPS.");
+  const match = url.pathname.match(/^(.*)\/s\/([^/]+)\/?$/i);
   if (!match) throw new Error("The share URL must end in /s/<token>.");
-  url.pathname = `/public.php/dav/files/${match[2]}`;
+  const folder = pathSegments(url.searchParams.get("dir") ?? "").map(encodeURIComponent);
+  url.pathname = [match[1], "public.php", "dav", "files", match[2], ...folder].join("/");
   url.search = "";
+  url.hash = "";
   return url;
 }
 
-export function parseDavResponse(xml: string): Score[] {
+/** Builds a fetch URL for a decoded path within the configured share. */
+export function davFileUrl(share: string, path: string): URL {
+  const url = webDavUrl(share);
+  if (!path.startsWith(decodeURIComponent(url.pathname) + "/")) {
+    throw new Error("The file is outside the configured Nextcloud folder.");
+  }
+  url.pathname = "/" + pathSegments(path).map(encodeURIComponent).join("/");
+  return url;
+}
+
+function relativePath(href: unknown, root?: URL): string | null {
+  if (typeof href !== "string") return null;
+  try {
+    const url = new URL(href, root ?? "https://example.invalid");
+    if (root && url.origin !== root.origin) return null;
+    const path = decodeURIComponent(url.pathname);
+    pathSegments(path);
+    if (root && !path.startsWith(decodeURIComponent(root.pathname) + "/")) return null;
+    return path;
+  } catch {
+    return null;
+  }
+}
+
+function teachMeTracks(score: Score, paths: Set<string>): Record<string, string> {
+  const directory = score.path.slice(0, score.path.lastIndexOf("/") + 1);
+  const title = score.name.replace(/\.[^.]+$/, "").toLowerCase();
+  const matches = new Map<string, string[]>();
+  for (const path of paths) {
+    if (!path.startsWith(directory) || !audioExtension.test(path)) continue;
+    const [folder, filename, nested] = path.slice(directory.length).split("/");
+    if (nested !== undefined || !/^teach\s*mes?$/i.test(folder) || !filename) continue;
+    const stem = filename.toLowerCase().replace(/(?:\.(?:mp3|wav|ogg|m4a|flac))+$/i, "");
+    if (!stem.startsWith(title)) continue;
+    const voice = voiceNames[stem.slice(title.length).trim().replace(/^[-–—_]\s*/, "")];
+    if (voice) matches.set(voice, [...(matches.get(voice) ?? []), path]);
+  }
+  return Object.fromEntries([...matches].filter(([, files]) => files.length === 1).map(([voice, [file]]) => [voice, file]));
+}
+
+export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}): Score[] {
   const parsed = new XMLParser({
     ignoreAttributes: false,
     removeNSPrefix: true,
     processEntities: false
   }).parse(xml);
-  const responses = parsed.multistatus?.response ?? [];
+  const multistatus = parsed.multistatus;
+  if (multistatus === undefined) throw new Error("Nextcloud did not return WebDAV metadata.");
+  const responses = multistatus?.response ?? [];
   const entries = Array.isArray(responses) ? responses : [responses];
-  return sortScores(entries.flatMap((entry) => {
-    const href = typeof entry.href === "string" ? decodeURIComponent(entry.href) : null;
-    if (!href) return [];
-    const prop = Array.isArray(entry.propstat) ? entry.propstat[0]?.prop : entry.propstat?.prop;
-    const score = scoreFromDavEntry(
-      href.replace(/^https?:\/\/[^/]+/i, ""),
-      prop?.getlastmodified ?? null,
-      Number.isFinite(Number(prop?.getcontentlength)) ? Number(prop.getcontentlength) : null
-    );
-    return score ? [score] : [];
+  const files = new Set<string>();
+  const scores = new Map<string, Score>();
+  for (const entry of entries) {
+    const path = relativePath(entry.href, root);
+    if (!path || path.endsWith("/")) continue;
+    const propstats: (DavPropertyStatus | undefined)[] = Array.isArray(entry.propstat) ? entry.propstat : [entry.propstat];
+    const prop = propstats.find((item) => item?.prop && (!item.status || /\s200\s/.test(item.status)))?.prop;
+    if (prop?.resourcetype?.collection !== undefined || (entry.propstat && !prop)) continue;
+    files.add(path);
+    const modified = prop?.getlastmodified;
+    const created = prop?.creationdate;
+    const timestamp = [modified, created].find((date) => typeof date === "string" && Number.isFinite(Date.parse(date))) ?? null;
+    const length = Number(prop?.getcontentlength);
+    const score = scoreFromDavEntry(path, timestamp, Number.isSafeInteger(length) && length >= 0 ? length : null);
+    if (score) scores.set(path, score);
+  }
+  return sortScores([...scores.values()].map((score) => {
+    const audioTracks = teachMeTracks(score, files);
+    if (root) {
+      const prefix = decodeURIComponent(root.pathname) + "/";
+      const overrides = mapping[score.path.slice(prefix.length)];
+      for (const [voice, relative] of Object.entries(overrides ?? {})) {
+        const path = prefix + relative;
+        if (/^[a-z0-9-]+$/.test(voice) && typeof relative === "string" && audioExtension.test(path) && files.has(path)) {
+          audioTracks[voice] = path;
+        }
+      }
+    }
+    return { ...score, audioTracks };
   }));
 }
 
-export async function fetchCatalog(shareUrl: string, timeoutMs: number): Promise<Score[]> {
-  const response = await fetch(webDavUrl(shareUrl), {
+export async function fetchCatalog(shareUrl: string, timeoutMs: number, mapping?: AudioMap): Promise<Score[]> {
+  const url = webDavUrl(shareUrl);
+  const response = await fetch(url, {
     method: "PROPFIND",
     headers: { depth: "infinity", "content-type": "application/xml" },
+    body: '<?xml version="1.0"?><propfind xmlns="DAV:"><prop><resourcetype/><getlastmodified/><creationdate/><getcontentlength/></prop></propfind>',
     signal: AbortSignal.timeout(timeoutMs)
   });
   if (!response.ok) throw new Error(`Nextcloud returned HTTP ${response.status}.`);
-  return parseDavResponse(await response.text());
+  return parseDavResponse(await response.text(), url, mapping);
 }

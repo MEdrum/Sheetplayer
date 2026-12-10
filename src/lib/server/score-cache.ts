@@ -1,152 +1,157 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { unzipSync, strFromU8 } from "fflate";
 import { env } from "$env/dynamic/private";
-import { fetchCatalog, webDavUrl } from "./catalog";
+import { davFileUrl } from "./catalog";
 import type { Score } from "$lib/types";
 
 const execFileAsync = promisify(execFile);
-const threeMonths = 1000 * 60 * 60 * 24 * 92;
-
-interface CacheEntry {
-  path: string;
-  size: number | null;
-  modifiedAt: string | null;
-  hash: string;
-  musicXmlFile: string;
-  lastAccessedAt: number;
-}
-
-interface CacheIndex {
-  entries: CacheEntry[];
-}
+const expiryMs = 92 * 24 * 60 * 60 * 1000;
+const inputLimit = 32 * 1024 * 1024;
+const xmlLimit = 48 * 1024 * 1024;
+const conversions = new Map<string, Promise<string>>();
+let conversionQueue: Promise<void> = Promise.resolve();
 
 function cacheRoot(): string {
   return join(env.DATA_DIR ?? "./data", "scores");
 }
 
-function indexPath(): string {
-  return join(cacheRoot(), "index.json");
-}
-
-async function loadIndex(): Promise<CacheIndex> {
-  try {
-    return JSON.parse(await readFile(indexPath(), "utf8")) as CacheIndex;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: [] };
-    throw error;
+function checkedMusicXml(xml: string): string {
+  if (!/<score-partwise(?:\s|>)/.test(xml.slice(0, 16384))) {
+    throw new Error("The score does not contain supported partwise MusicXML.");
   }
-}
-
-async function saveIndex(index: CacheIndex): Promise<void> {
-  await mkdir(cacheRoot(), { recursive: true });
-  await writeFile(indexPath(), `${JSON.stringify(index, null, 2)}\n`, { mode: 0o600 });
-}
-
-function sourceUrl(shareUrl: string, scorePath: string): URL {
-  const davRoot = webDavUrl(shareUrl);
-  return new URL(scorePath, davRoot.origin);
-}
-
-async function downloadSource(shareUrl: string, scorePath: string): Promise<Buffer> {
-  const response = await fetch(sourceUrl(shareUrl, scorePath), {
-    signal: AbortSignal.timeout(Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000))
-  });
-  if (!response.ok) throw new Error(`Nextcloud returned HTTP ${response.status} while reading ${scorePath}.`);
-  return Buffer.from(await response.arrayBuffer());
-}
-
-async function convertMscz(source: Buffer, hash: string): Promise<string> {
-  const root = cacheRoot();
-  const input = join(root, `${hash}.mscz`);
-  const output = join(root, `${hash}.musicxml`);
-  await mkdir(root, { recursive: true });
-  await writeFile(input, source, { flag: "wx", mode: 0o600 }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "EEXIST") throw error;
-  });
-  const command = env.MUSESCORE_BIN ?? "musescore";
-  try {
-    await execFileAsync(command, ["-o", output, input], { timeout: 120000, maxBuffer: 1024 * 1024 });
-  } catch (error) {
-    throw new Error(`MSCZ conversion failed using ${command}. Install MuseScore Studio or set MUSESCORE_BIN.`);
-  }
-  return output;
-}
-
-async function ensureEntry(score: Score, eager: boolean): Promise<CacheEntry | null> {
-  const index = await loadIndex();
-  const existing = index.entries.find((entry) => entry.path === score.path && entry.modifiedAt === score.modifiedAt);
-  if (existing) {
-    existing.lastAccessedAt = Date.now();
-    await saveIndex(index);
-    return existing;
-  }
-  if (score.format !== "mscz") return null;
-  if (!eager && score.modifiedAt && Date.now() - Date.parse(score.modifiedAt) > threeMonths) return null;
-  const source = await downloadSource(env.NEXTCLOUD_SHARE_URL!, score.path);
-  const hash = createHash("sha256").update(source).digest("hex");
-  const byHash = index.entries.find((entry) => entry.hash === hash);
-  const musicXmlFile = byHash?.musicXmlFile ?? await convertMscz(source, hash);
-  const entry: CacheEntry = { path: score.path, size: score.size, modifiedAt: score.modifiedAt, hash, musicXmlFile, lastAccessedAt: Date.now() };
-  index.entries = index.entries.filter((item) => item.path !== score.path);
-  index.entries.push(entry);
-  await saveIndex(index);
-  return entry;
-}
-
-export async function cacheCatalog(scores: Score[]): Promise<Score[]> {
-  const index = await loadIndex();
-  const cutoff = Date.now() - threeMonths;
-  const activePaths = new Set(scores.map((score) => score.path));
-  index.entries = index.entries.filter((entry) => activePaths.has(entry.path) && entry.lastAccessedAt >= cutoff);
-  for (const score of scores) {
-    if (score.format !== "mscz") continue;
-    try {
-      await ensureEntry(score, Boolean(score.modifiedAt && Date.now() - Date.parse(score.modifiedAt) <= threeMonths));
-    } catch (error) {
-      console.error("Score conversion failed", { path: score.path, error });
-    }
-  }
-  await saveIndex(index);
-  const finalIndex = await loadIndex();
-  return scores.map((score) => ({ ...score, ready: score.format !== "mscz" || finalIndex.entries.some((entry) => entry.path === score.path && entry.modifiedAt === score.modifiedAt) }));
-}
-
-export async function getMusicXml(score: Score): Promise<string> {
-  if (score.format === "musicxml") {
-    const source = await downloadSource(env.NEXTCLOUD_SHARE_URL!, score.path);
-    return source.toString("utf8");
-  }
-  if (score.format === "mxl") {
-    const source = await downloadSource(env.NEXTCLOUD_SHARE_URL!, score.path);
-    const archive = unzipSync(source);
-    const container = archive["META-INF/container.xml"];
-    const rootFile = container ? /full-path="([^"]+)"/.exec(strFromU8(container))?.[1] : undefined;
-    const musicXml = rootFile ? archive[rootFile] : Object.entries(archive).find(([name]) => /\.(musicxml|xml)$/i.test(name))?.[1];
-    if (!musicXml) throw new Error("The MXL archive does not contain a MusicXML document.");
-    return strFromU8(musicXml);
-  }
-  const entry = await ensureEntry(score, true);
-  if (!entry) throw new Error(`Unsupported score format: ${score.format}`);
-  const xml = await readFile(entry.musicXmlFile, "utf8");
   return xml;
 }
 
-export async function cleanupScoreCache(): Promise<void> {
-  const index = await loadIndex();
-  const cutoff = Date.now() - threeMonths;
-  const keep = index.entries.filter((entry) => entry.lastAccessedAt >= cutoff);
-  for (const entry of index.entries) {
-    if (!keep.includes(entry)) await rm(entry.musicXmlFile, { force: true });
+async function downloadSource(score: Score): Promise<Buffer> {
+  const share = env.NEXTCLOUD_SHARE_URL;
+  if (!share) throw new Error("The Nextcloud share is not configured.");
+  if ((score.size ?? 0) > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
+  const response = await fetch(davFileUrl(share, score.path), {
+    signal: AbortSignal.timeout(Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000))
+  });
+  if (!response.ok || !response.body) throw new Error(`Nextcloud returned HTTP ${response.status} while reading this score.`);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, length);
+      length += value.length;
+      if (length > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
   }
-  await saveIndex({ entries: keep });
-  const files = await readdir(cacheRoot()).catch(() => []);
-  const known = new Set(keep.flatMap((entry) => [entry.musicXmlFile, join(cacheRoot(), `${entry.hash}.mscz`), indexPath()]));
+}
+
+async function convertMscz(source: Buffer, output: string): Promise<string> {
+  const root = cacheRoot();
+  await mkdir(root, { recursive: true });
+  const directory = await mkdtemp(join(root, "conversion-"));
+  const input = join(directory, "score.mscz");
+  const temporary = join(directory, "score.musicxml");
+  try {
+    let expanded = 0;
+    unzipSync(source, { filter: (entry) => {
+      expanded += entry.originalSize;
+      if (expanded > xmlLimit) throw new Error("The MuseScore archive exceeds the expanded size limit.");
+      return false;
+    } });
+    await writeFile(input, source, { mode: 0o600 });
+    const command = env.MUSESCORE_BIN ?? "musescore";
+    try {
+      await execFileAsync(command, ["-o", temporary, input], {
+        timeout: 90000,
+        killSignal: "SIGKILL",
+        maxBuffer: 1024 * 1024,
+        env: { ...process.env, QT_QPA_PLATFORM: process.env.QT_QPA_PLATFORM ?? "offscreen" }
+      });
+    } catch (error) {
+      console.error("MuseScore conversion failed", { code: (error as NodeJS.ErrnoException).code });
+      throw new Error("MuseScore conversion failed. Verify that MuseScore Studio can open this file and that MUSESCORE_BIN points to its executable.");
+    }
+    if ((await stat(temporary)).size > xmlLimit) throw new Error("The converted score exceeds the output size limit.");
+    const xml = checkedMusicXml(await readFile(temporary, "utf8"));
+    await rename(temporary, output);
+    return xml;
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function versionKey(score: Score): string {
+  return createHash("sha256").update(JSON.stringify([
+    env.NEXTCLOUD_SHARE_URL, env.MUSESCORE_BIN, score.path, score.modifiedAt, score.size
+  ])).digest("hex");
+}
+
+async function cachedConversion(score: Score, key: string): Promise<string> {
+  const source = score.modifiedAt ? undefined : await downloadSource(score);
+  const fingerprint = source ? createHash("sha256").update(source).digest("hex") : key;
+  const output = join(cacheRoot(), `v2-${fingerprint}.musicxml`);
+  try {
+    const xml = await readFile(output, "utf8");
+    const now = new Date();
+    await utimes(output, now, now);
+    return xml;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return convertMscz(source ?? await downloadSource(score), output);
+}
+
+function getConversion(score: Score): Promise<string> {
+  const key = versionKey(score);
+  const existing = conversions.get(key);
+  if (existing) return existing;
+  if (conversions.size >= 8) throw new Error("The score converter is busy. Try opening the score again shortly.");
+  const result = conversionQueue.then(() => cachedConversion(score, key));
+  conversionQueue = result.then(() => undefined, () => undefined);
+  conversions.set(key, result);
+  void result.then(() => conversions.delete(key), () => conversions.delete(key));
+  return result;
+}
+
+export async function getMusicXml(score: Score): Promise<string> {
+  if (score.format === "mscz") return getConversion(score);
+  const source = await downloadSource(score);
+  if (score.format === "musicxml") return checkedMusicXml(source.toString("utf8"));
+  let expanded = 0;
+  const archive = unzipSync(source, {
+    filter: ({ name, originalSize }) => {
+      if (!/\.(musicxml|xml)$/i.test(name)) return false;
+      expanded += originalSize;
+      if (expanded > xmlLimit) throw new Error("The MXL archive exceeds the expanded size limit.");
+      return true;
+    }
+  });
+  const container = archive["META-INF/container.xml"];
+  const rootFile = container && /full-path=["']([^"']+)["']/.exec(strFromU8(container))?.[1];
+  const musicXml = rootFile ? archive[rootFile] : Object.entries(archive).find(([name]) => !name.startsWith("META-INF/"))?.[1];
+  if (!musicXml) throw new Error("The MXL archive does not contain a MusicXML document.");
+  return checkedMusicXml(strFromU8(musicXml));
+}
+
+export async function cleanupScoreCache(): Promise<void> {
+  const root = cacheRoot();
+  const files = await readdir(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const cutoff = Date.now() - expiryMs;
   for (const file of files) {
-    const path = join(cacheRoot(), file);
-    if (!known.has(path) && (await stat(path)).isFile()) await rm(path, { force: true });
+    if (!/^v2-[a-f0-9]{64}\.musicxml$/.test(file)) continue;
+    const path = join(root, file);
+    try {
+      if ((await stat(path)).mtimeMs < cutoff) await rm(path, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
 }

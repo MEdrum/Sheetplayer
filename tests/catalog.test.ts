@@ -35,3 +35,41 @@ describe("catalog discovery", () => {
     expect(() => webDavUrl("https://cloud.example.test/folder")).toThrow(/end in/);
   });
 });
+
+describe("semester shares and TeachMe discovery", () => {
+  const share = "https://cloud.example.test/nextcloud/s/token?dir=/Winter%20Term";
+  const root = "/nextcloud/public.php/dav/files/token/Winter%20Term";
+
+  it("preserves the Nextcloud installation path and selected folder", () => {
+    expect(webDavUrl(share).pathname).toBe(root);
+    expect(() => webDavUrl("https://cloud.example.test/s/token?dir=/../outside")).toThrow();
+  });
+
+  it("indexes TeachMe variants without picking rehearsal files or ambiguous matches", () => {
+    const paths = [
+      root + "/Song/Song.mscz",
+      root + "/Song/TeachMe/Song-Sopran.mp3",
+      root + "/Song/TeachMes/Song%20-%20Mezzo.mp3.mp3",
+      root + "/Song/TeachMes/Song%20-%20Alt.mp3",
+      root + "/Song/TeachMe/Song%20-%20Alt.mp3",
+      root + "/Song/Rehearsal/Song%20-%20Bass.mp3",
+      root + "/Other/Song.mscz",
+      root + "-Other/Outside.mscz",
+      "/bad%ZZ"
+    ];
+    const xml = "<multistatus>" + paths.map((path) => `<response><href>${path}</href></response>`).join("") + "</multistatus>";
+    const scores = parseDavResponse(xml, webDavUrl(share));
+    const song = scores.find((score) => score.path.includes("/Song/"))!;
+    expect(scores).toHaveLength(2);
+    expect(Object.keys(song.audioTracks ?? {}).sort()).toEqual(["mezzo", "soprano"]);
+    expect(song.audioTracks?.mezzo).toMatch(/Song - Mezzo\.mp3\.mp3$/);
+  });
+
+  it("can override discovery with a file verified inside the share", () => {
+    const xml = `<multistatus><response><href>${root}/Song.mscz</href></response><response><href>${root}/Tracks/custom%20take.mp3</href></response></multistatus>`;
+    const [score] = parseDavResponse(xml, webDavUrl(share), {
+      "Song.mscz": { soprano: "Tracks/custom take.mp3", bass: "../elsewhere.mp3" }
+    });
+    expect(Object.keys(score.audioTracks ?? {})).toEqual(["soprano"]);
+  });
+});
