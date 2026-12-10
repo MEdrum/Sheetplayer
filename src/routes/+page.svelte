@@ -25,6 +25,7 @@
   let settingsOpen = false;
   let scoreHost: HTMLDivElement;
   let player: HTMLElement;
+  let playerHeading: HTMLHeadingElement;
   let filter: HTMLInputElement;
   let renderer: AlphaTabApi | null = null;
   let engine: RecordedVoiceEngine | null = null;
@@ -76,12 +77,18 @@
     return source === "recorded" && (transpose !== 0 || !selected?.audioTracks?.[trackKey(track)]) ? "virtual" : source;
   }
 
-  function audibleLevel(track: model.Track): number {
+  function flagEnabled(track: model.Track, flag: "mutedVoices" | "emphasizedVoices", preferences: Settings): boolean {
     const key = preference(track);
-    const emphasized = tracks.some((part) => settings.emphasizedVoices.includes(preference(part)));
-    if ((soloPart !== null && soloPart !== track.index) || settings.mutedVoices.includes(key) || sourceFor(track) === "muted") return 0;
-    const volume = settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1;
-    return emphasized && !settings.emphasizedVoices.includes(key) ? volume * 0.18 : volume;
+    const alias = trackKey(track);
+    return preferences[flag].includes(key) || preferences[flag].includes(alias)
+      || (flag === "mutedVoices" && (preferences.voiceMixes[key] ?? preferences.voiceMixes[alias]) === "muted");
+  }
+
+  function audibleLevel(track: model.Track): number {
+    const emphasized = tracks.some((part) => flagEnabled(part, "emphasizedVoices", settings));
+    if ((soloPart !== null && soloPart !== track.index) || flagEnabled(track, "mutedVoices", settings)) return 0;
+    const volume = settings.voiceVolumes[preference(track)] ?? settings.voiceVolumes[trackKey(track)] ?? 1;
+    return emphasized && !flagEnabled(track, "emphasizedVoices", settings) ? volume * 0.18 : volume;
   }
 
   let recordedLevels: Record<string, number> = {};
@@ -143,7 +150,9 @@
     renderer?.destroy();
     engine?.destroy();
     renderer = null;
-    const nextEngine = new RecordedVoiceEngine();
+    const nextEngine = new RecordedVoiceEngine((message) => {
+      if (engine === nextEngine) audioError = message;
+    });
     engine = nextEngine;
     const controller = new AbortController();
     request = controller;
@@ -160,9 +169,11 @@
     const url = new URL(location.href);
     url.searchParams.set("score", score.id);
     replaceState(url, {});
-    if (reveal && matchMedia("(max-width: 720px)").matches) {
+    if (reveal) {
       await tick();
-      player.scrollIntoView({ block: "start" });
+      if (controller.signal.aborted) return;
+      playerHeading.focus({ preventScroll: true });
+      if (matchMedia("(max-width: 720px)").matches) player.scrollIntoView({ block: "start" });
     }
 
     try {
@@ -248,7 +259,7 @@
   }
 
   async function prepareStems() {
-    await engine?.prepare(selectedStems());
+    await engine?.prepare(selectedStems(), true);
   }
 
   async function togglePlayback() {
@@ -379,9 +390,18 @@
 
   function toggleFlag(track: model.Track, flag: "mutedVoices" | "emphasizedVoices") {
     const key = preference(track);
-    settings[flag] = settings[flag].includes(key)
-      ? settings[flag].filter((value) => value !== key)
-      : [...settings[flag], key];
+    if (flagEnabled(track, flag, settings)) {
+      const alias = trackKey(track);
+      settings[flag] = settings[flag].filter((value) => value !== key && value !== alias);
+      if (flag === "mutedVoices") {
+        for (const id of [key, alias]) {
+          if (settings.voiceMixes[id] === "muted") delete settings.voiceMixes[id];
+        }
+        settings = { ...settings };
+      }
+    } else {
+      settings[flag] = [...settings[flag], key];
+    }
     applyMix();
     saveSettings();
   }
@@ -398,7 +418,7 @@
     if (persist) saveSettings();
     if (active) {
       try {
-        await active.prepare(selectedStems());
+        await active.prepare(selectedStems(), playing);
       } catch {
         if (engine === active) audioError = "A TeachMe track could not be loaded. Select Synthesized or try again.";
         return;
@@ -598,7 +618,7 @@
 
     <section class="player" aria-label="Score player" bind:this={player}>
       <div class="player-head">
-        <h2>{selected ? title(selected) : "Choose a score"}</h2>
+        <h2 tabindex="-1" bind:this={playerHeading}>{selected ? title(selected) : "Choose a score"}</h2>
         <div class="toolbar">
           {#if selected}<button type="button" on:click={copyScoreLink}>Copy link</button>{/if}
           <button type="button" disabled={!selected} on:click={toggleFullscreen}>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</button>
@@ -682,10 +702,10 @@
             {@const key = preference(track)}
             <div class="voice-row">
               <strong>{name}</strong>
-              <label class="voice-volume"><span class="sr-only">{name} volume</span><input type="range" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} /></label>
-              <button type="button" aria-label={`Mute ${name}`} aria-pressed={settings.mutedVoices.includes(key)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
+              <label class="voice-volume"><span class="sr-only">{name} volume</span><input type="range" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} /></label>
+              <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
               <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloPart === track.index} on:click={() => { soloPart = soloPart === track.index ? null : track.index; applyMix(); }}>Solo</button>
-              <button type="button" aria-label={`Focus ${name}`} aria-pressed={settings.emphasizedVoices.includes(key)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
+              <button type="button" aria-label={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
               <label><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
                 <option value={undefined}>Default</option>
                 <option value="virtual">Synthesized</option>

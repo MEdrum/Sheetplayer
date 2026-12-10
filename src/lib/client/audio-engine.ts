@@ -1,96 +1,156 @@
-interface ActiveSource {
-  source: AudioBufferSourceNode;
+interface Stem {
+  media: HTMLAudioElement;
+  source: MediaElementAudioSourceNode;
   gain: GainNode;
+  ready: Promise<void>;
   level: number;
+  lastSeek: number;
+  starting: boolean;
 }
 
-/** Schedules TeachMe stems against one Web Audio clock and follows the score transport. */
+const driftTolerance = 0.12;
+const correctionInterval = 0.35;
+
+/** Aligns pitch-preserving native audio streams to the score transport. */
 export class RecordedVoiceEngine {
   private context: AudioContext | null = null;
-  private buffers = new Map<string, AudioBuffer>();
-  private pending = new Map<string, Promise<void>>();
-  private active = new Map<string, ActiveSource>();
+  private tracks = new Map<string, Stem>();
   private abort = new AbortController();
-  private anchor: { seconds: number; at: number; speed: number } | null = null;
+  private active = false;
   private lastTick = 0;
 
-  async prepare(tracks: Record<string, string>): Promise<void> {
+  constructor(private reportError: (message: string) => void) {}
+
+  async prepare(tracks: Record<string, string>, unlock = false): Promise<void> {
     if (!Object.keys(tracks).length || this.abort.signal.aborted) return;
     const context = this.context ??= new AudioContext();
     const resume = context.resume();
-    const loads = Object.entries(tracks).map(([voice, url]) => this.load(voice, url, context));
-    await Promise.all([resume, ...loads]);
+    const loaded = Object.entries(tracks).map(async ([voice, url]) => {
+      const stem = this.tracks.get(voice) ?? this.load(voice, url, context);
+      // Start on the user gesture to authorize later starts driven by score events.
+      const prime = unlock && stem.media.paused
+        ? stem.media.play().then(() => { if (!this.active) stem.media.pause(); })
+        : undefined;
+      await Promise.all([stem.ready, prime]);
+    });
+    await Promise.all([resume, ...loaded]);
   }
 
-  private load(voice: string, url: string, context: AudioContext): Promise<void> {
-    if (this.buffers.has(voice)) return Promise.resolve();
-    const pending = this.pending.get(voice);
-    if (pending) return pending;
-    const request = (async () => {
-      const response = await fetch(url, { signal: this.abort.signal });
-      if (!response.ok) throw new Error(`The TeachMe track for ${voice} could not be loaded.`);
-      const buffer = await context.decodeAudioData(await response.arrayBuffer());
-      if (!this.abort.signal.aborted) this.buffers.set(voice, buffer);
-    })().finally(() => this.pending.delete(voice));
-    this.pending.set(voice, request);
-    return request;
+  private load(voice: string, url: string, context: AudioContext): Stem {
+    const media = new Audio();
+    media.preload = "auto";
+    media.preservesPitch = true;
+    const source = context.createMediaElementSource(media);
+    const gain = context.createGain();
+    gain.gain.value = 0;
+    source.connect(gain).connect(context.destination);
+    const stem: Stem = {
+      media, source, gain, level: 0, lastSeek: -Infinity, starting: false,
+      ready: this.waitForMedia(media, voice).catch((error) => {
+        if (this.tracks.get(voice) === stem) {
+          this.tracks.delete(voice);
+          this.disposeStem(stem);
+        }
+        throw error;
+      })
+    };
+    this.tracks.set(voice, stem);
+    media.addEventListener("error", () => {
+      if (this.active && this.tracks.get(voice) === stem) this.reportError(`The TeachMe track for ${voice} was interrupted. Try again or choose synthesized playback.`);
+    });
+    media.src = url;
+    return stem;
+  }
+
+  private waitForMedia(media: HTMLAudioElement, voice: string): Promise<void> {
+    const signal = this.abort.signal;
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timeout);
+        media.removeEventListener("canplay", ready);
+        media.removeEventListener("error", failed);
+        signal.removeEventListener("abort", cancel);
+      };
+      const ready = () => { cleanup(); resolve(); };
+      const failed = () => { cleanup(); reject(new Error(`The TeachMe track for ${voice} could not be loaded.`)); };
+      const cancel = () => { cleanup(); reject(signal.reason); };
+      const timeout = setTimeout(failed, 15000);
+      media.addEventListener("canplay", ready, { once: true });
+      media.addEventListener("error", failed, { once: true });
+      signal.addEventListener("abort", cancel, { once: true });
+    });
   }
 
   synchronize(seconds: number, tick: number, speed: number, levels: Record<string, number>, seek: boolean): void {
     const context = this.context;
     if (!context || context.state !== "running") return;
-    const predicted = this.anchor && this.anchor.seconds + (context.currentTime - this.anchor.at) * this.anchor.speed;
-    if (!this.anchor || seek || tick < this.lastTick || speed !== this.anchor.speed
-      || (predicted !== null && Math.abs(predicted - seconds) > 0.18)) {
-      this.stop();
-      this.anchor = { seconds, at: context.currentTime, speed };
-    }
+    const forced = !this.active || seek || tick < this.lastTick;
+    this.active = true;
     this.lastTick = tick;
     this.mix(levels);
+    const now = context.currentTime;
+    for (const [voice, stem] of this.tracks) {
+      const { media } = stem;
+      if (!(levels[voice] > 0) || seconds >= media.duration) {
+        if (!media.paused) media.pause();
+        continue;
+      }
+      if (media.readyState === 0) continue;
+      if (media.playbackRate !== speed) media.playbackRate = speed;
+      const correction = !media.seeking && now - stem.lastSeek > correctionInterval
+        && Math.abs(media.currentTime - seconds) > driftTolerance;
+      if (forced || correction) {
+        media.currentTime = seconds;
+        stem.lastSeek = now;
+      }
+      if (media.paused && !media.seeking && !stem.starting) {
+        stem.starting = true;
+        void media.play().catch((error: unknown) => {
+          if (this.active && (error as DOMException)?.name !== "AbortError") {
+            this.reportError(`The TeachMe track for ${voice} could not start. Try synthesized playback or reopen the score.`);
+          }
+        }).finally(() => { stem.starting = false; });
+      }
+    }
   }
 
   mix(levels: Record<string, number>): void {
     const context = this.context;
-    const anchor = this.anchor;
-    if (!context || !anchor) return;
-    const now = context.currentTime;
-    for (const [voice, active] of this.active) {
+    if (!context || !this.active) return;
+    for (const [voice, stem] of this.tracks) {
       const level = levels[voice] ?? 0;
-      if (active.level !== level) {
-        active.gain.gain.setTargetAtTime(level, now, 0.015);
-        active.level = level;
-      }
-    }
-    for (const [voice, volume] of Object.entries(levels)) {
-      const buffer = this.buffers.get(voice);
-      const offset = Math.max(0, anchor.seconds + (now - anchor.at) * anchor.speed);
-      if (!buffer || this.active.has(voice) || volume === 0 || offset >= buffer.duration) continue;
-      const source = context.createBufferSource();
-      const gain = context.createGain();
-      source.buffer = buffer;
-      source.playbackRate.value = anchor.speed;
-      gain.gain.value = volume;
-      source.connect(gain).connect(context.destination);
-      source.start(now, offset);
-      this.active.set(voice, { source, gain, level: volume });
+      if (stem.level === level) continue;
+      stem.gain.gain.setTargetAtTime(level, context.currentTime, 0.015);
+      stem.level = level;
     }
   }
 
   stop(): void {
-    for (const { source, gain } of this.active.values()) {
-      source.stop();
-      source.disconnect();
-      gain.disconnect();
+    this.active = false;
+    this.lastTick = 0;
+    const now = this.context?.currentTime ?? 0;
+    for (const stem of this.tracks.values()) {
+      if (!stem.media.paused) stem.media.pause();
+      stem.gain.gain.cancelScheduledValues(now);
+      stem.gain.gain.value = 0;
+      stem.level = 0;
     }
-    this.active.clear();
-    this.anchor = null;
+  }
+
+  private disposeStem(stem: Stem): void {
+    stem.media.pause();
+    stem.media.removeAttribute("src");
+    stem.media.load();
+    stem.source.disconnect();
+    stem.gain.disconnect();
   }
 
   destroy(): void {
     this.abort.abort();
     this.stop();
+    for (const stem of this.tracks.values()) this.disposeStem(stem);
+    this.tracks.clear();
     void this.context?.close();
     this.context = null;
-    this.buffers.clear();
   }
 }

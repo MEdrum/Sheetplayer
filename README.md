@@ -32,7 +32,7 @@ Set `NEXTCLOUD_SHARE_URL` to a public folder’s share link. A URL ending in `/s
 
 ## Architecture
 
-SvelteKit serves the catalog, scores, and browser settings. AlphaTab parses and lays out notation in the browser, with a Web Worker for rendering and a locally served instrument soundfont. TeachMe tracks use a shared Web Audio clock and follow the notation transport through speed changes, seeking, and loop wraps. Rehearsal recordings can differ in timing and are outside automatic stem discovery.
+SvelteKit serves the catalog, scores, and browser settings. AlphaTab parses and lays out notation in the browser, with a Web Worker for rendering and a locally served instrument soundfont. TeachMe streams preserve pitch when speed changes and follow the score transport through seeking and loop wraps. Rehearsal recordings can differ in timing and are outside automatic stem discovery.
 
 | Format | Processing |
 | --- | --- |
