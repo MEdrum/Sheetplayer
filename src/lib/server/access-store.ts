@@ -45,6 +45,17 @@ export interface Share {
   createdAt: number;
 }
 
+export interface UploadRecord {
+  id: string;
+  profile: string;
+  name: string;
+  format: "musicxml" | "mscz" | "midi";
+  extension: string;
+  size: number;
+  createdAt: number;
+  groupIds: string[];
+}
+
 export class AccessStore {
   private db: DatabaseSync;
 
@@ -74,6 +85,16 @@ export class AccessStore {
         share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
         PRIMARY KEY (group_id, share_id)
       );
+      CREATE TABLE IF NOT EXISTS uploads (
+        id TEXT PRIMARY KEY, owner_profile TEXT NOT NULL, name TEXT NOT NULL, format TEXT NOT NULL,
+        extension TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS upload_groups (
+        group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        upload_id TEXT NOT NULL REFERENCES uploads(id) ON DELETE CASCADE,
+        PRIMARY KEY (group_id, upload_id)
+      );
+      CREATE INDEX IF NOT EXISTS uploads_by_owner ON uploads(owner_profile);
       CREATE TABLE IF NOT EXISTS invitations (
         id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         group_ids TEXT NOT NULL, accent TEXT NOT NULL, secondary_accent TEXT NOT NULL,
@@ -174,6 +195,56 @@ export class AccessStore {
 
   deleteShare(shareId: string): boolean {
     return this.db.prepare("DELETE FROM shares WHERE id = ?").run(shareId).changes > 0;
+  }
+
+  createUploads(uploads: UploadRecord[]): void {
+    const groups = new Set(this.listGroups().map((group) => group.id));
+    const addUpload = this.db.prepare(`
+      INSERT INTO uploads (id, owner_profile, name, format, extension, size, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    const addGroup = this.db.prepare("INSERT INTO upload_groups VALUES (?, ?)");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const upload of uploads) {
+        if (upload.groupIds.some((groupId) => !groups.has(groupId)) ||
+            upload.groupIds.length !== new Set(upload.groupIds).size) {
+          throw new Error("Choose groups that exist.");
+        }
+        addUpload.run(upload.id, upload.profile, upload.name, upload.format, upload.extension, upload.size, upload.createdAt);
+        for (const groupId of upload.groupIds) addGroup.run(groupId, upload.id);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  listUploadsForProfile(profile: string): (UploadRecord & { groups: Group[] })[] {
+    const rows = this.db.prepare(`
+      SELECT DISTINCT uploads.id, uploads.owner_profile AS profile, uploads.name, uploads.format,
+        uploads.extension, uploads.size, uploads.created_at AS createdAt
+      FROM uploads
+      WHERE EXISTS (
+        SELECT 1 FROM upload_groups
+        JOIN memberships ON memberships.group_id = upload_groups.group_id
+        WHERE upload_groups.upload_id = uploads.id AND memberships.profile = ?
+      ) OR (uploads.owner_profile = ? AND NOT EXISTS (
+        SELECT 1 FROM upload_groups WHERE upload_groups.upload_id = uploads.id
+      ))
+      ORDER BY uploads.created_at DESC
+    `).all(profile, profile) as Omit<UploadRecord, "groupIds">[];
+    const memberGroups = this.groupsForProfile(profile);
+    return rows.map((row) => {
+      const groupIds = this.db.prepare("SELECT group_id AS id FROM upload_groups WHERE upload_id = ?")
+        .all(row.id).map((group) => String(group.id));
+      return { ...row, groupIds, groups: memberGroups.filter((group) => groupIds.includes(group.id)) };
+    });
+  }
+
+  getUploadForProfile(profile: string, uploadId: string): (UploadRecord & { groups: Group[] }) | null {
+    return this.listUploadsForProfile(profile).find((upload) => upload.id === uploadId) ?? null;
   }
 
   createInvitation(input: NewInvitation, now = Date.now()): { invitation: Invitation; token: string } {

@@ -1,6 +1,9 @@
+import { env } from "$env/dynamic/private";
+import { join } from "node:path";
 import { accessStore } from "./access-instance";
 import { settingsStore } from "./settings-instance";
-import type { Group } from "./access-store";
+import type { Group, UploadRecord } from "./access-store";
+import { getCatalogSnapshot } from "./catalog-state";
 import type { Score } from "$lib/types";
 import { scoreAccessible } from "$lib/score-access";
 
@@ -16,4 +19,32 @@ export function canAccessScore(sessionId: string, score: Score): boolean {
 export function visibleScores(scores: Score[], memberGroups: Group[]): Score[] {
   const groups = new Set(memberGroups.map((group) => group.id));
   return scores.filter((score) => scoreAccessible(score, groups));
+}
+
+export function scoreFromUpload(upload: UploadRecord & { groups: Group[] }): Score {
+  return {
+    id: `upload-${upload.id}`,
+    name: upload.name,
+    path: upload.name,
+    format: upload.format,
+    modifiedAt: new Date(upload.createdAt).toISOString(),
+    size: upload.size,
+    ready: true,
+    groups: upload.groups,
+    localPath: join(env.DATA_DIR ?? "./data", "uploads", `${upload.id}${upload.extension}`),
+    ...(upload.groupIds.length ? {} : { visibility: "private" as const })
+  };
+}
+
+export function uploadsForProfile(profile: string): Score[] {
+  return accessStore().listUploadsForProfile(profile).map(scoreFromUpload);
+}
+
+export function accessibleScore(sessionId: string, scoreId: string): Score | null {
+  const shared = getCatalogSnapshot().scores.find((score) => score.id === scoreId);
+  if (shared) return canAccessScore(sessionId, shared) ? shared : null;
+  if (!scoreId.startsWith("upload-")) return null;
+  const profile = settingsStore().profile(sessionId);
+  const upload = accessStore().getUploadForProfile(profile, scoreId.slice("upload-".length));
+  return upload ? scoreFromUpload(upload) : null;
 }

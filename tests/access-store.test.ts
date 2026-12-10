@@ -80,6 +80,30 @@ describe("group invitations", () => {
     expect(access.listShares().find(({ id }) => id === share.id)?.groups).toEqual([]);
   });
 
+  it("keeps ungrouped uploads private and shares grouped uploads only with members", () => {
+    const { access, settings } = open();
+    const choir = access.createGroup("Choir");
+    const invitation = access.createInvitation({
+      name: "Choir invite", groupIds: [choir.id], accent: "#000000", secondaryAccent: "#ffffff", expiresAt: null
+    });
+    const owner = settings.profile("owner");
+    const member = settings.profile("member");
+    expect(access.acceptInvitation(member, invitation.token)).not.toBeNull();
+    const privateUpload: import("../src/lib/server/access-store").UploadRecord = {
+      id: "private-file", profile: owner, name: "private.mxml", format: "musicxml",
+      extension: ".mxml", size: 12, createdAt: 1, groupIds: []
+    };
+    const groupUpload = {
+      ...privateUpload, id: "group-file", name: "shared.mscz", format: "mscz" as const, extension: ".mscz",
+      groupIds: [choir.id]
+    };
+    access.createUploads([privateUpload, groupUpload]);
+    expect(access.listUploadsForProfile(owner).map(({ id }) => id)).toEqual(["private-file"]);
+    expect(access.listUploadsForProfile(member).map(({ id }) => id)).toEqual(["group-file"]);
+    expect(access.getUploadForProfile(owner, "group-file")).toBeNull();
+    expect(access.getUploadForProfile(member, "private-file")).toBeNull();
+  });
+
   it("hashes and expires administrator sessions and never stores invitation secrets", () => {
     const { access } = open();
     expect(access.createAdminSession("correct", "wrong", 0)).toBeNull();

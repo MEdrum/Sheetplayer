@@ -20,10 +20,16 @@
 
   let settings: Settings = data.initialSettings;
   let scores: Score[] = [];
+  let groups: { id: string; name: string }[] = [];
   let selected: Score | null = null;
   let query = "";
   let catalogLoading = true;
   let catalogError = "";
+  let uploadOpen = false;
+  let uploadInput: HTMLInputElement;
+  let uploadGroups: string[] = [];
+  let uploadBusy = false;
+  let uploadMessage = "";
   let scoreLoading = false;
   let scoreError = "";
   let openNotice = "";
@@ -145,7 +151,8 @@
   $: visibleScoreGroups = (() => {
     const groups = new Map<string, { id: string; name: string; scores: Score[] }>();
     for (const score of visibleScores) {
-      const scoreGroups = score.groups?.length ? score.groups : [{ id: "public", name: "Shared with everyone" }];
+      const scoreGroups = score.visibility === "private" ? [{ id: "private", name: "My uploads" }]
+        : score.groups?.length ? score.groups : [{ id: "public", name: "Shared with everyone" }];
       for (const group of scoreGroups) {
         const section = groups.get(group.id) ?? { ...group, scores: [] };
         section.scores.push(score);
@@ -163,6 +170,32 @@
   function sourceFor(track: model.Track): AudioSource {
     const source = settings.voiceMixes[preference(track)] ?? settings.voiceMixes[trackKey(track)] ?? settings.globalAudioSource;
     return source === "recorded" && (transpose !== 0 || !selected?.audioTracks?.[trackKey(track)]) ? "virtual" : source;
+  }
+
+  async function uploadScores(event: SubmitEvent) {
+    event.preventDefault();
+    const files = uploadInput.files ? Array.from(uploadInput.files) : [];
+    if (!files.length) {
+      uploadMessage = "Choose one or more files to upload.";
+      return;
+    }
+    uploadBusy = true;
+    uploadMessage = "";
+    const form = new FormData();
+    form.append("groupIds", JSON.stringify(uploadGroups));
+    for (const file of files) form.append("files", file, file.name);
+    try {
+      const response = await fetch("/api/uploads", { method: "POST", body: form });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message ?? "The upload failed.");
+      uploadInput.value = "";
+      uploadMessage = `${result.uploaded.length} file${result.uploaded.length === 1 ? "" : "s"} uploaded.`;
+      await loadCatalog();
+    } catch (error) {
+      uploadMessage = error instanceof Error ? error.message : "The upload failed.";
+    } finally {
+      uploadBusy = false;
+    }
   }
 
   function flagEnabled(track: model.Track, flag: "mutedVoices" | "emphasizedVoices", preferences: Settings): boolean {
@@ -222,6 +255,7 @@
       if (!response.ok) throw new Error("The catalog is unavailable. Try again.");
       const result = await response.json();
       scores = result.scores;
+      groups = result.groups ?? [];
       catalogError = result.error ?? "";
       if (restoreSelection) {
         const id = new URL(location.href).searchParams.get("score");
@@ -1776,6 +1810,26 @@
         <input id="filter" type="search" bind:this={filter} bind:value={query} placeholder="Filter scores" />
         <ShortcutBadge binding={shortcutFor("scores", overrides)} />
       </div>
+      <button type="button" aria-expanded={uploadOpen} on:click={() => { uploadOpen = !uploadOpen; uploadMessage = ""; }}>
+        {uploadOpen ? "Close upload" : "Upload scores"}
+      </button>
+      {#if uploadOpen}
+        <form class="upload-form" on:submit={uploadScores}>
+          <label>MusicXML, MuseScore, or MIDI files
+            <input bind:this={uploadInput} type="file" accept=".mxml,.xml,.musicxml,.mscz,.mid,.midi" multiple />
+          </label>
+          <fieldset>
+            <legend>Share with your choirs (optional)</legend>
+            {#each groups as group (group.id)}
+              <label class="upload-group"><input type="checkbox" value={group.id} bind:group={uploadGroups} />{group.name}</label>
+            {/each}
+            {#if !groups.length}<p class="muted">You are not a member of any groups.</p>{/if}
+          </fieldset>
+          <p class="muted">If no choir is selected, files stay private to this synced session.</p>
+          <button type="submit" disabled={uploadBusy}>{uploadBusy ? "Uploading…" : "Upload"}</button>
+          {#if uploadMessage}<p class="muted" role="status">{uploadMessage}</p>{/if}
+        </form>
+      {/if}
       {#if catalogError}
         <p class="feedback" role="alert">{catalogError}</p>
         <button type="button" data-command="retry-catalog" on:click={() => loadCatalog()}>Retry catalog <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button>
@@ -1789,10 +1843,16 @@
           <section class="score-group" aria-labelledby={`group-${group.id}`}>
             <h2 id={`group-${group.id}`}>{group.name}</h2>
             {#each group.scores as score (score.id)}
-              <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => loadScore(score, true)}>
-                <span>{title(score)}</span>
-                <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
-              </button>
+              {#if score.format === "midi"}
+                <a class="score-item midi-download" href={`/api/scores/${score.id}/download`} download>
+                  <span>{title(score)}</span><small>MIDI · Download</small>
+                </a>
+              {:else}
+                <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => loadScore(score, true)}>
+                  <span>{title(score)}</span>
+                  <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
+                </button>
+              {/if}
             {/each}
           </section>
         {/each}

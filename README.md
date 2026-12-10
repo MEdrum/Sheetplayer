@@ -46,8 +46,10 @@ SvelteKit serves the catalog, scores, and browser settings. AlphaTab parses and 
 | MusicXML `score-partwise` | Read through WebDAV and rendered in the browser |
 | Compressed MusicXML (`.mxl`) | Extract the score named in the archive manifest, with a fallback for simple archives |
 | MuseScore archive (`.mscz`) | Convert on demand through MuseScore Studio and cache the resulting MusicXML |
+| User uploads `.mxml`, `.xml`, `.musicxml`, `.mscz` | Store in `DATA_DIR/uploads`; render MusicXML and convert MSCZ on demand |
+| User uploads `.mid`, `.midi` | Store and authorize by group/profile; download from the score list (MIDI notation is not rendered) |
 
-Downloads and archive expansion have size limits. One MuseScore process runs at a time, and requests for the same score version share the result. The catalog is available while conversions run. Cached MusicXML is served from disk, expires after 92 days without access, and is recreated as needed. Score downloads are read-only and use the configured share’s WebDAV endpoint.
+Uploads accept up to eight files per request, 32 MiB per file, and 64 MiB total per request. MusicXML and MIDI headers are checked before saving; MuseScore archives are checked when converted. Downloads and archive expansion have size limits. One MuseScore process runs at a time, and requests for the same score version share the result. The catalog is available while conversions run. Cached MusicXML is served from disk, expires after 92 days without access, and is recreated as needed. Score downloads are read-only and use the configured share’s WebDAV endpoint.
 
 ### TeachMe mapping
 
@@ -93,6 +95,8 @@ A persistent random cookie identifies the browser’s rehearsal settings. Profil
 
 Group memberships attach to a synced settings profile, so linked browsers receive the same invitation access. Invitation tokens are stored as hashes and are reusable until revoked or expired. Deleting a group removes its memberships and share associations. The invitation’s theme colors are saved in the browser’s local appearance preferences. Share URLs are stored on the server and only shown in the admin page. The legacy `NEXTCLOUD_SHARE_URL`, when configured, remains public to all browser sessions for backwards compatibility.
 
+Uploads are stored under `DATA_DIR/uploads` with server-generated filenames; metadata and group access rules are in `access.sqlite`. Ungrouped uploads are private to the uploading profile. Group uploads are available to current members of those groups, including linked devices. Back up the entire `DATA_DIR` to preserve uploaded files and access metadata.
+
 Linked browsers poll for changes while visible. Edits made while offline are queued in the current browser and retried on reconnect. Concurrent edits merge by field. The last accepted update wins when two devices change the same field. Appearance is local to each browser. **Clear data** removes the current browser from its profile and deletes the profile if no linked devices remain.
 
 Back up the settings database with SQLite’s backup command, or stop the app and back up the data volume. Older JSON settings are migrated on first write or pairing. The score cache can be rebuilt from Nextcloud. Keep the data directory private.
@@ -103,7 +107,9 @@ Back up the settings database with SQLite’s backup command, or stop the app an
 | --- | --- |
 | `GET /api/catalog` | Per-profile catalog grouped by choir, with refresh status and available TeachMe URLs |
 | `GET /api/scores/:id/musicxml` | Read, extract, or convert an arrangement |
+| `GET /api/scores/:id/download` | Download an authorized uploaded MIDI file |
 | `GET /api/scores/:id/audio/:voice` | Stream a validated TeachMe track |
+| `POST /api/uploads` | Upload supported score files, optionally assigning member groups |
 | `GET/PATCH/DELETE /api/settings` | Read, update changed fields, or clear this browser’s settings |
 | `GET/POST /api/settings/pairing` | List linked devices and issue, redeem, or revoke a pairing |
 | `GET/POST/DELETE /api/admin/groups` | List, create, or delete groups (admin session required) |

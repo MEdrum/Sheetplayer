@@ -161,6 +161,12 @@ h2 { font-family: Georgia, serif; font-size: clamp(1.5rem, 3.4vw, 2.75rem); font
 .score-item span, .score-item small { display: block; }
 .score-item span { font-weight: 650; }
 .score-item small, .muted { color: var(--muted); font-size: .85rem; margin-top: .25rem; }
+a.score-item { color: inherit; text-decoration: none; }
+.upload-form { display: grid; gap: .55rem; margin: .7rem 0; padding: .7rem; border: 1px solid var(--line); border-radius: .6rem; }
+.upload-form label { display: grid; gap: .35rem; }
+.upload-form input[type="file"] { width: 100%; min-width: 0; }
+.upload-form fieldset { display: flex; flex-wrap: wrap; gap: .4rem .8rem; border: 1px solid var(--line); border-radius: .45rem; }
+.upload-form .upload-group { display: flex; align-items: center; gap: .35rem; }
 .player {
   min-width: 0;
   display: flex;

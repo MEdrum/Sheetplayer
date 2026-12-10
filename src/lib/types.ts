@@ -1,4 +1,4 @@
-export type ScoreFormat = "musicxml" | "mxl" | "mscz";
+export type ScoreFormat = "musicxml" | "mxl" | "mscz" | "midi";
 
 export interface Score {
   id: string;
@@ -12,6 +12,8 @@ export interface Score {
   groups?: { id: string; name: string }[];
   sourceId?: string;
   shareUrl?: string;
+  localPath?: string;
+  visibility?: "private";
 }
 
 export type VoiceId = "soprano" | "mezzo" | "alto" | "tenor" | "bass" | string;
