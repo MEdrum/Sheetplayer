@@ -47,7 +47,11 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   const play = page.getByRole("button", { name: "Play", exact: true });
   await expect(play).toBeEnabled({ timeout: 16000 });
   await page.getByLabel("Show").selectOption({ label: "Alt" });
-  await page.getByText("Voice mixer", { exact: true }).click();
+  const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
+  await expect(page.locator(".transport-buttons").getByRole("button", { name: "Voice mixer" })).toBeVisible();
+  await expect(mixer.locator("svg")).toBeVisible();
+  await mixer.click();
+  await expect(page.getByRole("region", { name: "Voice mixer" })).toBeVisible();
   const focus = page.getByRole("button", { name: "Focus Alt" });
   const mute = page.getByRole("button", { name: "Mute Sopran" });
   await focus.click();
@@ -59,27 +63,29 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   await expect(mute).toHaveAttribute("aria-pressed", "true");
   await page.getByLabel("Speed").selectOption({ label: "75%" });
   await expect(page.getByLabel("Speed")).toHaveValue("0.75");
-  await page.getByText("More", { exact: true }).click();
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Zoom").selectOption({ label: "125%" });
   await page.getByLabel("Follow").selectOption("off");
   await page.getByLabel("Follow").selectOption("regular");
   for (const label of ["Metronome", "Continuous staff"]) {
+    await page.getByRole("button", { name: label === "Metronome" ? "Practice tools" : "Score view", exact: true }).click();
     const control = page.getByRole("button", { name: label, exact: true });
     const initial = await control.getAttribute("aria-pressed");
     await control.click();
     await expect(control).toHaveAttribute("aria-pressed", initial === "true" ? "false" : "true");
     await control.click();
   }
+  await page.getByRole("button", { name: "Practice tools", exact: true }).click();
   await page.getByLabel("Transpose").selectOption({ label: "+2" });
   await page.getByLabel("Transpose").selectOption({ label: "0" });
-  await page.locator(".score-options").evaluate((element: HTMLDetailsElement) => { element.open = true; });
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Measure", { exact: true }).fill("2");
   await page.getByRole("button", { name: "Go", exact: true }).click();
   await expect.poll(async () => Number(await page.getByRole("slider", { name: "Playback position" }).inputValue())).toBeCloseTo(2, 1);
   await page.getByRole("button", { name: "Loop", exact: true }).click();
   await page.getByRole("button", { name: "Loop current measure" }).click();
-  await expect(page.getByRole("group", { name: "In point" })).toContainText("In 2");
-  await expect(page.getByRole("group", { name: "Out point" })).toContainText("Out 2");
+  await expect(page.getByRole("group", { name: "Start of loop" })).toContainText("Start · Measure 2");
+  await expect(page.getByRole("group", { name: "End of loop" })).toContainText("End · Measure 2");
   await expect(page.getByRole("button", { name: "Loop", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
   await expect.poll(async () => Number(await page.getByRole("slider", { name: "Playback position" }).inputValue())).toBeGreaterThan(2);
@@ -88,7 +94,7 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   expect(Number(await page.getByRole("slider", { name: "Playback position" }).inputValue())).toBeLessThan(4.2);
   await page.getByRole("button", { name: "Stop" }).click();
   await expect(play).toBeVisible();
-  await page.getByRole("button", { name: "Clear loop" }).click();
+  await page.getByRole("button", { name: "Turn loop off" }).click();
   await expect(page.getByRole("button", { name: "Loop", exact: true })).toHaveAttribute("aria-pressed", "false");
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
@@ -207,12 +213,12 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   await page.goto("/?score=warmup");
   const play = page.getByRole("button", { name: "Play", exact: true });
   await expect(play).toBeEnabled({ timeout: 16000 });
-  await page.getByText("Voice mixer", { exact: true }).click();
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   await page.getByRole("button", { name: "Solo Alt" }).click();
   await page.getByLabel("Alt audio source").selectOption({ label: "TeachMe" });
   await page.getByLabel("Speed").selectOption({ label: "75%" });
   await expect(page.getByLabel("Speed")).toHaveValue("0.75");
-  await page.getByText("More", { exact: true }).click();
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Measure", { exact: true }).fill("2");
   await page.getByRole("button", { name: "Go", exact: true }).click();
   await play.click();
@@ -270,7 +276,7 @@ test("reflects legacy voice levels and lets the singer unmute a migrated part", 
   });
   expect(saved.ok()).toBe(true);
   await page.goto("/?score=warmup");
-  await page.getByText("Voice mixer", { exact: true }).click();
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   const mute = page.getByRole("button", { name: "Mute Alt" });
   await expect(mute).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("slider", { name: "Alt volume" })).toHaveValue("0.35");
@@ -291,15 +297,15 @@ test("adjusts individual loop boundaries and keeps playback at the bottom", asyn
     expect(dock!.y - score!.y).toBeGreaterThan(viewport.height * 0.6);
   }
   await loop.click();
-  const end = page.getByRole("group", { name: "Out point" });
-  await page.getByRole("button", { name: "Set out point to playhead" }).click();
-  await expect(end).toContainText("Out 1");
-  await page.getByRole("button", { name: "Move out point forward one measure" }).click();
-  await expect(end).toContainText("Out 2");
+  const end = page.getByRole("group", { name: "End of loop" });
+  await page.getByRole("button", { name: "Set loop end to playhead" }).click();
+  await expect(end).toContainText("End · Measure 1");
+  await page.getByRole("button", { name: "Move loop end to next measure" }).click();
+  await expect(end).toContainText("End · Measure 2");
   const position = page.getByRole("slider", { name: "Playback position" });
   await position.fill("0.8");
-  await page.getByRole("button", { name: "Set in point to playhead" }).click();
-  await page.getByRole("button", { name: "Set loop", exact: true }).click();
+  await page.getByRole("button", { name: "Set loop start to playhead" }).click();
+  await page.getByRole("button", { name: "Turn loop on", exact: true }).click();
   await expect(position).toHaveValue("0.8");
   await expect(loop).toHaveAttribute("aria-pressed", "true");
   await loop.click();
@@ -324,7 +330,7 @@ test("chooses loop boundaries directly on the notation", async ({ page }, testIn
   const notes = page.locator('.notation svg g[class^="b"] text');
   await expect(notes).toHaveCount(3);
   await loop.click();
-  await page.getByRole("button", { name: "Pick on score" }).click();
+  await page.getByRole("button", { name: "Pick measures on score" }).click();
   const selectNote = async (index: number) => {
     const note = notes.nth(index);
     await note.scrollIntoViewIfNeeded();
@@ -337,11 +343,21 @@ test("chooses loop boundaries directly on the notation", async ({ page }, testIn
     else await page.mouse.click(x, y);
   };
   await selectNote(0);
-  await expect(page.getByText(/Tap a note in the last measure/)).toBeVisible();
+  await expect(page.getByText(/Measure 1 selected as the start/)).toBeVisible();
+  await expect(page.locator(".picked-measure")).toHaveCount(1);
   await selectNote(1);
+  await expect(page.locator(".outside-loop")).toHaveCount(1);
+  await expect(loop).toHaveCSS("background-color", "rgb(92, 36, 131)");
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(async () => page.getByLabel("Sheet music", { exact: true }).evaluate((host) => {
+    const outside = host.querySelector(".outside-loop")?.getBoundingClientRect();
+    const current = host.querySelector(".at-cursor-bar")?.getBoundingClientRect();
+    if (!outside || !current) return Infinity;
+    return Math.max(Math.abs(outside.top - current.top), Math.abs(outside.bottom - current.bottom));
+  })).toBeLessThan(2);
   await expect(loop).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("group", { name: "In point" })).toContainText("In 1");
-  await expect(page.getByRole("group", { name: "Out point" })).toContainText("Out 2");
+  await expect(page.getByRole("group", { name: "Start of loop" })).toContainText("Start · Measure 1");
+  await expect(page.getByRole("group", { name: "End of loop" })).toContainText("End · Measure 2");
 });
 
 test("keeps floating controls above score highlights", async ({ page }) => {
