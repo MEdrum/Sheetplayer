@@ -9,6 +9,8 @@
   import { renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
+  import { invertNotation } from "$lib/client/invert-notation";
+  import AccentColor from "$lib/components/AccentColor.svelte";
   import { selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
 
   export let data: PageData;
@@ -82,7 +84,34 @@
   let pairingMessage = "";
   let devices: { id: string; added: number; current: boolean }[] = [];
   let theme = "system";
-  let accent = "#227965";
+  let systemDark = false;
+  let invertScore = false;
+  const notationColors = {
+    mainGlyphColor: "#000000",
+    secondaryGlyphColor: "#534537",
+    scoreInfoColor: "#000000",
+    barSeparatorColor: "#36281e",
+    staffLineColor: "#76685b",
+    barNumberColor: "#873f29"
+  };
+  const defaultAccent = "#5c2483";
+  const defaultSecondary = "#ef7e01";
+  let accent = defaultAccent;
+  let secondaryAccent = defaultSecondary;
+  $: accentInk = contrastingInk(accent);
+  $: if (typeof document !== "undefined") document.documentElement.style.setProperty("--theme-accent", accent);
+
+  function contrastingInk(hex: string): string {
+    const linear = [1, 3, 5].map((offset) => {
+      const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    return luminance > Math.sqrt(0.05 * 1.05) - 0.05 ? "#000" : "#fff";
+  }
+  const themeColors = { light: "#f5ecda", dark: "#13081c", amoled: "#000000" };
+  let activeTheme: keyof typeof themeColors;
+  $: activeTheme = theme === "amoled" ? "amoled" : theme === "dark" || (theme === "system" && systemDark) ? "dark" : "light";
   let transpose = 0;
   let horizontal = false;
 
@@ -231,7 +260,8 @@
         core: { fontDirectory: "/font/", enableLazyLoading: true },
         display: {
           scale: zoom / 100,
-          layoutMode: horizontal || followMode === "smooth" ? "horizontal" : "page"
+          layoutMode: horizontal || followMode === "smooth" ? "horizontal" : "page",
+          resources: notationColors
         },
         player: {
           playerMode: "enabledsynthesizer", soundFont: "/soundfont/sonivox.sf2",
@@ -1175,7 +1205,9 @@
     await sync?.dispose(true);
     localStorage.removeItem("sheetplayer-singing-part");
     localStorage.removeItem("sheetplayer-theme");
+    localStorage.removeItem("sheetplayer-invert-score");
     localStorage.removeItem("sheetplayer-accent");
+    localStorage.removeItem("sheetplayer-secondary-accent");
     localStorage.removeItem("sheetplayer-output-volume");
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith("sheetplayer-teachme-timing:")) localStorage.removeItem(key);
@@ -1185,7 +1217,6 @@
 
   function saveAppearance() {
     localStorage.setItem("sheetplayer-theme", theme);
-    localStorage.setItem("sheetplayer-accent", accent);
   }
 
   async function toggleFullscreen() {
@@ -1229,7 +1260,15 @@
   onMount(() => {
     singingPart = localStorage.getItem("sheetplayer-singing-part") ?? "";
     theme = localStorage.getItem("sheetplayer-theme") ?? "system";
-    accent = localStorage.getItem("sheetplayer-accent") ?? "#227965";
+    invertScore = localStorage.getItem("sheetplayer-invert-score") === "on";
+    const primary = localStorage.getItem("sheetplayer-accent");
+    const secondary = localStorage.getItem("sheetplayer-secondary-accent");
+    if (primary && /^#[\da-f]{6}$/i.test(primary)) accent = primary;
+    if (secondary && /^#[\da-f]{6}$/i.test(secondary)) secondaryAccent = secondary;
+    const systemPalette = matchMedia("(prefers-color-scheme: dark)");
+    const updateSystemPalette = () => { systemDark = systemPalette.matches; };
+    updateSystemPalette();
+    systemPalette.addEventListener("change", updateSystemPalette);
     startSync();
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     const warm = !connection?.saveData && typeof window.requestIdleCallback === "function"
@@ -1238,6 +1277,7 @@
     if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     return () => {
       request?.abort();
+      systemPalette.removeEventListener("change", updateSystemPalette);
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
       followObserver?.disconnect();
@@ -1250,13 +1290,13 @@
 
 <svelte:head>
   <title>Sheetplayer</title>
-  <meta name="theme-color" content="#172725" />
+  <meta name="theme-color" content={themeColors[activeTheme]} />
 </svelte:head>
 
 <svelte:window on:keydown={keyboard} />
 <svelte:document on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
-<div class="app" data-theme={theme} style:--chosen-accent={accent}>
+<div class="app" data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
   <header class="topbar">
     <strong>Sheetplayer</strong>
     <nav aria-label="Player menu">
@@ -1267,8 +1307,23 @@
 
   {#if settingsOpen}
     <section class="preferences" aria-label="Settings">
-      <label>Appearance <select bind:value={theme} on:change={saveAppearance}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-      <label>Accent <input type="color" bind:value={accent} on:change={saveAppearance} /></label>
+      <section class="settings-group" aria-labelledby="settings-appearance">
+        <h3 id="settings-appearance">Appearance</h3>
+        <label>Theme
+          <select bind:value={theme} on:change={saveAppearance}>
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+            <option value="amoled">AMOLED</option>
+          </select>
+        </label>
+        <label><input type="checkbox" checked={invertScore} on:change={(event) => {
+          invertScore = event.currentTarget.checked;
+          localStorage.setItem("sheetplayer-invert-score", invertScore ? "on" : "off");
+        }} /> Invert sheet music colors</label>
+        <AccentColor label="Accent" value={accent} onColor={(color) => { accent = color; localStorage.setItem("sheetplayer-accent", color); }} />
+        <AccentColor label="Secondary accent" value={secondaryAccent} onColor={(color) => { secondaryAccent = color; localStorage.setItem("sheetplayer-secondary-accent", color); }} />
+      </section>
       <label>I sing
         <select bind:value={singingPart} on:change={saveSingingPart}>
           <option value="">No staff highlight</option>
@@ -1413,8 +1468,8 @@
         {#if scoreError}
           <div class="feedback"><p role="alert">{scoreError}</p><button type="button" on:click={() => selected && loadScore(selected)}>Retry score</button></div>
         {/if}
-        <div class="score-frame" class:smooth-follow={followMode === "smooth" && playing}>
-          <div class="notation" bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
+        <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
+          <div class="notation" use:invertNotation={invertScore} bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
           {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
         </div>
         {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}
