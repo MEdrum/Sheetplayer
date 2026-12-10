@@ -227,6 +227,149 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
   await expect.poll(async () => (await media())?.time).toBe(0);
 });
 
+test("auditions notes and starting pitches with synthesis and dims silenced staves", async ({ page }, testInfo) => {
+  await catalog(page, true);
+  const scoreWithHalfNotes = xml.replace(
+    '<note><pitch><step>F</step><octave>4</octave></pitch><duration>4</duration><type>whole</type><lyric><text>flows</text></lyric></note>',
+    '<note><pitch><step>F</step><octave>4</octave></pitch><duration>2</duration><type>half</type><lyric><text>flows</text></lyric></note>'
+    + '<note><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>'
+  ).replace(
+    '<note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><type>whole</type><lyric><text>home</text></lyric></note>',
+    '<note><rest/><duration>2</duration><type>half</type></note>'
+    + '<note><pitch><step>E</step><octave>5</octave></pitch><duration>2</duration><type>half</type></note>'
+  );
+  await page.route("**/api/scores/warmup/musicxml", (route) =>
+    route.fulfill({ contentType: "application/xml", body: scoreWithHalfNotes }));
+  await page.route("**/api/scores/warmup/audio/alto", (route) =>
+    route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
+  await page.addInitScript(() => {
+    const notes: { pitch: number; onset: number }[] = [];
+    Object.assign(window, { pitchReferences: notes });
+    const start = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (onset = 0) {
+      notes.push({ pitch: Math.round(69 + 12 * Math.log2(this.frequency.value / 440)), onset });
+      start.call(this, onset);
+    };
+  });
+  const references = () => page.evaluate(() =>
+    (window as Window & { pitchReferences?: { pitch: number; onset: number }[] }).pitchReferences ?? []);
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  await page.getByLabel("Alt audio source").selectOption({ label: "TeachMe" });
+  await page.getByRole("button", { name: "Practice tools", exact: true }).click();
+  const starting = page.getByRole("button", { name: "Play starting notes", exact: true });
+  await expect(starting.locator("kbd")).toHaveText("⇧+E");
+  await page.keyboard.press("Shift+e");
+  await expect.poll(async () => (await references()).map(({ pitch }) => pitch)).toEqual([64, 72, 64, 72]);
+  const [low, high, chordLow, chordHigh] = await references();
+  expect(high.onset - low.onset).toBeCloseTo(0.98);
+  expect(chordLow.onset - high.onset).toBeCloseTo(0.98);
+  expect(chordHigh.onset).toBe(chordLow.onset);
+
+  const mute = page.getByRole("button", { name: "Mute Sopran", exact: true });
+  const solo = page.getByRole("button", { name: "Solo Alt", exact: true });
+  const dimmed = page.locator(".dimmed-staff");
+  await mute.click();
+  await expect(dimmed).toHaveCount(1);
+  await starting.click();
+  await expect.poll(async () => (await references()).slice(4).map(({ pitch }) => pitch)).toEqual([64, 64]);
+  await mute.click();
+  await expect(dimmed).toHaveCount(0);
+  await solo.click();
+  await expect(dimmed).toHaveCount(1);
+  await solo.click();
+  await expect(dimmed).toHaveCount(0);
+
+  await page.getByLabel("Show").selectOption({ label: "Alt" });
+  await page.getByLabel("Sheet music", { exact: true }).scrollIntoViewIfNeeded();
+  const notehead = page.locator(".notation svg text").filter({ hasText: "\uE0A2" }).first();
+  await notehead.scrollIntoViewIfNeeded();
+  const { x, y } = await notehead.evaluate((note: SVGTextElement) => {
+    const baseline = note.getStartPositionOfChar(0).matrixTransform(note.getScreenCTM()!);
+    const bounds = note.getBoundingClientRect();
+    return { x: bounds.x + bounds.width / 2, y: baseline.y };
+  });
+  if (testInfo.project.name === "mobile") await page.touchscreen.tap(x, y);
+  else await page.mouse.click(x, y);
+  await expect.poll(async () => (await references()).slice(6).map(({ pitch }) => pitch)).toEqual([64]);
+
+  await page.getByLabel("Show").selectOption({ label: "All parts" });
+  await starting.focus();
+  const position = page.getByRole("slider", { name: "Playback position" });
+  await page.keyboard.press("ArrowRight");
+  await expect(position).toHaveValue("2");
+  await expect.poll(async () => (await references()).slice(7).map(({ pitch }) => pitch).sort()).toEqual([65, 74]);
+  const [chordFirst, chordSecond] = (await references()).slice(7);
+  expect(chordFirst.onset).toEqual(chordSecond.onset);
+  await page.keyboard.press("ArrowRight");
+  await expect(position).toHaveValue("3");
+  await expect.poll(async () => (await references()).slice(9).map(({ pitch }) => pitch)).toEqual([67]);
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(position).toHaveValue("4");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(position).toHaveValue("2");
+  expect(await references()).toHaveLength(10);
+  await page.keyboard.press("ArrowLeft");
+  await expect(position).toHaveValue("0");
+  await expect.poll(async () => (await references()).slice(10).map(({ pitch }) => pitch).sort()).toEqual([64, 72]);
+  await position.fill("4");
+  await starting.click();
+  await expect.poll(async () => (await references()).slice(12).map(({ pitch }) => pitch)).toEqual([67, 76, 67]);
+});
+
+test("plays only simultaneous entries across split singing registers", async ({ page }) => {
+  const scoreWithSplitAlt = xml
+    .replace("<part-name>Alt</part-name>", "<part-name>Alt 1</part-name>")
+    .replace(
+      '<note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>whole</type><lyric><text>Light</text></lyric></note>',
+      '<note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type><lyric><text>Light</text></lyric></note>'
+        + '<note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>'
+        + '<note><rest/><duration>2</duration><type>half</type></note>'
+    )
+    .replace("</part-list>", '<score-part id="P3"><part-name>Alt 2</part-name></score-part></part-list>')
+    .replace("</score-partwise>", `<part id="P3">
+      <measure number="1">
+        <attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+        <note><rest/><duration>1</duration><type>quarter</type></note>
+        <note><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+        <note><rest/><duration>2</duration><type>half</type></note>
+      </measure>
+      <measure number="2"><note><rest/><duration>4</duration><type>whole</type></note></measure>
+      <measure number="3"><note><rest/><duration>4</duration><type>whole</type></note></measure>
+    </part></score-partwise>`);
+  await catalog(page);
+  await page.route("**/api/scores/warmup/musicxml", (route) =>
+    route.fulfill({ contentType: "application/xml", body: scoreWithSplitAlt }));
+  await page.addInitScript(() => {
+    const notes: { pitch: number; onset: number }[] = [];
+    Object.assign(window, { pitchReferences: notes });
+    const start = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (onset = 0) {
+      notes.push({ pitch: Math.round(69 + 12 * Math.log2(this.frequency.value / 440)), onset });
+      start.call(this, onset);
+    };
+  });
+  const references = () => page.evaluate(() =>
+    (window as Window & { pitchReferences?: { pitch: number; onset: number }[] }).pitchReferences ?? []);
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Practice tools", exact: true }).click();
+  const starting = page.getByRole("button", { name: "Play starting notes", exact: true });
+
+  await starting.click();
+  await expect.poll(async () => (await references()).map(({ pitch }) => pitch)).toEqual([64, 72]);
+  const [firstAlt, firstSoprano] = await references();
+  expect(firstSoprano.onset - firstAlt.onset).toBeCloseTo(0.98);
+
+  await page.getByRole("slider", { name: "Playback position" }).fill("0.5");
+  await starting.click();
+  await expect.poll(async () => (await references()).slice(2).map(({ pitch }) => pitch)).toEqual([62, 67, 72, 62, 67, 72]);
+  const [altOne, altTwo, soprano] = (await references()).slice(2);
+  expect(altOne.onset).toBe(altTwo.onset);
+  expect(soprano.onset - altOne.onset).toBeCloseTo(0.98);
+});
+
 test("starts TeachMe at the selected score position and rate", async ({ page }) => {
   await catalog(page, true);
   const wave = toneWave(6);
