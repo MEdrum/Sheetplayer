@@ -16,6 +16,31 @@ const voiceNames: Record<string, string> = {
 };
 
 export type AudioMap = Record<string, Record<string, string>>;
+export interface CatalogSource {
+  id: string;
+  name: string;
+  url: string;
+  groups: { id: string; name: string }[];
+  mapping: AudioMap;
+}
+
+export function catalogSources(
+  legacyShareUrl: string | undefined,
+  managedShares: { id: string; name: string; url: string; groups: { id: string; name: string }[] }[],
+  mapping: AudioMap,
+  groupAccessEnabled: boolean
+): CatalogSource[] {
+  if (groupAccessEnabled || managedShares.length) {
+    return managedShares.filter((share) => share.groups.length > 0).map((share) => ({
+      ...share,
+      mapping: share.url === legacyShareUrl ? mapping : {}
+    }));
+  }
+  return legacyShareUrl ? [{
+    id: "legacy-public", name: "Public Nextcloud share", url: legacyShareUrl, groups: [], mapping
+  }] : [];
+}
+
 interface DavPropertyStatus {
   status?: string;
   prop?: {

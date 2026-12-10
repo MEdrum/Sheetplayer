@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { catalogRelativePath, parseDavResponse, scoreFromDavEntry, sortScores, webDavUrl } from "../src/lib/server/catalog";
+import { catalogRelativePath, catalogSources, parseDavResponse, scoreFromDavEntry, sortScores, webDavUrl } from "../src/lib/server/catalog";
 import { scoreAccessible } from "../src/lib/score-access";
 
 describe("catalog discovery", () => {
@@ -15,6 +15,17 @@ describe("catalog discovery", () => {
     expect(scoreAccessible({ ...a, groups: [{ id: "choir-a", name: "Choir A" }] }, new Set(["choir-a"]))).toBe(true);
     expect(scoreAccessible({ ...a, groups: [{ id: "choir-a", name: "Choir A" }] }, new Set(["choir-b"]))).toBe(false);
     expect(scoreAccessible(a, new Set())).toBe(true);
+  });
+
+  it("keeps the legacy share public only until group access is configured", () => {
+    const legacy = "https://cloud.example.test/s/legacy";
+    const mapping = { "piece.mscz": { soprano: "track.mp3" } };
+    expect(catalogSources(legacy, [], mapping, false).map(({ id }) => id)).toEqual(["legacy-public"]);
+    expect(catalogSources(legacy, [], mapping, true)).toEqual([]);
+    const managed = [{ id: "group-share", name: "Choir", url: legacy, groups: [{ id: "choir", name: "Choir" }] }];
+    expect(catalogSources(legacy, managed, mapping, true)).toMatchObject([
+      { id: "group-share", groups: [{ id: "choir", name: "Choir" }], mapping }
+    ]);
   });
 
   it("sorts by modification time with deterministic fallback", () => {

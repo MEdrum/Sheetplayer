@@ -254,7 +254,7 @@
           {/each}
         </ul>
       {:else}<p>No group shares configured.</p>{/if}
-      <small>The legacy <code>NEXTCLOUD_SHARE_URL</code> environment variable remains visible to all browser sessions.</small>
+      <small>When <code>ADMIN_TOKEN</code> is enabled, add any legacy <code>NEXTCLOUD_SHARE_URL</code> here with choir groups to keep it private.</small>
     </section>
 
     <section>

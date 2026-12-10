@@ -1,5 +1,5 @@
 import { env } from "$env/dynamic/private";
-import { fetchCatalog, type AudioMap } from "./catalog";
+import { catalogSources, fetchCatalog } from "./catalog";
 import { cleanupScoreCache } from "./score-cache";
 import { accessStore } from "./access-instance";
 import type { Score } from "$lib/types";
@@ -19,15 +19,8 @@ export async function refreshCatalog(): Promise<void> {
   }
   const task = Promise.resolve().then(async () => {
     try {
-      const mapping = JSON.parse(env.NEXTCLOUD_AUDIO_MAP || "{}") as AudioMap;
-      const managedShares = accessStore().listShares().filter((share) => share.groups.length > 0);
-      const sources = [
-        ...(env.NEXTCLOUD_SHARE_URL ? [{
-          id: "legacy-public", name: "Public Nextcloud share", url: env.NEXTCLOUD_SHARE_URL,
-          groups: [] as { id: string; name: string }[], mapping
-        }] : []),
-        ...managedShares.map((share) => ({ ...share, mapping: {} as AudioMap }))
-      ];
+      const mapping = JSON.parse(env.NEXTCLOUD_AUDIO_MAP || "{}");
+      const sources = catalogSources(env.NEXTCLOUD_SHARE_URL, accessStore().listShares(), mapping, Boolean(env.ADMIN_TOKEN));
       if (!sources.length) {
         snapshot = { scores: [], error: "No score shares are configured.", refreshedAt: Date.now() };
         return;
