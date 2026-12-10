@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -6,8 +6,6 @@ import { createRequire } from "node:module";
 
 const { DatabaseSync: SqliteDatabase } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-const equalDigests = (left: string, right: string) =>
-  timingSafeEqual(Buffer.from(digest(left), "hex"), Buffer.from(digest(right), "hex"));
 const id = () => randomBytes(16).toString("base64url");
 const token = () => randomBytes(32).toString("base64url");
 const adminLifetime = 8 * 60 * 60 * 1000;
@@ -59,7 +57,7 @@ export interface UploadRecord {
 export class AccessStore {
   private db: DatabaseSync;
 
-  constructor(directory = "./data") {
+  constructor(directory = "./data", initialAdminPassword?: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const file = join(directory, "access.sqlite");
     this.db = new SqliteDatabase(file);
@@ -100,30 +98,108 @@ export class AccessStore {
         group_ids TEXT NOT NULL, accent TEXT NOT NULL, secondary_accent TEXT NOT NULL,
         created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER
       );
-      CREATE TABLE IF NOT EXISTS admin_sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS admin_password_sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS admin_config (id INTEGER PRIMARY KEY CHECK (id = 1), password_hash TEXT);
+      CREATE TABLE IF NOT EXISTS admin_devices (token_hash TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS admin_device_links (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
     `);
+    if (!this.db.prepare("SELECT 1 FROM admin_config WHERE id = 1").get()) {
+      const passwordHash = initialAdminPassword ? this.encodeAdminPassword(initialAdminPassword) : null;
+      this.db.prepare("INSERT OR IGNORE INTO admin_config VALUES (1, ?)").run(passwordHash);
+    }
   }
 
-  createAdminSession(configuredToken: string, providedToken: string, now = Date.now()): string | null {
-    if (!configuredToken || !equalDigests(configuredToken, providedToken)) return null;
+  private adminPasswordHash(): string | null {
+    const row = this.db.prepare("SELECT password_hash FROM admin_config WHERE id = 1").get() as { password_hash: string | null };
+    return row.password_hash;
+  }
+
+  adminPasswordRequired(): boolean {
+    return Boolean(this.adminPasswordHash());
+  }
+
+  private encodeAdminPassword(password: string): string {
+    const salt = token();
+    return salt + ":" + scryptSync(password, salt, 32).toString("hex");
+  }
+
+  bootstrapAdminDevice(requirePassword = false): string | null {
+    const device = token();
+    const result = this.db.prepare(`
+      INSERT INTO admin_devices SELECT ?
+      WHERE NOT EXISTS (SELECT 1 FROM admin_devices)
+        AND EXISTS (SELECT 1 FROM admin_config WHERE (password_hash IS NOT NULL) = ?)
+    `).run(digest(device), Number(requirePassword));
+    return result.changes ? device : null;
+  }
+
+  isAdminDevice(device: string | undefined): boolean {
+    return Boolean(device && this.db.prepare("SELECT 1 FROM admin_devices WHERE token_hash = ?").get(digest(device)));
+  }
+
+  createAdminSession(password: string, now = Date.now()): string | null {
+    const passwordHash = this.adminPasswordHash();
+    if (!passwordHash) return null;
+    const [salt, expected] = passwordHash.split(":");
+    if (!timingSafeEqual(scryptSync(password, salt, 32), Buffer.from(expected, "hex"))) return null;
     const session = token();
-    this.db.prepare("INSERT INTO admin_sessions VALUES (?, ?)").run(digest(session), now + adminLifetime);
-    return session;
+    const result = this.db.prepare(`
+      INSERT INTO admin_password_sessions SELECT ?, ? FROM admin_config WHERE password_hash = ?
+    `).run(digest(session), now + adminLifetime, passwordHash);
+    return result.changes ? session : null;
+  }
+
+  updateAdminPassword(password: string, now = Date.now()): string | null {
+    const passwordHash = password ? this.encodeAdminPassword(password) : null;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("UPDATE admin_config SET password_hash = ? WHERE id = 1").run(passwordHash);
+      this.db.exec("DELETE FROM admin_password_sessions; DELETE FROM admin_device_links;");
+      const session = passwordHash ? token() : null;
+      if (session) this.db.prepare("INSERT INTO admin_password_sessions VALUES (?, ?)").run(digest(session), now + adminLifetime);
+      this.db.exec("COMMIT");
+      return session;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  issueAdminDeviceLink(now = Date.now()): string {
+    const code = token();
+    this.db.prepare("DELETE FROM admin_device_links WHERE expires_at <= ?").run(now);
+    this.db.prepare("INSERT INTO admin_device_links VALUES (?, ?)").run(digest(code), now + 10 * 60 * 1000);
+    return code;
+  }
+
+  redeemAdminDeviceLink(code: string, now = Date.now()): string | null {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare("DELETE FROM admin_device_links WHERE token_hash = ? AND expires_at > ?")
+        .run(digest(code), now);
+      const device = result.changes ? token() : null;
+      if (device) this.db.prepare("INSERT INTO admin_devices VALUES (?)").run(digest(device));
+      this.db.exec("COMMIT");
+      return device;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   isAdminSession(session: string | undefined, now = Date.now()): boolean {
     if (!session) return false;
-    const row = this.db.prepare("SELECT expires_at FROM admin_sessions WHERE token_hash = ?").get(digest(session)) as { expires_at: number } | undefined;
+    const row = this.db.prepare("SELECT expires_at FROM admin_password_sessions WHERE token_hash = ?").get(digest(session)) as { expires_at: number } | undefined;
     if (!row) return false;
     if (row.expires_at <= now) {
-      this.db.prepare("DELETE FROM admin_sessions WHERE token_hash = ?").run(digest(session));
+      this.db.prepare("DELETE FROM admin_password_sessions WHERE token_hash = ?").run(digest(session));
       return false;
     }
     return true;
   }
 
   revokeAdminSession(session: string | undefined): void {
-    if (session) this.db.prepare("DELETE FROM admin_sessions WHERE token_hash = ?").run(digest(session));
+    if (session) this.db.prepare("DELETE FROM admin_password_sessions WHERE token_hash = ?").run(digest(session));
   }
 
   createGroup(name: string, now = Date.now()): Group {

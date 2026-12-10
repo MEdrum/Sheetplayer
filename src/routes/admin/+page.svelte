@@ -1,8 +1,5 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { PageData } from "./$types";
-
-  export let data: PageData;
 
   type Group = { id: string; name: string };
   type Share = { id: string; name: string; url: string; groups: Group[] };
@@ -10,8 +7,12 @@
     id: string; name: string; groups: Group[]; createdAt: number;
     expiresAt: number | null; revokedAt: number | null;
   };
-  let authenticated = false;
-  let token = "";
+  type AdminStatus = { authenticated: boolean; linked: boolean; passwordRequired: boolean };
+  let session: AdminStatus | undefined;
+  let password = "";
+  let newPassword = "";
+  let deviceCode = "";
+  let issuedCode = "";
   let groupName = "";
   let inviteName = "";
   let groups: Group[] = [];
@@ -41,9 +42,8 @@
   }
 
   async function refresh() {
-    const session = await api<{ authenticated: boolean }>("/api/admin/session");
-    authenticated = session.authenticated;
-    if (authenticated) {
+    session = await api<AdminStatus>("/api/admin/session");
+    if (session.authenticated) {
       const [groupResult, invitationResult, shareResult] = await Promise.all([
         api<{ groups: Group[] }>("/api/admin/groups"),
         api<{ invitations: Invitation[] }>("/api/admin/invitations"),
@@ -56,31 +56,61 @@
     }
   }
 
-  async function login(event: SubmitEvent) {
-    event.preventDefault();
+  async function manageAccess(action: () => Promise<void>) {
     busy = true;
     message = "";
     try {
-      await api("/api/admin/session", "POST", { token });
-      token = "";
+      await action();
       await refresh();
     } catch (error) {
-      message = error instanceof Error ? error.message : "Admin sign-in failed.";
+      message = error instanceof Error ? error.message : "Could not update admin access.";
     } finally {
       busy = false;
     }
   }
 
-  async function logout() {
-    try {
+  function login(event: SubmitEvent) {
+    event.preventDefault();
+    void manageAccess(async () => {
+      await api("/api/admin/session", "POST", { password });
+      password = "";
+    });
+  }
+
+  function logout() {
+    void manageAccess(async () => {
       await api("/api/admin/session", "DELETE");
-      authenticated = false;
+      issuedCode = "";
       groups = [];
       shares = [];
       invitations = [];
-    } catch (error) {
-      message = error instanceof Error ? error.message : "Sign-out failed.";
-    }
+      generatedUrl = "";
+    });
+  }
+
+  function setPassword(value: string) {
+    void manageAccess(async () => {
+      await api("/api/admin/session", "PATCH", { password: value });
+      newPassword = "";
+      issuedCode = "";
+      message = value ? "Admin password saved." : "Admin password removed.";
+    });
+  }
+
+  function createDeviceCode() {
+    void manageAccess(async () => {
+      const result = await api<{ code: string }>("/api/admin/devices", "POST", {});
+      issuedCode = result.code;
+    });
+  }
+
+  function linkDevice(event: SubmitEvent) {
+    event.preventDefault();
+    void manageAccess(async () => {
+      await api("/api/admin/devices", "PUT", { code: deviceCode.trim() });
+      deviceCode = "";
+      message = "This device is linked.";
+    });
   }
 
   async function createGroup(event: SubmitEvent) {
@@ -182,7 +212,7 @@
   }
 
   onMount(() => {
-    refresh().catch((error) => { message = error instanceof Error ? error.message : "Could not load admin settings."; });
+    void manageAccess(async () => { session = await api<AdminStatus>("/api/admin/session", "POST", {}); });
   });
 </script>
 
@@ -195,19 +225,49 @@
   <header>
     <a href="/">Sheetplayer</a>
     <h1>Choir access</h1>
-    {#if authenticated}<button type="button" onclick={logout}>Sign out</button>{/if}
+    {#if session?.authenticated && session.passwordRequired}<button type="button" disabled={busy} onclick={logout}>Sign out</button>{/if}
   </header>
 
-  {#if message}<p class="message" role="alert">{message}</p>{/if}
-  {#if !data.adminEnabled}
-    <p class="message">Admin access is disabled. Set <code>ADMIN_TOKEN</code> on the server to enable it.</p>
-  {:else if !authenticated}
-    <form onsubmit={login}>
-      <h2>Admin sign-in</h2>
-      <label>Admin token <input type="password" bind:value={token} autocomplete="current-password" required /></label>
-      <button disabled={busy}>Sign in</button>
+  {#if message}<p class="message" role="status">{message}</p>{/if}
+  {#if session && !session.authenticated}
+    {#if session.passwordRequired}
+      <form onsubmit={login}>
+        <h2>Admin sign-in</h2>
+        <label>Admin password <input type="password" bind:value={password} autocomplete="current-password" maxlength="1024" required /></label>
+        <button disabled={busy}>Sign in</button>
+      </form>
+    {:else}
+      <p>Link this device using a code from an administrator.</p>
+    {/if}
+  {/if}
+
+  {#if session && !session.linked}
+    <form onsubmit={linkDevice}>
+      <label>Device linking code <input bind:value={deviceCode} autocomplete="off" spellcheck="false" maxlength="64" required /></label>
+      <button disabled={busy}>Link this device</button>
     </form>
-  {:else}
+  {/if}
+
+  {#if session?.authenticated}
+    <section>
+      <h2>Admin access</h2>
+      <form class="row" onsubmit={(event) => { event.preventDefault(); setPassword(newPassword); }}>
+        <label>{session.passwordRequired ? "New admin password" : "Set an admin password"}
+          <input type="password" bind:value={newPassword} autocomplete="new-password" maxlength="1024" required />
+        </label>
+        <button disabled={busy}>{session.passwordRequired ? "Change password" : "Set password"}</button>
+      </form>
+      {#if session.passwordRequired}
+        <p>Removing the password limits access to linked devices.</p>
+        <button type="button" disabled={busy} onclick={() => setPassword("")}>Remove password</button>
+      {/if}
+      <p>Generate a code, then enter it at <code>/admin</code> on the other device.</p>
+      <button type="button" disabled={busy} onclick={createDeviceCode}>Generate device linking code</button>
+      {#if issuedCode}
+        <label>Single-use linking code (expires in 10 minutes) <input readonly value={issuedCode} /></label>
+      {/if}
+    </section>
+
     <section>
       <h2>Groups</h2>
       <form class="row" onsubmit={createGroup}>
@@ -254,7 +314,7 @@
           {/each}
         </ul>
       {:else}<p>No group shares configured.</p>{/if}
-      <small>When <code>ADMIN_TOKEN</code> is enabled, add any legacy <code>NEXTCLOUD_SHARE_URL</code> here with choir groups to keep it private.</small>
+      <small>To restrict a legacy <code>NEXTCLOUD_SHARE_URL</code> to choirs, add it here and assign it to groups.</small>
     </section>
 
     <section>

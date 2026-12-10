@@ -1,18 +1,18 @@
 import { json, type RequestHandler } from "@sveltejs/kit";
 import { accessStore } from "$lib/server/access-instance";
-import { adminCookie, requireAdmin } from "$lib/server/admin";
+import { requireAdmin } from "$lib/server/admin";
 import { webDavUrl } from "$lib/server/catalog";
 import { refreshCatalog } from "$lib/server/catalog-state";
 
 export const GET: RequestHandler = ({ cookies, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
-  requireAdmin(cookies.get(adminCookie));
+  requireAdmin(cookies);
   return json({ shares: accessStore().listShares() });
 };
 
 export const POST: RequestHandler = async ({ cookies, request, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
-  requireAdmin(cookies.get(adminCookie));
+  requireAdmin(cookies);
   let body: { name?: unknown; url?: unknown; groupIds?: unknown };
   try {
     body = await request.json();

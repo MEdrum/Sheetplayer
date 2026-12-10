@@ -1,19 +1,19 @@
 import { json, type RequestHandler } from "@sveltejs/kit";
 import { accessStore } from "$lib/server/access-instance";
-import { adminCookie, requireAdmin } from "$lib/server/admin";
+import { requireAdmin } from "$lib/server/admin";
 
 const color = /^#[\da-f]{6}$/i;
 const expiry = { day: 1, week: 7, month: 30 } as const;
 
 export const GET: RequestHandler = ({ cookies, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
-  requireAdmin(cookies.get(adminCookie));
+  requireAdmin(cookies);
   return json({ invitations: accessStore().listInvitations() });
 };
 
 export const POST: RequestHandler = async ({ cookies, request, url, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
-  requireAdmin(cookies.get(adminCookie));
+  requireAdmin(cookies);
   let body: {
     name?: unknown; groupIds?: unknown; accent?: unknown;
     secondaryAccent?: unknown; expiresIn?: unknown;

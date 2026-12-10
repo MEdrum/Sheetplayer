@@ -22,7 +22,11 @@ npm run dev
 
 Set `NEXTCLOUD_SHARE_URL` to a public folder’s share link. A URL ending in `/s/<token>` uses the share root. A URL with `?dir=/name` limits discovery to that subfolder. Set `MUSESCORE_BIN` if the converter executable is outside the default command path. The catalog searches subdirectories, orders scores by modification time with a deterministic path fallback, and preserves the last successful list during upstream outages. Folder paths and file formats distinguish duplicate titles.
 
-Set `ADMIN_TOKEN` to enable `/admin`. Administrators can create choir groups, add multiple Nextcloud share URLs to one or more groups, and create reusable invitation links with selected groups, theme colors, and an expiry (1, 7, or 30 days, or no expiry). The catalog and score endpoints only show and serve a choir’s shares to profiles invited into that group. When `ADMIN_TOKEN` is set, the legacy `NEXTCLOUD_SHARE_URL` is no longer public; add that URL as a group-scoped share in `/admin` if you want to use it. Without admin/group access configured, the legacy URL remains public for backwards compatibility. Opening an invitation adds those groups to the visitor’s persistent browser profile; linked devices share the same profile. The invitation URL is a bearer credential, so share it only with its intended choir. Admin sign-in uses an eight-hour, HttpOnly session cookie.
+Open `/admin` from your own browser when first setting up Sheetplayer. The first browser to open the panel is linked as an administrator. To link another browser, generate a single-use code in **Admin access** and enter it at `/admin` on the other browser within 10 minutes.
+
+You can set a password from the same panel. With a password set, any browser can sign in with it, including linked browsers, and each sign-in lasts eight hours. Changing or removing the password ends other password sessions. When no password is set, access is limited to linked browsers. Keep access to at least one linked browser if you plan to use device-only access.
+
+Administrators can create choir groups, assign Nextcloud shares to those groups, and issue reusable invitations with theme colors and an optional expiry. Opening an invitation adds the selected groups to the visitor’s synced settings profile. Share invitation URLs only with their intended choir.
 
 ## Rehearsing a score
 
@@ -86,14 +90,14 @@ For a host installation, run `npm ci && npm run build` and start `node build` wi
 | `NEXTCLOUD_TIMEOUT_MS` | `15000` | Time limit on upstream requests |
 | `MUSESCORE_BIN` | `musescore` | Executable for MSCZ-to-MusicXML conversion |
 | `DATA_DIR` | `./data` | Settings, group access, and score cache |
-| `ADMIN_TOKEN` | Unset | Enables token-protected group and invitation management at `/admin` |
+| `ADMIN_TOKEN` | Unset | Seeds the admin password on first setup. Manage subsequent password changes in `/admin`. |
 | `ORIGIN` | Deployment-specific | Scheme, host, and optional public port |
 
 ## Data and privacy
 
 A persistent random cookie identifies the browser’s rehearsal settings. Profiles are retained until cleared. Pairing uses a random single-use code valid for 10 minutes. A linked device can unlink another device. Settings are readable by the host administrator. If all linked browsers lose their cookies, the profile cannot be recovered through the app.
 
-Group memberships attach to a synced settings profile, so linked browsers receive the same invitation access. Invitation tokens are stored as hashes and are reusable until revoked or expired. Deleting a group removes its memberships and share associations. The invitation’s theme colors are saved in the browser’s local appearance preferences. Share URLs are stored on the server and only shown in the admin page. Without `ADMIN_TOKEN`, the legacy `NEXTCLOUD_SHARE_URL` remains public to all browser sessions for backwards compatibility.
+Group memberships attach to a synced settings profile, so linked browsers receive the same invitation access. Invitation tokens are stored as hashes and are reusable until revoked or expired. Deleting a group removes its memberships and share associations. The invitation’s theme colors are saved in the browser’s local appearance preferences. Share URLs are stored on the server and only shown in the admin page. The legacy `NEXTCLOUD_SHARE_URL` remains public when neither managed shares nor `ADMIN_TOKEN` are configured. To make it group-scoped, add the URL under Nextcloud shares in `/admin` and assign it to the relevant groups.
 
 Uploads are stored under `DATA_DIR/uploads` with server-generated filenames; metadata and group access rules are in `access.sqlite`. Ungrouped uploads are private to the uploading profile. Group uploads are available to current members of those groups, including linked devices. Back up the entire `DATA_DIR` to preserve uploaded files and access metadata.
 
@@ -117,7 +121,8 @@ Back up the settings database with SQLite’s backup command, or stop the app an
 | `PATCH/DELETE /api/admin/shares/:id` | Change share group access or remove a share (admin session required) |
 | `GET/POST /api/admin/invitations` | List or create reusable invitations (admin session required) |
 | `DELETE /api/admin/invitations/:id` | Revoke an invitation (admin session required) |
-| `GET/POST/DELETE /api/admin/session` | Check, create, or revoke an admin session |
+| `GET/POST/PATCH/DELETE /api/admin/session` | Check access, initialize the first device or sign in, change the password, or sign out |
+| `POST/PUT /api/admin/devices` | Issue or redeem a single-use admin device code |
 | `GET /invite/:token` | Accept an invitation into the current browser profile |
 
 ## Testing and licenses

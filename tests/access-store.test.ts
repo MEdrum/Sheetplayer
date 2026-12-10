@@ -106,8 +106,9 @@ describe("group invitations", () => {
 
   it("hashes and expires administrator sessions and never stores invitation secrets", () => {
     const { access } = open();
-    expect(access.createAdminSession("correct", "wrong", 0)).toBeNull();
-    const adminSession = access.createAdminSession("correct", "correct", 0)!;
+    access.updateAdminPassword("correct", 0);
+    expect(access.createAdminSession("wrong", 0)).toBeNull();
+    const adminSession = access.createAdminSession("correct", 0)!;
     expect(access.isAdminSession(adminSession, 1)).toBe(true);
     expect(access.isAdminSession(adminSession, 8 * 60 * 60 * 1000)).toBe(false);
     const group = access.createGroup("Choir");
@@ -115,5 +116,35 @@ describe("group invitations", () => {
       name: "Invite", groupIds: [group.id], accent: "#123456", secondaryAccent: "#654321", expiresAt: null
     });
     expect(access.listInvitations()).toMatchObject([{ id: created.invitation.id, groups: [group] }]);
+  });
+
+  it("claims the first admin device once and redeems each device code once before expiry", () => {
+    const { access } = open();
+    const first = access.bootstrapAdminDevice()!;
+    expect(access.isAdminDevice(first)).toBe(true);
+    expect(access.bootstrapAdminDevice()).toBeNull();
+    const code = access.issueAdminDeviceLink(0);
+    const second = access.redeemAdminDeviceLink(code, 1)!;
+    expect(access.isAdminDevice(second)).toBe(true);
+    expect(access.redeemAdminDeviceLink(code, 2)).toBeNull();
+    expect(access.redeemAdminDeviceLink(access.issueAdminDeviceLink(0), 600_000)).toBeNull();
+  });
+
+  it("preserves linked devices when password changes invalidate sessions and pending codes", () => {
+    const { access } = open();
+    const device = access.bootstrapAdminDevice()!;
+    const firstSession = access.updateAdminPassword("first")!;
+    expect(access.adminPasswordRequired()).toBe(true);
+    const code = access.issueAdminDeviceLink();
+    const secondSession = access.updateAdminPassword("second")!;
+    expect(access.isAdminSession(firstSession)).toBe(false);
+    expect(access.createAdminSession("first")).toBeNull();
+    expect(access.redeemAdminDeviceLink(code)).toBeNull();
+    expect(access.isAdminSession(secondSession)).toBe(true);
+    access.updateAdminPassword("");
+    expect(access.adminPasswordRequired()).toBe(false);
+    expect(access.isAdminSession(secondSession)).toBe(false);
+    expect(access.isAdminDevice(device)).toBe(true);
+    expect(access.bootstrapAdminDevice()).toBeNull();
   });
 });

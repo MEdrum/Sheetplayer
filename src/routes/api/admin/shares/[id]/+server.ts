@@ -1,11 +1,11 @@
 import { json, type RequestHandler } from "@sveltejs/kit";
 import { accessStore } from "$lib/server/access-instance";
-import { adminCookie, requireAdmin } from "$lib/server/admin";
+import { requireAdmin } from "$lib/server/admin";
 import { refreshCatalog } from "$lib/server/catalog-state";
 
 export const PATCH: RequestHandler = async ({ cookies, params, request, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
-  requireAdmin(cookies.get(adminCookie));
+  requireAdmin(cookies);
   let body: { groupIds?: unknown };
   try {
     body = await request.json();
@@ -31,7 +31,7 @@ export const PATCH: RequestHandler = async ({ cookies, params, request, setHeade
 
 export const DELETE: RequestHandler = ({ cookies, params, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
-  requireAdmin(cookies.get(adminCookie));
+  requireAdmin(cookies);
   if (!accessStore().deleteShare(params.id ?? "")) return json({ message: "Share not found." }, { status: 404 });
   void refreshCatalog();
   return json({ deleted: true });
