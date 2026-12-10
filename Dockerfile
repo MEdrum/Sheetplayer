@@ -28,11 +28,13 @@ RUN apt-get update \
   && chmod +x /tmp/MuseScore.AppImage \
   && cd /opt && /tmp/MuseScore.AppImage --appimage-extract >/dev/null \
   && mv /opt/squashfs-root /opt/musescore \
+  && chmod -R a+rX /opt/musescore \
   && rm -rf /tmp/MuseScore.AppImage /var/lib/apt/lists/*
 
 COPY --from=build /app/build ./build
 COPY --from=build /app/package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force \
+  && install -d -m 1777 /tmp/.X11-unix \
   && mkdir -p /app/data && chown -R node:node /app/data
 
 COPY --chmod=755 deploy/start.sh /usr/local/bin/start-sheetplayer

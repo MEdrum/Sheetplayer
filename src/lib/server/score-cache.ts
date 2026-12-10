@@ -64,7 +64,7 @@ async function convertMscz(source: Buffer, output: string): Promise<string> {
       return false;
     } });
     await writeFile(input, source, { mode: 0o600 });
-    const command = env.MUSESCORE_BIN ?? "musescore";
+    const command = env.MUSESCORE_BIN || "musescore";
     try {
       await execFileAsync(command, ["-o", temporary, input], {
         timeout: 90000,
