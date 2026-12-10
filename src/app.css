@@ -253,7 +253,7 @@ kbd { font: .72rem ui-monospace, monospace; color: var(--muted); pointer-events:
   padding: .7rem;
   box-shadow: 0 .45rem 1.2rem #17232125;
 }
-.score-frame { position: relative; min-width: 0; }
+.score-frame { position: relative; min-width: 0; isolation: isolate; z-index: 0; }
 .score-frame .notation { height: max(18rem, calc(100dvh - 15.5rem)); }
 .fixed-cursor {
   position: absolute;
@@ -301,3 +301,6 @@ kbd { font: .72rem ui-monospace, monospace; color: var(--muted); pointer-events:
   .loop-fields button { font-size: .8rem; }
   .loop-point span { min-width: 2.8rem; }
 }
+.teachme-timing { padding: .2rem .25rem .55rem; }
+.teachme-timing label { display: flex; align-items: center; gap: .45rem; }
+.teachme-timing input { width: 5rem; }

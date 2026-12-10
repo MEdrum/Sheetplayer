@@ -8,11 +8,19 @@ interface Stem {
   ready: Promise<void>;
   level: number;
   lastSeek: number;
+  lastRateUpdate: number;
   starting: boolean;
 }
 
-const driftTolerance = 0.12;
+const seekTolerance = 0.18;
 const correctionInterval = 0.35;
+
+/** Correct small clock differences without a discontinuous media seek. */
+export function synchronizedRate(speed: number, error: number): number {
+  if (Math.abs(error) < 0.012) return speed;
+  const adjustment = Math.max(-speed * 0.04, Math.min(speed * 0.04, error * 0.8));
+  return Math.round((speed + adjustment) * 1000) / 1000;
+}
 
 /** Aligns pitch-preserving native audio streams to the score transport. */
 export class RecordedVoiceEngine {
@@ -51,7 +59,8 @@ export class RecordedVoiceEngine {
     meter.fftSize = 4096;
     source.connect(meter).connect(gain).connect(context.destination);
     const stem: Stem = {
-      media, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0, lastSeek: -Infinity, starting: false,
+      media, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
+      lastSeek: -Infinity, lastRateUpdate: -Infinity, starting: false,
       ready: this.waitForMedia(media, voice).catch((error) => {
         if (this.tracks.get(voice) === stem) {
           this.tracks.delete(voice);
@@ -87,7 +96,30 @@ export class RecordedVoiceEngine {
     });
   }
 
-  synchronize(seconds: number, tick: number, speed: number, levels: Record<string, number>, output: number, seek: boolean): void {
+  async cue(seconds: number, speed: number, advance: number): Promise<void> {
+    const position = Math.max(0, seconds + advance * speed / 1000);
+    await Promise.all([...this.tracks.values()].map(({ media }) => {
+      if (media.readyState === 0 || !media.paused) return;
+      media.playbackRate = speed;
+      if (Math.abs(media.currentTime - position) < 0.012) return;
+      media.currentTime = Math.min(position, media.duration);
+      if (!media.seeking) return;
+      return new Promise<void>((resolve) => {
+        const signal = this.abort.signal;
+        const done = () => {
+          clearTimeout(timeout);
+          media.removeEventListener("seeked", done);
+          signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const timeout = setTimeout(done, 1000);
+        media.addEventListener("seeked", done, { once: true });
+        signal.addEventListener("abort", done, { once: true });
+      });
+    }));
+  }
+
+  synchronize(seconds: number, tick: number, speed: number, levels: Record<string, number>, output: number, seek: boolean, advance = 0): void {
     const context = this.context;
     if (!context || context.state !== "running") return;
     const forced = !this.active || seek || tick < this.lastTick;
@@ -106,19 +138,24 @@ export class RecordedVoiceEngine {
       }
     }
     this.mix(levels, output);
+    const target = seconds + advance * speed / 1000;
     for (const [voice, stem] of this.tracks) {
       const { media } = stem;
-      if (!(levels[voice] > 0) || seconds >= media.duration) {
+      if (!(levels[voice] > 0) || target < 0 || target >= media.duration) {
         if (!media.paused) media.pause();
         continue;
       }
       if (media.readyState === 0) continue;
-      if (media.playbackRate !== speed) media.playbackRate = speed;
-      const correction = !media.seeking && now - stem.lastSeek > correctionInterval
-        && Math.abs(media.currentTime - seconds) > driftTolerance;
-      if (forced || correction) {
-        media.currentTime = seconds;
+      const error = target - media.currentTime;
+      const correction = !media.seeking && now - stem.lastSeek > correctionInterval && Math.abs(error) > seekTolerance;
+      if ((forced && Math.abs(error) > 0.015) || correction) {
+        media.currentTime = target;
         stem.lastSeek = now;
+      }
+      if (forced || media.paused || (!media.seeking && now - stem.lastRateUpdate > 0.2)) {
+        const rate = forced || media.paused || correction ? speed : synchronizedRate(speed, error);
+        if (media.playbackRate !== rate) media.playbackRate = rate;
+        stem.lastRateUpdate = now;
       }
       if (media.paused && !media.seeking && !stem.starting) {
         stem.starting = true;

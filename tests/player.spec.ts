@@ -331,3 +331,21 @@ test("chooses loop boundaries directly on the notation", async ({ page }, testIn
   await expect(page.getByRole("group", { name: "In point" })).toContainText("In 1");
   await expect(page.getByRole("group", { name: "Out point" })).toContainText("Out 2");
 });
+
+test("keeps floating controls above score highlights", async ({ page }) => {
+  await catalog(page);
+  await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.locator(".score-frame").evaluate((frame) => {
+    const highlight = document.createElement("div");
+    highlight.className = "at-cursor-bar";
+    Object.assign(highlight.style, { position: "fixed", inset: "0", zIndex: "999999" });
+    frame.append(highlight);
+  });
+  const clickTargetsPlay = await play.evaluate((button) => {
+    const bounds = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+  });
+  expect(clickTargetsPlay).toBe(true);
+});

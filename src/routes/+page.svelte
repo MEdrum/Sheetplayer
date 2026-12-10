@@ -6,6 +6,7 @@
   import type { AudioSource, Score, Settings } from "$lib/types";
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
+  import { SystemFollow } from "$lib/client/system-follow";
   import { selectionRange, transportTime, voiceId } from "$lib/client/rehearsal";
 
   export let data: PageData;
@@ -26,6 +27,7 @@
   let catalogOpen = false;
   let mixerOpen = false;
   let outputVolume = 0.75;
+  let teachMeAdvance = 0;
   let scoreHost: HTMLDivElement;
   let player: HTMLElement;
   let playerHeading: HTMLHeadingElement;
@@ -42,6 +44,7 @@
   let seekTarget = 0;
   let followObserver: ResizeObserver | undefined;
   let lastFollowMeasure = -1;
+  const systemFollow = new SystemFollow();
   let current = 0;
   let duration = 0;
   let speed = settings.tempo / 100;
@@ -168,9 +171,11 @@
     const controller = new AbortController();
     request = controller;
     selected = score;
+    teachMeAdvance = Number(localStorage.getItem("sheetplayer-teachme-timing:" + score.id)) || 0;
     catalogOpen = mixerOpen = loopOpen = false;
     currentMeasure = 1;
     lastFollowMeasure = -1;
+    systemFollow.reset();
     pickLoop = null;
     loopStartTick = loopEndTick = null;
     scoreLoading = true;
@@ -251,7 +256,11 @@
         scoreLoading = false;
         scoreError = error.message || "The notation could not be rendered.";
       });
-      api.renderFinished.on(() => { if (!controller.signal.aborted) scoreLoading = false; });
+      api.renderFinished.on(() => {
+        if (controller.signal.aborted) return;
+        scoreLoading = false;
+        systemFollow.reset();
+      });
       api.playerReady.on(() => {
         if (controller.signal.aborted) return;
         ready = true;
@@ -273,7 +282,7 @@
         if (bar) {
           currentMeasure = bar.masterBar.index + 1;
           if (event.isSeek) lastFollowMeasure = -1;
-          if (playing || event.isSeek) followAhead(api, currentMeasure - 1, event.currentTick, bar.end);
+          if (playing || event.isSeek) followAhead(api, currentMeasure - 1, event.currentTick, bar.end, event.isSeek);
         }
         const seconds = event.currentTime * speed / 1000;
         const whole = Math.floor(seconds * 10) / 10;
@@ -282,7 +291,7 @@
         if (duration !== total) duration = total;
         // Count-in and stationary position events should not start the TeachMe track.
         if (playing && (event.isSeek || event.currentTick !== lastTick) && (event.currentTick > 0 || lastTick > 0)) {
-          nextEngine.synchronize(seconds, event.currentTick, speed, recordedLevels, outputVolume, event.isSeek);
+          nextEngine.synchronize(seconds, event.currentTick, speed, recordedLevels, outputVolume, event.isSeek, teachMeAdvance);
         }
         lastTick = event.currentTick;
       });
@@ -311,10 +320,6 @@
       .map((track) => [trackKey(track), available[trackKey(track)]]));
   }
 
-  async function prepareStems() {
-    await engine?.prepare(selectedStems(), true);
-  }
-
   async function togglePlayback() {
     const api = renderer;
     if (!api || !ready || preparing) return;
@@ -325,11 +330,15 @@
     audioError = "";
     preparing = true;
     const attempt = ++playAttempt;
+    const active = engine;
     try {
-      await prepareStems();
+      await active?.prepare(selectedStems(), true);
+      if (attempt !== playAttempt || api !== renderer) return;
+      await active?.cue(api.timePosition * speed / 1000, speed, teachMeAdvance);
       if (attempt === playAttempt && api === renderer) {
         applyMix();
         if (!api.play()) audioError = "Playback could not start. Try again.";
+        else if (!countIn) active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, outputVolume, true, teachMeAdvance);
       }
     } catch (error) {
       if (attempt === playAttempt && api === renderer) audioError = error instanceof Error ? error.message : "A TeachMe track could not start.";
@@ -409,9 +418,10 @@
     return bars[Math.max(0, left - 1)];
   }
 
-  function followAhead(api: AlphaTabApi, index: number, position: number, endTick: number) {
+  function followAhead(api: AlphaTabApi, index: number, position: number, endTick: number, seek: boolean) {
     if (followMode !== "regular") return;
-    const bar = api.boundsLookup?.findMasterBarByIndex(index);
+    const lookup = api.boundsLookup;
+    const bar = lookup?.findMasterBarByIndex(index);
     if (!bar) return;
     const next = api.boundsLookup?.findMasterBarByIndex(index + 1);
     const { realBounds: bounds } = bar;
@@ -423,18 +433,18 @@
       }
       return;
     }
-    const barVisible = bounds.y >= scoreHost.scrollTop && bounds.y + Math.min(bounds.h, scoreHost.clientHeight * 0.6) <= scoreHost.scrollTop + scoreHost.clientHeight;
-    const nextSystem = next && next.staffSystemBounds !== bar.staffSystemBounds ? next.realBounds : null;
-    const previewNext = nextSystem && position >= endTick - 960 && nextSystem.y > scoreHost.scrollTop + scoreHost.clientHeight * 0.8;
-    if (previewNext) {
-      if (lastFollowMeasure !== index + 1) {
-        lastFollowMeasure = index + 1;
-        scoreHost.scrollTo({ top: Math.max(0, nextSystem.y - scoreHost.clientHeight * 0.55), behavior: "smooth" });
-      }
-    } else if (!barVisible && lastFollowMeasure !== index && lastFollowMeasure !== index + 1) {
-      lastFollowMeasure = index;
-      scoreHost.scrollTo({ top: Math.max(0, bounds.y - 16), behavior: "smooth" });
-    }
+    const currentTop = bar.staffSystemBounds?.realBounds.y ?? bounds.y;
+    const range = api.playbackRange;
+    const nextBar = api.isLooping && range && endTick >= range.endTick ? undefined : barAtTick(api, endTick);
+    const nextSystem = nextBar?.start === endTick
+      ? lookup?.findMasterBarByIndex(nextBar.masterBar.index)?.staffSystemBounds
+      : undefined;
+    const scrollTop = scoreHost.scrollTop;
+    const visibleSystem = seek
+      ? lookup?.staffSystems.findLast((system) => system.realBounds.y <= scrollTop)?.realBounds.y
+      : undefined;
+    const top = systemFollow.move(currentTop, nextSystem?.realBounds.y ?? null, position, endTick, seek, scrollTop, visibleSystem ?? currentTop);
+    if (top !== null) scoreHost.scrollTop = top;
   }
 
   function showPart(part: string) {
@@ -595,6 +605,12 @@
     applyMix();
   }
 
+  function setTeachMeTiming(milliseconds: number) {
+    if (!selected || !Number.isFinite(milliseconds)) return;
+    teachMeAdvance = Math.max(-250, Math.min(250, milliseconds));
+    localStorage.setItem("sheetplayer-teachme-timing:" + selected.id, String(teachMeAdvance));
+  }
+
   async function updateSource(persist = true) {
     const active = engine;
     audioError = "";
@@ -675,9 +691,7 @@
     await sync?.dispose();
     const response = await fetch("/api/settings", { method: "DELETE" }).catch(() => undefined);
     if (!response?.ok) {
-      const storedVolume = localStorage.getItem("sheetplayer-output-volume");
-    if (storedVolume !== null && Number.isFinite(Number(storedVolume))) outputVolume = Math.max(0, Math.min(1, Number(storedVolume)));
-    startSync();
+      startSync();
       settingsError = "Could not clear your settings. Try again.";
       return;
     }
@@ -685,6 +699,9 @@
     localStorage.removeItem("sheetplayer-theme");
     localStorage.removeItem("sheetplayer-accent");
     localStorage.removeItem("sheetplayer-output-volume");
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("sheetplayer-teachme-timing:")) localStorage.removeItem(key);
+    }
     location.reload();
   }
 
@@ -923,6 +940,13 @@
               <label>Default sound <select bind:value={settings.globalAudioSource} on:change={() => updateSource()}><option value="virtual">Synthesized</option><option value="recorded">TeachMe</option></select></label>
             {/if}
           </div>
+          {#if hasStems}
+            <details class="teachme-timing">
+              <summary>TeachMe timing</summary>
+              <label>Advance (ms) <input type="number" min="-250" max="250" step="5" value={teachMeAdvance} on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} /></label>
+              <p class="muted">Positive values play TeachMe earlier. This setting applies to this score on this device.</p>
+            </details>
+          {/if}
           {#if transpose !== 0 && hasStems}<p class="muted">Transposing switches TeachMe parts to synthesized sound.</p>{/if}
           {#each tracks as track (track.index)}
             {@const name = track.name || `Part ${track.index + 1}`}
