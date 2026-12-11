@@ -886,14 +886,35 @@
   }
 
   function changeScoreZoom(direction: number) {
-    zoom = Math.max(50, Math.min(300, zoom + direction * 10));
+    zoom = Math.max(10, Math.min(300, zoom + direction * 10));
     updateDisplay();
   }
 
   function zoomScoreWithWheel(event: WheelEvent) {
+    if (!(event.target instanceof Element) || !event.target.closest(".score-frame")) return;
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     changeScoreZoom(event.deltaY < 0 ? 1 : -1);
+  }
+
+  function zoomScoreWithKeyboard(event: KeyboardEvent) {
+    if (!selected || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const target = event.target as HTMLElement | null;
+    const editingText = target?.closest('textarea, [contenteditable]:not([contenteditable=false]), input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=url], [type=tel])');
+    if (editingText) return;
+
+    const increase = event.key === "+" || event.key === "=" || event.code === "NumpadAdd";
+    const decrease = event.key === "-" || event.key === "_" || event.code === "NumpadSubtract";
+    const reset = event.key === "0" || event.code === "Numpad0";
+    if (!increase && !decrease && !reset) return;
+
+    event.preventDefault();
+    if (reset) {
+      zoom = 100;
+      updateDisplay();
+    } else {
+      changeScoreZoom(increase ? 1 : -1);
+    }
   }
 
   function transposeScore() {
@@ -1935,24 +1956,6 @@
     }
     const target = event.target as HTMLElement | null;
     const editingText = target?.closest('textarea, [contenteditable]:not([contenteditable=false]), input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=url], [type=tel])');
-    if (selected && !editingText && !target?.closest("input, select") && (event.ctrlKey || event.metaKey)) {
-      if (event.key === "+" || event.key === "=") {
-        event.preventDefault();
-        changeScoreZoom(1);
-        return;
-      }
-      if (event.key === "-" || event.key === "_") {
-        event.preventDefault();
-        changeScoreZoom(-1);
-        return;
-      }
-      if (event.key === "0") {
-        event.preventDefault();
-        zoom = 100;
-        updateDisplay();
-        return;
-      }
-    }
     const binding = shortcutFromEvent(event, heldKey);
     if (!binding) return;
     if (editingText || (binding !== "Space" && target?.closest("input, select"))) return;
@@ -2028,7 +2031,8 @@
   <meta name="theme-color" content={themeColors[activeTheme]} />
 </svelte:head>
 
-<svelte:window on:popstate={scoreBackStep} on:pointerdown={rearmScoreBackStep} on:keydown={rearmScoreBackStep} on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
+<svelte:window on:popstate={scoreBackStep} on:pointerdown={rearmScoreBackStep} on:wheel|capture|nonpassive={zoomScoreWithWheel}
+  on:keydown|capture={zoomScoreWithKeyboard} on:keydown={rearmScoreBackStep} on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
 <svelte:document on:visibilitychange={watchListeningPosition} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
 <div class="app" class:score-view={selected} class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
@@ -2332,7 +2336,6 @@
       {/if}
       <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
         <div class="notation" class:horizontal-notation={horizontal || followMode === "smooth"}
-          on:wheel|nonpassive={zoomScoreWithWheel}
           use:invertNotation={invertScore} bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
         {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
       </div>

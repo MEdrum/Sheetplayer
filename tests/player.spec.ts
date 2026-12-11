@@ -115,10 +115,19 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   const score = page.getByLabel("Sheet music", { exact: true });
   const surface = score.locator(".at-surface");
   const initialSurface = (await surface.boundingBox())!;
+  const initialViewport = await page.evaluate(() => window.innerWidth);
   await expect(page.getByRole("button", { name: "Go", exact: true })).toBeVisible();
   await expect(page.getByLabel("Follow")).toBeVisible();
   await page.keyboard.press("Control+Equal");
   await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(initialSurface.width);
+  expect(await page.evaluate(() => window.innerWidth)).toBe(initialViewport);
+  await page.keyboard.press("Control+Minus");
+  await expect.poll(async () => (await surface.boundingBox())!.width).toBeCloseTo(initialSurface.width, -1);
+  expect(await page.evaluate(() => window.innerWidth)).toBe(initialViewport);
+  for (let step = 0; step < 12; step++) await page.keyboard.press("Control+Minus");
+  const zoomedOutSurface = (await surface.boundingBox())!;
+  expect(zoomedOutSurface.width).toBeLessThan(initialSurface.width);
+  expect(await page.evaluate(() => window.innerWidth)).toBe(initialViewport);
   await page.keyboard.press("Control+0");
   await expect(page.getByLabel("Show")).toBeVisible();
   await page.getByLabel("Follow").selectOption("off");
@@ -134,6 +143,7 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
     deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true
   })));
   await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(beforeWheelZoom);
+  expect(await page.evaluate(() => window.innerWidth)).toBe(initialViewport);
   await page.keyboard.press("Control+0");
   await page.getByLabel("Follow").selectOption("regular");
   for (const label of ["Metronome", "Continuous staff"]) {
