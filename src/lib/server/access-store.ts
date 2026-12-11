@@ -102,11 +102,27 @@ export class AccessStore {
       CREATE TABLE IF NOT EXISTS admin_config (id INTEGER PRIMARY KEY CHECK (id = 1), password_hash TEXT);
       CREATE TABLE IF NOT EXISTS admin_devices (token_hash TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS admin_device_links (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS midi_voice_assignments (
+        score_id TEXT PRIMARY KEY, track_names TEXT NOT NULL, assignments TEXT NOT NULL
+      );
     `);
     if (!this.db.prepare("SELECT 1 FROM admin_config WHERE id = 1").get()) {
       const passwordHash = initialAdminPassword ? this.encodeAdminPassword(initialAdminPassword) : null;
       this.db.prepare("INSERT OR IGNORE INTO admin_config VALUES (1, ?)").run(passwordHash);
     }
+  }
+
+  getMidiVoices(scoreId: string): { trackNames: string[]; assignments: Record<number, string> } | null {
+    const row = this.db.prepare("SELECT track_names, assignments FROM midi_voice_assignments WHERE score_id = ?")
+      .get(scoreId) as { track_names: string; assignments: string } | undefined;
+    return row ? { trackNames: JSON.parse(row.track_names), assignments: JSON.parse(row.assignments) } : null;
+  }
+
+  saveMidiVoices(scoreId: string, trackNames: string[], assignments: Record<number, string>): void {
+    this.db.prepare(`
+      INSERT INTO midi_voice_assignments VALUES (?, ?, ?)
+      ON CONFLICT(score_id) DO UPDATE SET track_names = excluded.track_names, assignments = excluded.assignments
+    `).run(scoreId, JSON.stringify(trackNames), JSON.stringify(assignments));
   }
 
   private adminPasswordHash(): string | null {

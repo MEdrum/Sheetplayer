@@ -865,6 +865,9 @@ test("chooses loop boundaries directly on the notation", async ({ page }, testIn
   await expect(page.locator(".picked-measure")).toHaveCount(1);
   await selectNote(1);
   await expect(page.locator(".outside-loop")).toHaveCount(1);
+  await expect(page.locator(".inside-loop")).toHaveCount(2);
+  await expect(page.locator(".loop-marker-start")).toHaveText("Loop start");
+  await expect(page.locator(".loop-marker-end")).toHaveText("Loop end");
   await expect(loop).toHaveCSS("background-color", "rgb(92, 36, 131)");
   await page.getByRole("button", { name: "Play", exact: true }).click();
   await expect.poll(async () => page.getByLabel("Sheet music", { exact: true }).evaluate((host) => {

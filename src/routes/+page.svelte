@@ -14,7 +14,7 @@
   import Icon from "$lib/components/Icon.svelte";
   import ShortcutBadge from "$lib/components/ShortcutBadge.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
-  import { midiVoiceLabel, selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
+  import { loopBoundaryX, midiVoiceLabel, selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
 
   export let data: PageData;
 
@@ -101,6 +101,7 @@
   let loopStartTick: number | null = null;
   let loopEndTick: number | null = null;
   let loopLeadIn: synth.PlaybackRange | null = null;
+  let visibleLoopRange: synth.PlaybackRange | null = null;
   let measureCount = 0;
   let loopError = "";
   let pickLoop: "start" | "end" | null = null;
@@ -166,12 +167,25 @@
 
   const title = (score: Score) => score.name.replace(/\.[^.]+$/, "");
   const trackKey = (track: model.Track) => voiceId(track.name, track.index);
+  let personalMidiVoices: Record<number, string> = {};
+  let sharedMidiVoices: Record<number, string> = {};
   let midiVoiceAssignments: Record<number, string> = {};
+  let canPublishMidiVoices = false;
+  let publishingMidiVoices = false;
+  let midiVoiceMessage = "";
   const singingLabel = (track: model.Track) => selected?.format === "midi"
     ? midiVoiceAssignments[track.index] ?? midiVoiceLabel(track.name)
     : track.name;
   const singingFamily = (track: model.Track) => voiceId(singingLabel(track), track.index).split("-")[0];
   const voiceLabel = (voice: string) => voice[0].toUpperCase() + voice.slice(1);
+  function displayTrackName(track: model.Track, assignments: Record<number, string>) {
+    if (selected?.format === "midi") {
+      const name = assignments[track.index] ?? midiVoiceLabel(track.name);
+      const id = voiceId(name, track.index);
+      if (!id.startsWith("track-")) return voiceLabel(id.replace("-", " "));
+    }
+    return track.name || `Part ${track.index + 1}`;
+  }
   const preference = (track: model.Track) => `${selected?.id}:${track.index}:${trackKey(track)}`;
 
   function sourceFor(track: model.Track): AudioSource {
@@ -290,6 +304,7 @@
         selected = null;
         ready = playing = preparing = loop = false;
         loopLeadIn = null;
+        visibleLoopRange = null;
         tracks = [];
         closeScorePanels();
       }
@@ -364,14 +379,17 @@
     const controller = new AbortController();
     request = controller;
     selected = score;
-    midiVoiceAssignments = {};
+    personalMidiVoices = sharedMidiVoices = midiVoiceAssignments = {};
+    canPublishMidiVoices = publishingMidiVoices = false;
+    midiVoiceMessage = "";
     if (score.format === "midi") {
       try {
         const saved = JSON.parse(localStorage.getItem("sheetplayer-midi-voices:" + score.id) ?? "{}");
-        midiVoiceAssignments = Object.fromEntries(Object.entries(saved)
+        personalMidiVoices = Object.fromEntries(Object.entries(saved)
           .filter((entry): entry is [string, string] =>
-            entry[1] === "" || singingVoices.some((family) => family === entry[1])));
+            entry[1] === "" || entry[1] === "auto" || singingVoices.some((family) => family === entry[1])));
       } catch { /* Use the imported track labels if saved assignments are unreadable. */ }
+      updateMidiVoiceAssignments();
     }
     teachMeAdvance = Number(localStorage.getItem("sheetplayer-teachme-timing:" + score.id)) || 0;
     voiceAction = null;
@@ -382,6 +400,7 @@
     pickLoop = null;
     loopStartTick = loopEndTick = null;
     loopLeadIn = null;
+    visibleLoopRange = null;
     scoreLoading = true;
     scoreError = audioError = loopError = openNotice = "";
     ready = playing = preparing = loop = false;
@@ -440,26 +459,17 @@
         }
       };
       api.customCursorHandler = cursor;
-      api.playbackRangeHighlightChanged.on(({ startBeatBounds, highlightBlocks }) => {
-        const start = startBeatBounds?.barBounds.masterBarBounds.staffSystemBounds?.index;
-        if (controller.signal.aborted || start === undefined || !highlightBlocks?.length) return;
-        const blocks = scoreHost.querySelectorAll<HTMLElement>(".at-selection > div");
-        blocks.forEach((element, index) => {
-          const bounds = api.boundsLookup?.staffSystems[start + index]?.bars[0]?.lineAlignedBounds;
-          const block = highlightBlocks[index];
-          if (!bounds || !block) return;
-          Object.assign(element.style, {
-            transform: "none", left: block.x + "px", top: bounds.y + "px", width: block.w + "px", height: bounds.h + "px"
-          });
-        });
-      });
       followObserver = new ResizeObserver(() => {
+        if (controller.signal.aborted) return;
+        alignScoreCursors();
         if (followMode === "smooth" && updateFollowOffset() && api.score) {
           api.updateSettings();
           api.render();
         }
       });
       followObserver.observe(scoreHost);
+      const surface = scoreHost.querySelector(".at-surface");
+      if (surface) followObserver.observe(surface);
       updateFollowOffset();
       scoreHost.addEventListener("click", (event) => {
         if (event.button !== 0) return;
@@ -500,8 +510,9 @@
       });
       api.postRenderFinished.on(() => {
         if (!controller.signal.aborted) {
+          alignScoreCursors();
           paintStaffHighlights(api);
-          paintLoop(api, loop, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
+          paintLoop(api, visibleLoopRange, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
         }
       });
       api.playerReady.on(() => {
@@ -556,6 +567,7 @@
         if (!controller.signal.aborted && !playbackRange) {
           loop = false;
           loopLeadIn = null;
+          visibleLoopRange = null;
           api.isLooping = false;
         }
       });
@@ -563,6 +575,7 @@
         if (!controller.signal.aborted && !backgroundListening) finishLoopLeadIn(api);
       });
       tracks = parsed.tracks;
+      if (score.format === "midi") void loadSharedMidiVoices(score, parsed.tracks, controller.signal);
       measureCount = parsed.masterBars.length;
       loopStart = jumpMeasure = 1;
       loopEnd = Math.min(4, measureCount);
@@ -938,26 +951,63 @@
     if (layer.childElementCount) surface.append(layer);
   }
 
-  $: if (renderer) paintLoop(renderer, loop, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
+  function alignScoreCursors() {
+    const surface = scoreHost?.querySelector<HTMLElement>(".at-surface");
+    const cursors = scoreHost?.querySelector<HTMLElement>(".at-cursors");
+    if (!surface || !cursors) return;
+    // The absolute cursor layer and the in-flow score use different flex
+    // alignment when the score is taller than the viewport.
+    cursors.style.top = surface.offsetTop + "px";
+    cursors.style.left = surface.offsetLeft + "px";
+  }
 
-  function paintLoop(api: AlphaTabApi, active: boolean, start: number, end: number, picked: number | null) {
+  $: if (renderer) paintLoop(renderer, visibleLoopRange, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
+
+  function paintLoop(api: AlphaTabApi, range: synth.PlaybackRange | null, start: number, end: number, picked: number | null) {
     const surface = scoreHost.querySelector(".at-surface");
     if (!surface) return;
     surface.querySelector(".score-loop-overlay")?.remove();
-    if (!api.boundsLookup || (!active && picked === null)) return;
+    const cache = api.tickCache;
+    const score = api.score;
+    if (!api.boundsLookup || !score || !cache || (!range && picked === null)) return;
     const layer = document.createElement("div");
     layer.className = "score-loop-overlay";
     layer.setAttribute("aria-hidden", "true");
+    function mark(kind: string, left: number, y: number, width: number, h: number, label?: string) {
+      const element = document.createElement("div");
+      element.className = kind;
+      Object.assign(element.style, { left: left + "px", top: y + "px", width: width + "px", height: h + "px" });
+      if (label) {
+        const caption = document.createElement("span");
+        caption.textContent = label;
+        element.append(caption);
+      }
+      layer.append(element);
+    }
     for (const system of api.boundsLookup.staffSystems) {
       for (const bar of system.bars) {
         const measure = bar.index + 1;
-        const selected = measure === picked;
-        if (!selected && (!active || (measure >= start && measure <= end))) continue;
-        const mark = document.createElement("div");
-        mark.className = selected ? "picked-measure" : "outside-loop";
         const { x, y, w, h } = bar.lineAlignedBounds;
-        Object.assign(mark.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
-        layer.append(mark);
+        if (range) {
+          if (measure < start || measure > end) {
+            mark("outside-loop", x, y, w, h);
+          } else {
+            const playback = cache.getMasterBar(score.masterBars[bar.index]);
+            const beats = bar.bars[0]?.beats ?? [];
+            const anchors = beats.map((beat) => ({
+              tick: playback.start + (cache.getRelativeBeatPlaybackRange(beat.beat)?.startTick ?? beat.beat.playbackStart),
+              x: beat.onNotesX
+            }));
+            const left = measure === start ? loopBoundaryX(range.startTick, playback, x, x + w, anchors) : x;
+            const right = measure === end ? loopBoundaryX(range.endTick, playback, x, x + w, anchors) : x + w;
+            if (left > x) mark("outside-loop", x, y, left - x, h);
+            if (right < x + w) mark("outside-loop", right, y, x + w - right, h);
+            if (right > left) mark("inside-loop", left, y, right - left, h);
+            if (measure === start) mark("loop-marker loop-marker-start", left, y, 0, h, "Loop start");
+            if (measure === end) mark("loop-marker loop-marker-end", right, y, 0, h, "Loop end");
+          }
+        }
+        if (measure === picked) mark("picked-measure", x, y, w, h);
       }
     }
     surface.append(layer);
@@ -1075,12 +1125,60 @@
 
   function assignMidiVoice(track: model.Track, voice: string) {
     if (selected?.format !== "midi") return;
-    const assignments = { ...midiVoiceAssignments };
-    if (voice === "auto") delete assignments[track.index];
+    const assignments = { ...personalMidiVoices };
+    if (voice === "default") delete assignments[track.index];
     else assignments[track.index] = voice;
-    midiVoiceAssignments = assignments;
+    personalMidiVoices = assignments;
     localStorage.setItem("sheetplayer-midi-voices:" + selected.id, JSON.stringify(assignments));
+    updateMidiVoiceAssignments();
+  }
+
+  function updateMidiVoiceAssignments() {
+    midiVoiceAssignments = Object.fromEntries(Object.entries({ ...sharedMidiVoices, ...personalMidiVoices })
+      .filter(([, voice]) => voice !== "auto"));
     if (renderer) paintStaffHighlights(renderer);
+  }
+
+  async function loadSharedMidiVoices(score: Score, scoreTracks: readonly model.Track[], signal: AbortSignal) {
+    try {
+      const response = await fetch(`/api/scores/${score.id}/midi-voices`, { signal });
+      if (!response.ok) return;
+      const { shared, canPublish } = await response.json();
+      if (signal.aborted) return;
+      canPublishMidiVoices = canPublish;
+      if (shared && JSON.stringify(shared.trackNames) === JSON.stringify(scoreTracks.map((track) => track.name))) {
+        sharedMidiVoices = shared.assignments;
+        updateMidiVoiceAssignments();
+      }
+    } catch { /* Personal MIDI assignments are still available. */ }
+  }
+
+  async function publishMidiVoices() {
+    const score = selected;
+    const signal = request?.signal;
+    if (!score || !signal || !canPublishMidiVoices || publishingMidiVoices) return;
+    const assignments = Object.fromEntries(tracks.flatMap(({ index }) =>
+      midiVoiceAssignments[index] === undefined ? [] : [[index, midiVoiceAssignments[index]]]));
+    publishingMidiVoices = true;
+    midiVoiceMessage = "";
+    try {
+      const response = await fetch(`/api/scores/${score.id}/midi-voices`, {
+        method: "PUT", signal, headers: { "content-type": "application/json" },
+        body: JSON.stringify({ trackNames: tracks.map((track) => track.name), assignments })
+      });
+      if (!response.ok) throw new Error("Could not publish the voice assignments.");
+      if (signal.aborted) return;
+      sharedMidiVoices = assignments;
+      midiVoiceMessage = "Voice assignments published for everyone who can open this score.";
+    } catch (error) {
+      if (!signal.aborted) midiVoiceMessage = error instanceof Error ? error.message : "Could not publish the voice assignments.";
+    } finally {
+      if (!signal.aborted) publishingMidiVoices = false;
+    }
+  }
+
+  function previewMidiTrack(track: model.Track) {
+    if (renderer) playPitchReferences(firstVoicePitches([track], renderer));
   }
 
   function showPart(part: string) {
@@ -1119,6 +1217,7 @@
     // AlphaTab seeks to the range start on assignment. A one-time range lets
     // the first pass start at the playhead before adopting the edited in point.
     loopLeadIn = firstPass === range ? null : range;
+    visibleLoopRange = range;
     api.playbackRange = firstPass;
     api.isLooping = true;
     loop = true;
@@ -1213,6 +1312,7 @@
   function clearLoop() {
     setPicking(null);
     loopLeadIn = null;
+    visibleLoopRange = null;
     if (renderer) {
       renderer.isLooping = false;
       renderer.playbackRange = null;
@@ -1829,7 +1929,7 @@
       <div class="toolbar" role="group" aria-label="Individual parts">
         {#each tracks as track, index (track.index)}
           <button type="button" aria-pressed={voiceDraft.has(track.index)} on:click={() => toggleVoiceDraft([track.index])}>
-            {track.name || "Part " + (track.index + 1)}
+            {displayTrackName(track, midiVoiceAssignments)}
             <ShortcutBadge binding={chooserDigits[index] ?? ""} />
           </button>
         {/each}
@@ -2069,19 +2169,28 @@
           {#if selected.format === "midi"}
             <details>
               <summary>Assign MIDI voices</summary>
-              <div class="toolbar">
+              <div class="midi-voice-assignments">
                 {#each tracks as track (track.index)}
-                  <label>Track {track.index + 1}{track.name ? " · " + track.name : ""}
-                    <select value={midiVoiceAssignments[track.index] ?? "auto"} on:change={(event) => assignMidiVoice(track, event.currentTarget.value)}>
-                      <option value="auto">Automatic</option>
-                      <option value="">Exclude from singing parts</option>
-                      {#each singingVoices as voice}
-                        <option value={voice}>{voiceLabel(voice)}</option>
-                      {/each}
-                    </select>
-                  </label>
+                  {@const shared = sharedMidiVoices[track.index]}
+                  <div class="toolbar">
+                    <label>Track {track.index + 1}{track.name ? " · " + track.name : ""}
+                      <select value={personalMidiVoices[track.index] ?? "default"} on:change={(event) => assignMidiVoice(track, event.currentTarget.value)}>
+                        <option value="default">{shared === undefined ? "Automatic" : shared ? `Shared: ${voiceLabel(shared)}` : "Shared: Excluded"}</option>
+                        {#if shared !== undefined || personalMidiVoices[track.index] === "auto"}<option value="auto">Use imported name</option>{/if}
+                        <option value="">Exclude from singing parts</option>
+                        {#each singingVoices as voice}
+                          <option value={voice}>{voiceLabel(voice)}</option>
+                        {/each}
+                      </select>
+                    </label>
+                    <button type="button" aria-label={`Preview track ${track.index + 1}`} on:click={() => previewMidiTrack(track)}>Preview pitch</button>
+                  </div>
                 {/each}
               </div>
+              {#if canPublishMidiVoices}
+                <button type="button" disabled={publishingMidiVoices} on:click={publishMidiVoices}>Publish shared voice names</button>
+                {#if midiVoiceMessage}<p role="status">{midiVoiceMessage}</p>{/if}
+              {/if}
             </details>
           {/if}
           <div class="toolbar voice-shortcut-actions">
@@ -2106,7 +2215,7 @@
           {/if}
           {#if transpose !== 0 && hasStems}<p class="muted">Transposing switches TeachMe parts to synthesized sound.</p>{/if}
           {#each tracks as track (track.index)}
-            {@const name = track.name || `Part ${track.index + 1}`}
+            {@const name = displayTrackName(track, midiVoiceAssignments)}
             {@const key = preference(track)}
             <div class="voice-row">
               <strong>{name}</strong>
@@ -2127,7 +2236,7 @@
       <div class="toolbar score-tools">
         <label>Show <select value={notationPart} disabled={!tracks.length} on:change={(event) => showPart(event.currentTarget.value)}>
           <option value="all">All parts</option>
-          {#each tracks as track}<option value={String(track.index)}>{track.name || `Part ${track.index + 1}`}</option>{/each}
+          {#each tracks as track}<option value={String(track.index)}>{displayTrackName(track, midiVoiceAssignments)}</option>{/each}
         </select></label>
         <label>Follow <select data-field="follow" bind:value={followMode} on:change={setFollow}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label> <ShortcutBadge binding={shortcutFor("follow", overrides)} />
         <button type="button" bind:this={scoreViewToggle} aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view <ShortcutBadge binding={shortcutFor("view", overrides)} /></button>

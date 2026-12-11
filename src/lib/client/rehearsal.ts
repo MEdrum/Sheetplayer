@@ -17,6 +17,20 @@ export function midiVoiceLabel(name: string): string {
   return name.slice(name.lastIndexOf(",") + 1).trim();
 }
 
+export function loopBoundaryX(tick: number, bar: { start: number; end: number }, left: number, right: number,
+  beats: readonly { tick: number; x: number }[]): number {
+  if (tick <= bar.start) return left;
+  if (tick >= bar.end) return right;
+  let before = { tick: bar.start, x: left };
+  let after = { tick: bar.end, x: right };
+  for (const beat of beats) {
+    if (beat.tick <= tick && beat.tick >= before.tick) before = beat;
+    if (beat.tick > tick && beat.tick < after.tick) after = beat;
+  }
+  const position = before.x + (after.x - before.x) * (tick - before.tick) / (after.tick - before.tick);
+  return Math.max(left, Math.min(right, position));
+}
+
 export function selectionRange(
   bars: readonly { start: number; end: number }[], first: number, last: number
 ): { startTick: number; endTick: number } | null {
