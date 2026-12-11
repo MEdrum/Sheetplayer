@@ -241,6 +241,7 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
   height: 100%;
   overflow: auto;
   overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
   color: #000;
   background: #fffbf1;
   color-scheme: light;

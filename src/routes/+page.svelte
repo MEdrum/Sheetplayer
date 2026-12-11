@@ -94,6 +94,8 @@
   let duration = 0;
   let speed = settings.tempo / 100;
   let zoom = 100;
+  let pinchStartDistance = 0;
+  let pinchStartZoom = 100;
   let followMode: "off" | "regular" | "smooth" = "smooth";
   let shortcutsOpen = false;
   let showShortcutSymbols = true;
@@ -895,6 +897,30 @@
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     changeScoreZoom(event.deltaY < 0 ? 1 : -1);
+  }
+
+  function touchDistance(touches: TouchList) {
+    return Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+  }
+
+  function startScorePinch(event: TouchEvent) {
+    if (event.touches.length !== 2) return;
+    pinchStartDistance = touchDistance(event.touches);
+    pinchStartZoom = zoom;
+  }
+
+  function zoomScoreWithPinch(event: TouchEvent) {
+    if (event.touches.length !== 2 || !pinchStartDistance) return;
+    event.preventDefault();
+    const scaledZoom = pinchStartZoom * touchDistance(event.touches) / pinchStartDistance;
+    const nextZoom = Math.max(10, Math.min(300, Math.round(scaledZoom / 5) * 5));
+    if (nextZoom === zoom) return;
+    zoom = nextZoom;
+    updateDisplay();
+  }
+
+  function endScorePinch(event: TouchEvent) {
+    if (event.touches.length < 2) pinchStartDistance = 0;
   }
 
   function zoomScoreWithKeyboard(event: KeyboardEvent) {
@@ -2336,7 +2362,9 @@
       {/if}
       <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
         <div class="notation" class:horizontal-notation={horizontal || followMode === "smooth"}
-          use:invertNotation={invertScore} bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
+          on:touchstart={startScorePinch} on:touchmove|nonpassive={zoomScoreWithPinch}
+          on:touchend={endScorePinch} on:touchcancel={endScorePinch}
+          use:invertNotation={invertScore} bind:this={scoreHost} role="region" aria-label="Sheet music" aria-busy={scoreLoading}></div>
         {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
       </div>
       {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}

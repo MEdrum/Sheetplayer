@@ -178,6 +178,36 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
+test("pinches to zoom only the score on mobile", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile");
+  await catalog(page);
+  await page.goto("/?score=warmup");
+  const score = page.getByLabel("Sheet music", { exact: true });
+  const surface = score.locator(".at-surface");
+  await expect(surface).toBeVisible({ timeout: 15000 });
+  const bounds = (await score.boundingBox())!;
+  const centerX = bounds.x + bounds.width / 2;
+  const centerY = bounds.y + bounds.height / 2;
+  const browserScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
+  const touchPoints = (distance: number) => [
+    { x: centerX - distance / 2, y: centerY, id: 1 },
+    { x: centerX + distance / 2, y: centerY, id: 2 }
+  ];
+  const cdp = await page.context().newCDPSession(page);
+  const initialWidth = (await surface.boundingBox())!.width;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touchPoints(60) });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touchPoints(100) });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(initialWidth);
+  expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(browserScale);
+  const zoomedInWidth = (await surface.boundingBox())!.width;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touchPoints(100) });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touchPoints(40) });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect.poll(async () => (await surface.boundingBox())!.width).toBeLessThan(zoomedInWidth);
+  expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(browserScale);
+});
+
 test("keeps Space on playback, exposes button shortcuts and remembers follow in the tab", async ({ page }) => {
   await catalog(page);
   await page.goto("/?score=warmup");
