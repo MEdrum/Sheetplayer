@@ -55,6 +55,17 @@
   const voiceKeys: Record<string, string> = { soprano: "s", mezzo: "m", alto: "a", tenor: "t", bass: "b" };
   const chooserDigits = "1234567890";
   let outputVolume = 0.75;
+  let faderDrag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startValue: number;
+    axis: "x" | "y" | null;
+    input: HTMLInputElement;
+    scrollArea: HTMLElement;
+    startScrollLeft: number;
+    onValue: (value: number) => void;
+  } | null = null;
   let teachMeAdvance = 0;
   let scoreHost: HTMLDivElement;
   let player: HTMLElement;
@@ -1509,6 +1520,51 @@
     applyMix();
   }
 
+  function startFaderDrag(event: PointerEvent, onValue: (value: number) => void) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const handle = event.currentTarget as HTMLElement;
+    const input = handle.querySelector<HTMLInputElement>('input[type="range"]');
+    const scrollArea = handle.closest<HTMLElement>(".voice-strips");
+    if (!input || !scrollArea) return;
+    faderDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startValue: Number(input.value),
+      axis: null,
+      input,
+      scrollArea,
+      startScrollLeft: scrollArea.scrollLeft,
+      onValue
+    };
+    handle.setPointerCapture(event.pointerId);
+  }
+
+  function moveFaderDrag(event: PointerEvent) {
+    const drag = faderDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const deltaX = event.clientX - drag.startX;
+    const deltaY = event.clientY - drag.startY;
+    if (!drag.axis) {
+      if (Math.max(Math.abs(deltaX), Math.abs(deltaY)) < 5) return;
+      drag.axis = Math.abs(deltaX) > Math.abs(deltaY) ? "x" : "y";
+    }
+    if (drag.axis === "x") {
+      if (event.pointerType !== "touch") drag.scrollArea.scrollLeft = drag.startScrollLeft - deltaX;
+      return;
+    }
+    const bounds = drag.input.getBoundingClientRect();
+    const step = Number(drag.input.step) || 0.05;
+    const min = Number(drag.input.min) || 0;
+    const max = Number(drag.input.max) || 1;
+    const value = drag.startValue - deltaY / bounds.height;
+    drag.onValue(Math.max(min, Math.min(max, Math.round(value / step) * step)));
+  }
+
+  function stopFaderDrag(event: PointerEvent) {
+    if (faderDrag?.pointerId === event.pointerId) faderDrag = null;
+  }
+
   function setTeachMeTiming(milliseconds: number) {
     if (!selected || !Number.isFinite(milliseconds)) return;
     teachMeAdvance = Math.max(-250, Math.min(250, milliseconds));
@@ -2258,7 +2314,6 @@
             {/each}
           </div>
           <div class="mixer-head">
-            <label>Output volume <input type="range" min="0" max="1" step="0.05" value={outputVolume} on:input={(event) => setOutputVolume(event.currentTarget.valueAsNumber)} /></label>
             {#if hasStems}
               <label>Default sound <select bind:value={settings.globalAudioSource} on:change={() => updateSource()}><option value="virtual">Synthesized</option><option value="recorded">TeachMe</option></select></label>
             {/if}
@@ -2281,12 +2336,13 @@
                   <button type="button" class="midi-track-label" aria-haspopup="dialog"
                     aria-label={`Edit track ${track.index + 1}: ${name}`} title={name} on:click={() => editMidiTrack(track)}>
                     <span>{classification ? compactMidiTrackLabel(classification) : name}</span>
-                    <Icon name="edit" />
                   </button>
                 {:else}
                   <strong>{name}</strong>
                 {/if}
-                <label class="voice-volume"><span class="sr-only">{name} volume</span><input type="range" aria-orientation="vertical" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} /></label>
+                <div class="voice-volume" role="group" aria-label={`${name} volume control`} on:pointerdown={(event) => startFaderDrag(event, (level) => volumeFor(track, level))} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
+                  <input type="range" aria-label={`${name} volume`} aria-orientation="vertical" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} />
+                </div>
                 <div class="voice-strip-actions">
                   <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
                   <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
@@ -2299,6 +2355,12 @@
                 </select></label>
               </div>
             {/each}
+            <div class="voice-strip output-strip">
+              <strong>Output</strong>
+              <div class="voice-volume" role="group" aria-label="Output volume control" on:pointerdown={(event) => startFaderDrag(event, setOutputVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
+                <input type="range" aria-label="Output volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={outputVolume} on:input={(event) => setOutputVolume(event.currentTarget.valueAsNumber)} />
+              </div>
+            </div>
           </div>
         </section>
       {/if}

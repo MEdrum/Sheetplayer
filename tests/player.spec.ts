@@ -533,11 +533,16 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   await expect(mixer).toBeEnabled({ timeout: 16000 });
   await mixer.click();
   const panel = page.getByRole("region", { name: "Voice mixer" });
-  const strips = panel.locator(".voice-strip");
+  const strips = panel.locator(".voice-strip:not(.output-strip)");
   await expect(strips).toHaveCount(2);
+  const outputStrip = panel.locator(".output-strip");
+  await expect(outputStrip).toHaveCount(1);
+  await expect(outputStrip.getByRole("slider", { name: "Output volume" })).toBeVisible();
   const firstStrip = await strips.first().boundingBox();
   const secondStrip = await strips.last().boundingBox();
+  const outputBounds = (await outputStrip.boundingBox())!;
   expect(secondStrip!.x).toBeGreaterThan(firstStrip!.x);
+  expect(outputBounds.x).toBeGreaterThan(secondStrip!.x);
   expect(secondStrip!.y).toBeCloseTo(firstStrip!.y);
   const fader = strips.first().getByRole("slider");
   const faderBounds = (await fader.boundingBox())!;
@@ -548,17 +553,28 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   expect(faderBounds.height).toBeGreaterThan(faderBounds.width);
   expect(controlsBounds.y).toBeGreaterThan(faderBounds.y + faderBounds.height);
   expect(sourceBounds.y).toBeGreaterThan(controlsBounds.y);
+  const scrollArea = panel.locator(".voice-strips");
+  await scrollArea.evaluate((element) => { element.style.width = "120px"; });
+  const originalLevel = await fader.inputValue();
+  const faderHandle = (await strips.first().locator(".voice-volume").boundingBox())!;
+  await page.mouse.move(faderHandle.x + faderHandle.width / 2, faderHandle.y + faderHandle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(faderHandle.x + faderHandle.width / 2 - 40, faderHandle.y + faderHandle.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(fader).toHaveValue(originalLevel);
+  expect(await scrollArea.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
   await fader.press("Home");
   await fader.press("ArrowUp");
   await expect(fader).toHaveValue("0.05");
   const viewport = page.viewportSize()!;
   if (viewport.width <= 525) {
     const bounds = (await panel.boundingBox())!;
-    expect(bounds.width).toBeLessThan(viewport.width * 0.75);
+    expect(bounds.width).toBeCloseTo(viewport.width, 0);
     expect(bounds.height).toBeLessThan(viewport.height * 0.40);
   }
   const edit = page.getByRole("button", { name: /^Edit track 1:/ });
   await expect(edit).toHaveText("Sop.");
+  await expect(edit.locator("svg")).toHaveCount(0);
   await edit.click();
   const dialog = page.getByRole("dialog", { name: "Edit MIDI track" });
   await expect(dialog).toBeVisible();
