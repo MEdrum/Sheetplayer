@@ -9,7 +9,7 @@ RUN npm run build
 FROM node:24-trixie-slim AS runtime
 ARG TARGETARCH
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
-ENV DATA_DIR=/app/data MUSESCORE_BIN=/opt/musescore/AppRun
+ENV DATA_DIR=/app/data MUSESCORE_BIN=/opt/musescore/AppRun GDOWN_BIN=/opt/gdown/bin/gdown
 WORKDIR /app
 
 RUN apt-get update \
@@ -17,7 +17,9 @@ RUN apt-get update \
     ca-certificates curl fonts-dejavu-core libasound2t64 libdbus-1-3 libegl1 libfontconfig1 \
     libfreetype6 libgl1 libglib2.0-0t64 libnss3 libsm6 libx11-xcb1 libxcb-cursor0 \
     libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 \
-    libxkbcommon-x11-0 xvfb \
+    libxkbcommon-x11-0 python3-venv xvfb \
+  && python3 -m venv /opt/gdown \
+  && /opt/gdown/bin/pip install --no-cache-dir gdown==6.5.2 \
   && case "$TARGETARCH" in \
        amd64) arch=x86_64; sha=afd44bd4917225b6ec6e7030ed2e9085250ac5f33e5ff617d7f9cdab7b4d5979 ;; \
        arm64) arch=aarch64; sha=384b02f16147eb1dcdf7f75fd41f6dbee8faaa1cd7aa0d2b9e396e1b6b204eba ;; \

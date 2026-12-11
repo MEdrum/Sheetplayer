@@ -30,9 +30,8 @@ export async function refreshCatalog(): Promise<void> {
         try {
           const driveLink = googleDriveLink(new URL(source.url));
           const timeout = Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000);
-          if (driveLink && !env.GOOGLE_DRIVE_API_KEY) throw new Error("GOOGLE_DRIVE_API_KEY is required for Google Drive shares.");
           const scores = driveLink
-            ? await fetchDriveCatalog(driveLink, env.GOOGLE_DRIVE_API_KEY!, timeout, source.id)
+            ? await fetchDriveCatalog(driveLink, env.GDOWN_BIN || "gdown", Number(env.GOOGLE_DRIVE_TIMEOUT_MS || 60_000), source.id)
             : await fetchCatalog(source.url, timeout, source.mapping, source.id === "legacy-public" ? undefined : source.id);
           return {
             id: source.id,

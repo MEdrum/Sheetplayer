@@ -28,7 +28,7 @@ You can set a password from the same panel. With a password set, any browser can
 
 Administrators can create choir groups, assign Nextcloud or Google Drive shares to those groups, and issue reusable invitations with theme colors and an optional expiry. Opening an invitation adds the selected groups to the visitor’s synced settings profile. Share invitation URLs only with their intended choir.
 
-To add a Google Drive link, enable the Google Drive API in your Google Cloud project, configure `GOOGLE_DRIVE_API_KEY` on the server, and restart Sheetplayer. In **Admin → Score shares**, paste an “Anyone with the link” folder or file URL and select the choirs that should see it in Sheetplayer. Folders include supported files in subfolders. MIDI files appear as downloads. The link still follows its sharing permissions on Google Drive.
+In **Admin → Score shares**, paste an “Anyone with the link” Google Drive folder or file URL and select the choirs that should see it in Sheetplayer. Folders include supported files in subfolders. MIDI files appear as downloads. Sheetplayer uses gdown without Google credentials. Rebuild the Docker image to install gdown automatically. For a native install, install `gdown==6.5.2` and make it available on `PATH` or set `GDOWN_BIN`. The Drive link must work while signed out of Google.
 
 ## Rehearsing a score
 
@@ -87,7 +87,8 @@ For a host installation, run `npm ci && npm run build` and start `node build` wi
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXTCLOUD_SHARE_URL` | Unset | Read-only Nextcloud share and optional folder |
-| `GOOGLE_DRIVE_API_KEY` | Unset | Server-side Google Drive API key for public folder and file shares |
+| `GDOWN_BIN` | `gdown` | gdown executable for public Google Drive shares |
+| `GOOGLE_DRIVE_TIMEOUT_MS` | `60000` | Time limit per Google Drive listing or download |
 | `NEXTCLOUD_AUDIO_MAP` | Empty | JSON overrides for TeachMe stems |
 | `NEXTCLOUD_POLL_MS` | `300000` | Catalog refresh interval |
 | `NEXTCLOUD_TIMEOUT_MS` | `15000` | Time limit on upstream requests |

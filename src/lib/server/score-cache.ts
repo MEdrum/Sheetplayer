@@ -35,12 +35,13 @@ export async function downloadSource(score: Score): Promise<Buffer> {
   }
   const share = score.shareUrl ?? env.NEXTCLOUD_SHARE_URL;
   if ((score.size ?? 0) > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
-  const signal = AbortSignal.timeout(Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000));
-  if (!score.driveFile && !share) throw new Error("The Nextcloud share is not configured.");
-  if (score.driveFile && !env.GOOGLE_DRIVE_API_KEY) throw new Error("The Google Drive API key is not configured.");
-  const response = score.driveFile
-    ? await fetchDriveFile(score.driveFile, env.GOOGLE_DRIVE_API_KEY!, signal)
-    : await fetch(davFileUrl(share!, score.path), { signal });
+  if (score.driveFile) {
+    return fetchDriveFile(score.driveFile.id, env.GDOWN_BIN || "gdown", Number(env.GOOGLE_DRIVE_TIMEOUT_MS || 60_000), inputLimit);
+  }
+  if (!share) throw new Error("The Nextcloud share is not configured.");
+  const response = await fetch(davFileUrl(share, score.path), {
+    signal: AbortSignal.timeout(Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000))
+  });
   if (!response.ok || !response.body) throw new Error(`The score download returned HTTP ${response.status}.`);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];

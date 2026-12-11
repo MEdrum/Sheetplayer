@@ -12,7 +12,7 @@ export interface Score {
   groups?: { id: string; name: string }[];
   sourceId?: string;
   shareUrl?: string;
-  driveFile?: { id: string; resourceKey?: string };
+  driveFile?: { id: string };
   localPath?: string;
   visibility?: "private";
 }
