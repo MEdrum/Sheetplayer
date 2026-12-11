@@ -568,6 +568,7 @@
         const bar = barAtTick(api, event.currentTick);
         if (bar) {
           currentMeasure = bar.masterBar.index + 1;
+          if (document.activeElement !== measureInput) jumpMeasure = currentMeasure;
           const directSeek = event.isSeek && !listening;
           if (directSeek) lastFollowMeasure = -1;
           if (event.isSeek && revealScrub) {
