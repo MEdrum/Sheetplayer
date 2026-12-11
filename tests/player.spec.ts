@@ -246,30 +246,40 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
   await expect(page.getByRole("button", { name: "Voice mixer", exact: true }).locator("kbd")).toHaveText("⌥+M");
   const mute = page.getByRole("button", { name: "Mute Alt", exact: true });
   await expect(mute).toBeVisible();
+  await page.keyboard.press("Shift+m");
+  await expect(page.getByRole("dialog", { name: "Mute voices" })).toBeVisible();
+  await page.keyboard.press("Shift+f");
+  await expect(page.getByRole("dialog", { name: "Focus voices" })).toBeVisible();
+  await page.keyboard.press("Shift+f");
+  await expect(page.getByRole("dialog", { name: "Focus voices" })).toBeHidden();
+
   for (const [action, key, label] of [["Mute", "m", "Mute voices"], ["Solo", "s", "Solo parts"], ["Focus", "f", "Focus voices"]]) {
     const voiceButton = page.locator('.voice-strip button[aria-label="' + action + ' Alt"]');
     await expect(voiceButton.locator("kbd")).toHaveCount(0);
     await page.keyboard.press("Shift+" + key);
     const chooser = page.getByRole("dialog", { name: label });
     await expect(chooser).toBeVisible();
+    const altoGroup = chooser.getByRole("group", { name: "Voice groups" }).getByRole("button", { name: "alto group" });
     await page.keyboard.press("a");
+    await expect(altoGroup).toHaveAttribute("aria-pressed", "true");
     const altoChoice = chooser.getByRole("button", { name: "Alt", exact: true });
     await expect(altoChoice.locator("kbd")).toHaveText("2");
     await expect(altoChoice).toHaveAttribute("aria-pressed", "true");
-    await expect(voiceButton).toHaveAttribute("aria-pressed", "false");
-    await page.keyboard.press("Enter");
     await expect(voiceButton).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Shift+" + key);
+    await expect(chooser).toBeHidden();
     await page.keyboard.press("Shift+" + key);
     await expect(chooser).toBeVisible();
     await page.keyboard.press("2");
-    await expect(altoChoice).toHaveAttribute("aria-pressed", "false");
+    await expect(altoChoice).toHaveAttribute("aria-pressed", "false", { timeout: 1500 });
     await page.keyboard.press("Escape");
-    await expect(voiceButton).toHaveAttribute("aria-pressed", "true");
+    await expect(voiceButton).toHaveAttribute("aria-pressed", "false");
     await page.keyboard.press("Shift+" + key);
     await expect(chooser).toBeVisible();
-    await page.keyboard.press("a");
-    await page.keyboard.press("Enter");
-    await expect(voiceButton).toHaveAttribute("aria-pressed", "false");
+    await altoGroup.click();
+    await expect(voiceButton).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Shift+" + key);
+    await expect(chooser).toBeHidden();
   }
   await page.keyboard.press("Alt+m");
   await page.keyboard.press("l");

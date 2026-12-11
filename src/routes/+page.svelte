@@ -52,12 +52,13 @@
   let mixerPanel: HTMLElement;
   type VoiceAction = "mute" | "solo" | "focus";
   let voiceAction: VoiceAction | null = null;
-  let voiceDraft = new Set<number>();
+  let voiceSelection = new Set<number>();
   let voiceDialog: HTMLDialogElement;
   let voiceReturnFocus: HTMLElement | null = null;
   const voiceActionLabels = { mute: "Mute voices", solo: "Solo parts", focus: "Focus voices" };
   const voiceKeys: Record<string, string> = { soprano: "s", mezzo: "m", alto: "a", tenor: "t", bass: "b" };
-  const chooserDigits = "1234567890";
+  let voiceNumberBuffer = "";
+  let voiceNumberTimer: ReturnType<typeof setTimeout> | undefined;
   let outputVolume = 0.75;
   let faderDrag: {
     pointerId: number;
@@ -1914,9 +1915,23 @@
 
   async function chooseVoices(action: VoiceAction) {
     if (!tracks.length) return;
+    if (voiceAction === action) {
+      closeVoiceChooser();
+      return;
+    }
+    if (voiceAction) {
+      voiceAction = action;
+      voiceSelection = new Set(tracks.filter((track) => action === "solo" ? soloParts.has(track.index)
+        : flagEnabled(track, action === "mute" ? "mutedVoices" : "emphasizedVoices", settings)).map((track) => track.index));
+      clearVoiceNumberBuffer();
+      await tick();
+      voiceDialog.querySelector<HTMLElement>("h2")?.focus();
+      return;
+    }
     voiceReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    voiceDraft = new Set(tracks.filter((track) => action === "solo" ? soloParts.has(track.index)
+    voiceSelection = new Set(tracks.filter((track) => action === "solo" ? soloParts.has(track.index)
       : flagEnabled(track, action === "mute" ? "mutedVoices" : "emphasizedVoices", settings)).map((track) => track.index));
+    clearVoiceNumberBuffer();
     voiceAction = action;
     await tick();
     if (voiceAction === action) {
@@ -1925,14 +1940,32 @@
     }
   }
 
-  function toggleVoiceDraft(indexes: number[]) {
-    const next = new Set(voiceDraft);
-    const remove = indexes.every((index) => next.has(index));
+  function toggleVoiceSelection(indexes: number[]) {
+    if (!voiceAction) return;
+    const remove = indexes.every((index) => voiceSelection.has(index));
+    const nextSelection = new Set(voiceSelection);
     for (const index of indexes) {
-      if (remove) next.delete(index);
-      else next.add(index);
+      if (remove) nextSelection.delete(index);
+      else nextSelection.add(index);
     }
-    voiceDraft = next;
+    if (voiceAction === "solo") {
+      const next = new Set(soloParts);
+      for (const index of indexes) {
+        if (remove) next.delete(index);
+        else next.add(index);
+      }
+      soloParts = next;
+    } else {
+      const flag = voiceAction === "mute" ? "mutedVoices" : "emphasizedVoices";
+      for (const index of indexes) {
+        const track = tracks.find((part) => part.index === index);
+        if (track) setVoiceFlag(track, flag, !remove);
+      }
+      settings = { ...settings };
+      saveSettings();
+    }
+    voiceSelection = nextSelection;
+    applyMix();
   }
 
   function toggleSolo(index: number) {
@@ -1942,37 +1975,68 @@
     applyMix();
   }
 
-  function closeVoiceChooser(apply = false) {
-    if (apply && voiceAction) {
-      if (voiceAction === "solo") soloParts = voiceDraft;
-      else {
-        const flag = voiceAction === "mute" ? "mutedVoices" : "emphasizedVoices";
-        for (const track of tracks) setVoiceFlag(track, flag, voiceDraft.has(track.index));
-        saveSettings();
-      }
-      applyMix();
+  function clearVoiceNumberBuffer() {
+    if (voiceNumberTimer) clearTimeout(voiceNumberTimer);
+    voiceNumberTimer = undefined;
+    voiceNumberBuffer = "";
+  }
+
+  function selectVoiceNumber(number: string) {
+    const track = tracks[Number(number) - 1];
+    if (track) toggleVoiceSelection([track.index]);
+  }
+
+  function queueVoiceNumber(digit: string) {
+    const next = voiceNumberBuffer + digit;
+    const hasMatchingTrack = tracks.some((_, index) => String(index + 1).startsWith(next));
+    if (!hasMatchingTrack && voiceNumberBuffer) {
+      selectVoiceNumber(voiceNumberBuffer);
+      voiceNumberBuffer = digit;
+    } else {
+      voiceNumberBuffer = next;
     }
-    voiceDialog.close();
+    if (voiceNumberTimer) clearTimeout(voiceNumberTimer);
+    voiceNumberTimer = setTimeout(() => {
+      selectVoiceNumber(voiceNumberBuffer);
+      clearVoiceNumberBuffer();
+    }, 450);
+  }
+
+  function closeVoiceChooser() {
+    clearVoiceNumberBuffer();
+    if (voiceDialog?.open) voiceDialog.close();
     voiceAction = null;
     voiceReturnFocus?.focus({ preventScroll: true });
     voiceReturnFocus = null;
   }
 
   function voiceChoiceKey(event: KeyboardEvent) {
-    if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
-    if (event.key === "Enter" && (event.target as HTMLElement)?.closest("[data-cancel-voice-selection]")) return;
-    if (event.key === "Escape" || event.key === "Enter") {
+    const binding = shortcutFromEvent(event, heldKey);
+    const action = (["mute", "solo", "focus"] as const).find((command) =>
+      shortcutFor(command, overrides) === binding);
+    if (action) {
       event.preventDefault();
-      closeVoiceChooser(event.key === "Enter");
+      event.stopPropagation();
+      if (!event.repeat) void chooseVoices(action);
       return;
     }
-    const binding = event.key.toLowerCase();
-    const part = tracks[chooserDigits.indexOf(binding)];
-    const indexes = part ? [part.index] : tracks.filter((track) =>
-      voiceKeys[singingFamily(track)] === binding).map((track) => track.index);
+    if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeVoiceChooser();
+      return;
+    }
+    if (event.key === "Enter") return;
+    const key = event.key.toLowerCase();
+    if (/^\d$/.test(key)) {
+      event.preventDefault();
+      if (!event.repeat) queueVoiceNumber(key);
+      return;
+    }
+    const indexes = tracks.filter((track) => voiceKeys[singingFamily(track)] === key).map((track) => track.index);
     if (indexes.length) {
       event.preventDefault();
-      if (!event.repeat) toggleVoiceDraft(indexes);
+      if (!event.repeat) toggleVoiceSelection(indexes);
     }
   }
 
@@ -2219,14 +2283,14 @@
     <dialog class="voice-chooser" bind:this={voiceDialog} aria-labelledby="voice-chooser-title" aria-describedby="voice-chooser-description"
       on:keydown={voiceChoiceKey} on:cancel|preventDefault={() => closeVoiceChooser()}>
       <h2 id="voice-chooser-title" tabindex="-1">{voiceActionLabels[voiceAction]}</h2>
-      <p class="muted" id="voice-chooser-description">Use S, M, A, T, or B for a whole voice group. Use 1–9 or 0 for an individual part.</p>
+      <p class="muted" id="voice-chooser-description">Changes apply immediately. Use S, M, A, T, or B for a voice group, or enter a track number to toggle an individual part.</p>
       <div class="toolbar" role="group" aria-label="Voice groups">
         {#each [...singingVoices, "solo"] as family}
           {@const members = tracks.filter((track) => singingFamily(track) === family).map((track) => track.index)}
           {#if members.length}
             <button type="button" aria-label={family + " group"}
-              aria-pressed={members.every((index) => voiceDraft.has(index)) ? true : members.some((index) => voiceDraft.has(index)) ? "mixed" : false}
-              on:click={() => toggleVoiceDraft(members)}>
+              aria-pressed={members.every((index) => voiceSelection.has(index)) ? true : members.some((index) => voiceSelection.has(index)) ? "mixed" : false}
+              on:click={() => toggleVoiceSelection(members)}>
               {voiceLabel(family)} <ShortcutBadge binding={voiceKeys[family] ?? ""} />
             </button>
           {/if}
@@ -2234,15 +2298,11 @@
       </div>
       <div class="toolbar" role="group" aria-label="Individual parts">
         {#each tracks as track, index (track.index)}
-          <button type="button" aria-pressed={voiceDraft.has(track.index)} on:click={() => toggleVoiceDraft([track.index])}>
+          <button type="button" aria-pressed={voiceSelection.has(track.index)} on:click={() => toggleVoiceSelection([track.index])}>
             {displayTrackName(track, midiVoiceAssignments)}
-            <ShortcutBadge binding={chooserDigits[index] ?? ""} />
+            <ShortcutBadge binding={String(index + 1)} />
           </button>
         {/each}
-      </div>
-      <div class="toolbar">
-        <button type="button" class="primary" on:click={() => closeVoiceChooser(true)}>Apply <ShortcutBadge binding="Enter" /></button>
-        <button type="button" data-cancel-voice-selection on:click={() => closeVoiceChooser()}>Cancel <ShortcutBadge binding="Escape" /></button>
       </div>
     </dialog>
   {/if}
