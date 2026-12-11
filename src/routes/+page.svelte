@@ -9,12 +9,13 @@
   import { renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
+  import SingingPreferences from "$lib/components/SingingPreferences.svelte";
   import { invertNotation } from "$lib/client/invert-notation";
   import { shortcutGroups, shortcuts, shortcutFor, shortcutFromEvent, shortcutLabel, type Command, type ShortcutOverrides } from "$lib/client/button-shortcuts";
   import Icon from "$lib/components/Icon.svelte";
   import ShortcutBadge from "$lib/components/ShortcutBadge.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
-  import { isSingingVoice, loopBoundaryX, selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
+  import { isSingingVoice, loopBoundaryX, selectionRange, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
   import {
     compactMidiTrackLabel, importedMidiAssignment, isMidiTrackKind, isMidiVocalAssignment, midiTrackKinds, midiTrackLabel,
     midiVoiceDivisions, parseMidiTrackAssignment, type MidiTrackAssignment, type MidiTrackAssignments,
@@ -42,7 +43,7 @@
   let audioError = "";
   let settingsError = "";
   let settingsOpen = false;
-  let singingPart = "";
+  let selectedSingingTracks = new Set<number>();
   let catalogOpen = false;
   let mixerOpen = false;
   type VoiceAction = "mute" | "solo" | "focus";
@@ -939,11 +940,7 @@
     const surface = scoreHost.querySelector(".at-surface");
     if (!surface) return;
     surface.querySelector(".singing-part-highlights")?.remove();
-    const matching = singingPart === "choir" || singingPart === "solo"
-      ? new Set(tracks.filter((track) => selected?.format === "midi"
-        ? midiTrackAssignment(track, midiVoiceAssignments)?.kind === singingPart
-        : singingPart === "choir" && isSingingVoice(singingFamily(track))).map((track) => track.index))
-      : singingTrackIndexes(tracks.map(singingLabel), singingPart);
+    const matching = selectedSingingTracks;
     const dimmed = new Set(tracks.filter(isSilenced).map((track) => track.index));
     if ((!matching.size && !dimmed.size) || !api.boundsLookup) return;
 
@@ -1145,8 +1142,8 @@
     return [...pitches].sort((a, b) => a - b);
   }
 
-  function saveSingingPart() {
-    localStorage.setItem("sheetplayer-singing-part", singingPart);
+  function updateSingingSelection(event: CustomEvent<number[]>) {
+    selectedSingingTracks = new Set(event.detail);
     if (renderer) paintStaffHighlights(renderer);
   }
 
@@ -1605,6 +1602,7 @@
     }
     await sync?.dispose(true);
     localStorage.removeItem("sheetplayer-singing-part");
+    localStorage.removeItem("sheetplayer-singing-preferences");
     localStorage.removeItem("sheetplayer-theme");
     localStorage.removeItem("sheetplayer-shortcuts");
     localStorage.removeItem("sheetplayer-shortcut-symbols");
@@ -1897,7 +1895,6 @@
     backgroundListening = localStorage.getItem("sheetplayer-background-listening") === "on";
     const volume = localStorage.getItem("sheetplayer-output-volume");
     if (volume !== null && Number.isFinite(Number(volume))) outputVolume = Math.max(0, Math.min(1, Number(volume)));
-    singingPart = localStorage.getItem("sheetplayer-singing-part") ?? "";
     theme = localStorage.getItem("sheetplayer-theme") ?? "system";
     invertScore = localStorage.getItem("sheetplayer-invert-score") === "on";
     const primary = localStorage.getItem("sheetplayer-accent");
@@ -2074,8 +2071,7 @@
     </section>
   {/if}
 
-  {#if settingsOpen}
-    <section class="preferences" aria-label="Settings">
+  <section class="preferences" aria-label="Settings" hidden={!settingsOpen}>
       <section class="settings-group" aria-labelledby="settings-appearance">
         <h3 id="settings-appearance">Appearance</h3>
         <label>Theme
@@ -2095,21 +2091,9 @@
       </section>
       <section class="settings-group" aria-labelledby="settings-rehearsal">
         <h3 id="settings-rehearsal">Rehearsal</h3>
-        <label>I sing
-          <select bind:value={singingPart} on:change={saveSingingPart}>
-            <option value="">No staff highlight</option>
-            <option value="choir">Choir voices</option>
-            <option value="solo">Solo voices</option>
-            {#each singingVoices as voice}
-              <optgroup label={voice[0].toUpperCase() + voice.slice(1)}>
-                <option value={voice}>{voice[0].toUpperCase() + voice.slice(1)} (all)</option>
-                {#each midiVoiceDivisions as division}
-                  <option value={voice + "-" + division}>{voice[0].toUpperCase() + voice.slice(1)} {division}</option>
-                {/each}
-              </optgroup>
-            {/each}
-          </select>
-        </label>
+        <SingingPreferences {groups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
+          tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
+          on:selectionchange={updateSingingSelection} />
         <label><input type="checkbox" checked={backgroundListening} on:change={(event) => setBackgroundListening(event.currentTarget.checked)} /> Background listening</label>
         {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
       </section>
@@ -2135,8 +2119,7 @@
         <h3 id="settings-data">Browser data</h3>
         <button type="button" on:click={clearData}>Clear data</button>
       </section>
-    </section>
-  {/if}
+  </section>
   {#if settingsError}<p class="feedback" role="alert">{settingsError}</p>{/if}
 
   <main class="layout" class:score-open={selected}>

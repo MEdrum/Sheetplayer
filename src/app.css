@@ -483,3 +483,4 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .midi-track-publish p { margin-top: .45rem; }
 .dimmed-staff { position: absolute; background: rgb(255 251 241 / .42); }
 .inverted-score .dimmed-staff { background: rgb(0 0 0 / .34); }
+.preferences[hidden] { display: none; }
