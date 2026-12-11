@@ -523,6 +523,38 @@ test("auditions notes and starting pitches with synthesis and dims silenced stav
   await expect.poll(async () => (await references()).slice(12).map(({ pitch }) => pitch)).toEqual([67, 76, 67]);
 });
 
+test("edits a MIDI track from its compact mixer label", async ({ page }) => {
+  await catalog(page);
+  await page.route("**/api/catalog", (route) => route.fulfill({
+    json: { scores: [{ id: "warmup", name: "Evening Warmup.mid", path: "Evening Warmup.mid", format: "midi", ready: true }] }
+  }));
+  await page.goto("/?score=warmup");
+  const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
+  await expect(mixer).toBeEnabled({ timeout: 16000 });
+  await mixer.click();
+  const edit = page.getByRole("button", { name: /^Edit track 1:/ });
+  await expect(edit).toHaveText("Sop.");
+  await edit.click();
+  const dialog = page.getByRole("dialog", { name: "Edit MIDI track" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("combobox", { name: "Track type", exact: true }).selectOption("solo");
+  await dialog.getByRole("combobox", { name: "Division", exact: true }).selectOption("2");
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(edit).toHaveText("Sop. 2 - Solo");
+  await expect(edit).toBeFocused();
+  await page.getByRole("button", { name: /^Edit track 2:/ }).click();
+  await dialog.getByRole("combobox", { name: "Track type", exact: true }).selectOption("percussion");
+  await expect(dialog.getByRole("combobox", { name: "Register", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Edit track 2:/ })).toHaveText("Perc.");
+  await page.reload();
+  await expect(mixer).toBeEnabled({ timeout: 16000 });
+  await mixer.click();
+  await expect(edit).toHaveText("Sop. 2 - Solo");
+});
+
 test("dims muted and non-soloed staves above the notation", async ({ page }) => {
   await catalog(page);
   await page.goto("/?score=warmup");

@@ -56,3 +56,19 @@ export function midiTrackLabel(assignment: MidiTrackAssignment, fallback?: strin
   const category = midiTrackKinds[assignment.kind];
   return fallback && fallback !== category ? `${category} · ${fallback}` : category;
 }
+
+const registerAbbreviations: Record<SingingVoice, string> = {
+  soprano: "Sop.", mezzo: "Mez.", alto: "Alt.", contralto: "Contr.",
+  countertenor: "Cten.", tenor: "Ten.", baritone: "Bar.", bass: "Bass"
+};
+
+export function compactMidiTrackLabel(assignment: MidiTrackAssignment): string {
+  if (isMidiVocalAssignment(assignment)) {
+    const { kind, register, division } = assignment;
+    const voice = register ? registerAbbreviations[register] : midiTrackKinds[kind];
+    return voice + (division ? ` ${division}` : "") + (kind === "solo" && register ? " - Solo" : "");
+  }
+  if (assignment.kind === "instrument") return "Instr.";
+  if (assignment.kind === "percussion") return "Perc.";
+  return midiTrackKinds[assignment.kind];
+}

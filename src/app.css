@@ -229,7 +229,6 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 .feedback { color: var(--alert); padding: .35rem 0; }
 .feedback button { margin-top: .4rem; }
 .mixer { display: grid; gap: .4rem; }
-.midi-voice-assignments { display: grid; gap: .4rem; margin-block: .6rem; }
 .mixer[hidden] { display: none; }
 .voice-row {
   display: grid;
@@ -241,6 +240,19 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 }
 .voice-row select { width: 100%; }
 .voice-row strong { overflow-wrap: anywhere; }
+.midi-track-label {
+  display: flex;
+  justify-self: start;
+  align-items: center;
+  gap: .35rem;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: .5rem;
+  font-weight: 650;
+  text-align: left;
+}
+.midi-track-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.midi-track-label svg { flex: none; color: var(--muted); font-size: .85em; }
 .voice-volume { display: flex; }
 .sr-only {
   position: absolute;
@@ -412,7 +424,7 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 }
 .loop-marker-end span { top: 1.35rem; right: 3px; }
 .picked-measure { background: color-mix(in srgb, var(--secondary) 34%, transparent); box-shadow: inset 0 0 0 2px var(--secondary); }
-.voice-chooser {
+.voice-chooser, .midi-track-editor {
   width: min(32rem, calc(100% - 1.5rem));
   padding: 1rem;
   color: var(--text);
@@ -420,9 +432,17 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
   border: 1px solid var(--line);
   border-radius: .75rem;
 }
-.voice-chooser::backdrop { background: #0007; }
-.voice-chooser h2 { font-size: 1.45rem; }
+.voice-chooser::backdrop, .midi-track-editor::backdrop { background: #0007; }
+.voice-chooser h2, .midi-track-editor h2 { font-size: 1.45rem; }
 .voice-chooser .toolbar { margin-block-start: .7rem; }
+.midi-track-editor { width: min(23rem, calc(100% - 1.5rem)); }
+.midi-track-editor .muted { overflow-wrap: anywhere; }
+.midi-track-fields, .midi-track-fields label { display: grid; gap: .35rem; }
+.midi-track-fields { gap: .65rem; margin-block: .9rem; }
+.midi-track-fields select { width: 100%; }
+.midi-track-actions { justify-content: space-between; }
+.midi-track-publish { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .8rem; }
+.midi-track-publish p { margin-top: .45rem; }
 .voice-shortcut-actions { margin-block-start: .5rem; }
 .dimmed-staff { position: absolute; background: rgb(255 251 241 / .42); }
 .inverted-score .dimmed-staff { background: rgb(0 0 0 / .34); }

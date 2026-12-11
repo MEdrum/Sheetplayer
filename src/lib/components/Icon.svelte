@@ -1,5 +1,5 @@
 <script lang="ts">
-  export let name: "play" | "pause" | "stop" | "loop" | "mixer" | "fullscreen" | "exitFullscreen" | "settings" | "scores" | "copy" | "loading";
+  export let name: "play" | "pause" | "stop" | "loop" | "mixer" | "fullscreen" | "exitFullscreen" | "settings" | "scores" | "copy" | "edit" | "loading";
 </script>
 
 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -27,6 +27,8 @@
     <path d="M9 5h11M9 12h11M9 19h11M4 5h.01M4 12h.01M4 19h.01" />
   {:else if name === "copy"}
     <path d="M8 8V4h12v12h-4M4 8h12v12H4z" />
+  {:else if name === "edit"}
+    <path d="m15 5 4 4M4 20l5-.9L20 8l-4-4L5 15z" />
   {:else}
     <path d="M12 3v3m0 12v3M3 12h3m12 0h3m-2.6-6.4-2.1 2.1m-8.6 8.6-2.1 2.1m0-12.8 2.1 2.1m8.6 8.6 2.1 2.1" />
     <circle cx="12" cy="12" r="4" />

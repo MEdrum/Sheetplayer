@@ -16,7 +16,7 @@
   import AccentColor from "$lib/components/AccentColor.svelte";
   import { isSingingVoice, loopBoundaryX, selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
   import {
-    importedMidiAssignment, isMidiTrackKind, isMidiVocalAssignment, midiTrackKinds, midiTrackLabel,
+    compactMidiTrackLabel, importedMidiAssignment, isMidiTrackKind, isMidiVocalAssignment, midiTrackKinds, midiTrackLabel,
     midiVoiceDivisions, parseMidiTrackAssignment, type MidiTrackAssignment, type MidiTrackAssignments,
     type MidiVocalAssignment, type PersonalMidiTrackAssignments
   } from "$lib/midi-track-assignment";
@@ -178,6 +178,8 @@
   let canPublishMidiVoices = false;
   let publishingMidiVoices = false;
   let midiVoiceMessage = "";
+  let midiTrackDialog: HTMLDialogElement;
+  let editingMidiTrack: model.Track | null = null;
   const midiTrackAssignment = (track: model.Track, assignments: MidiTrackAssignments) =>
     assignments[track.index] ?? importedMidiAssignment(track.name, track.index);
   const singingLabel = (track: model.Track) => {
@@ -338,6 +340,8 @@
   }
 
   function closeScorePanels() {
+    midiTrackDialog?.close();
+    editingMidiTrack = null;
     voiceAction = null;
     capturing = null;
     pickLoop = null;
@@ -366,6 +370,8 @@
   }
 
   function releaseScore() {
+    midiTrackDialog?.close();
+    editingMidiTrack = null;
     request?.abort();
     followObserver?.disconnect();
     cancelAnimationFrame(seekFrame);
@@ -1220,6 +1226,12 @@
     if (renderer) playPitchReferences(firstVoicePitches([track], renderer));
   }
 
+  async function editMidiTrack(track: model.Track) {
+    editingMidiTrack = track;
+    await tick();
+    if (editingMidiTrack === track && !midiTrackDialog.open) midiTrackDialog.showModal();
+  }
+
   function showPart(part: string) {
     if (!renderer) return;
     notationPart = part;
@@ -1829,7 +1841,7 @@
   }
 
   function keyboard(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || voiceAction) return;
+    if (event.defaultPrevented || event.isComposing || voiceAction || midiTrackDialog?.open) return;
     if (event.key === "Escape") {
       if (capturing) { capturing = null; captureKey = shortcutError = ""; }
       else if (shortcutsOpen) toggleShortcutSettings();
@@ -1947,6 +1959,54 @@
   {:else if data.invitationError}
     <p class="invite-notice" role="alert">That invitation is invalid, expired, or revoked.</p>
   {/if}
+
+
+  <dialog class="midi-track-editor" bind:this={midiTrackDialog} aria-labelledby="midi-track-title"
+    on:close={() => { if (!midiTrackDialog.open) editingMidiTrack = null; }}>
+    <h2 id="midi-track-title">Edit MIDI track</h2>
+    {#if editingMidiTrack}
+      {@const track = editingMidiTrack}
+      {@const shared = sharedMidiVoices[track.index]}
+      {@const personal = personalMidiVoices[track.index]}
+      {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
+      <p class="muted">Track {track.index + 1}{track.name ? " · " + track.name : ""}</p>
+      <div class="midi-track-fields">
+        <label>Track type
+          <select value={personal === "auto" ? personal : personal?.kind ?? "default"} on:change={(event) => setMidiTrackKind(track, event.currentTarget.value)}>
+            <option value="default">{shared ? `Shared: ${midiTrackLabel(shared)}` : "Automatic"}</option>
+            {#if shared || personal === "auto"}<option value="auto">Use imported name</option>{/if}
+            {#each Object.entries(midiTrackKinds) as [kind, label]}
+              <option value={kind}>{label}</option>
+            {/each}
+          </select>
+        </label>
+        {#if isMidiVocalAssignment(classification)}
+          <label>Register
+            <select value={classification.register ?? ""} on:change={(event) => setMidiRegister(track, classification, event.currentTarget.value)}>
+              <option value="">Unspecified</option>
+              {#each singingVoices as voice}<option value={voice}>{voiceLabel(voice)}</option>{/each}
+            </select>
+          </label>
+          <label>Division
+            <select value={classification.division ?? ""} on:change={(event) => setMidiDivision(track, classification, event.currentTarget.value)}>
+              <option value="">None</option>
+              {#each midiVoiceDivisions as division}<option value={division}>{division}</option>{/each}
+            </select>
+          </label>
+        {/if}
+      </div>
+      <div class="toolbar midi-track-actions">
+        <button type="button" on:click={() => previewMidiTrack(track)}>Preview pitch</button>
+        <button type="button" class="primary" on:click={() => midiTrackDialog.close()}>Done</button>
+      </div>
+      {#if canPublishMidiVoices}
+        <div class="midi-track-publish">
+          <button type="button" disabled={publishingMidiVoices} on:click={publishMidiVoices}>Publish shared voice names</button>
+          {#if midiVoiceMessage}<p role="status">{midiVoiceMessage}</p>{/if}
+        </div>
+      {/if}
+    {/if}
+  </dialog>
 
   {#if voiceAction}
     <dialog class="voice-chooser" bind:this={voiceDialog} aria-labelledby="voice-chooser-title" aria-describedby="voice-chooser-description"
@@ -2207,48 +2267,6 @@
 
       {#if tracks.length}
         <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" hidden={!mixerOpen}>
-          {#if selected.format === "midi"}
-            <details>
-              <summary>Assign MIDI voices</summary>
-              <div class="midi-voice-assignments">
-                {#each tracks as track (track.index)}
-                  {@const shared = sharedMidiVoices[track.index]}
-                  {@const personal = personalMidiVoices[track.index]}
-                  {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
-                  <div class="toolbar">
-                    <label>Track {track.index + 1}{track.name ? " · " + track.name : ""}
-                      <select value={personal === "auto" ? personal : personal?.kind ?? "default"} on:change={(event) => setMidiTrackKind(track, event.currentTarget.value)}>
-                        <option value="default">{shared ? `Shared: ${midiTrackLabel(shared)}` : "Automatic"}</option>
-                        {#if shared || personal === "auto"}<option value="auto">Use imported name</option>{/if}
-                        {#each Object.entries(midiTrackKinds) as [kind, label]}
-                          <option value={kind}>{label}</option>
-                        {/each}
-                      </select>
-                    </label>
-                    {#if isMidiVocalAssignment(classification)}
-                      <label>Register
-                        <select aria-label={`Register for track ${track.index + 1}`} value={classification.register ?? ""} on:change={(event) => setMidiRegister(track, classification, event.currentTarget.value)}>
-                          <option value="">Unspecified</option>
-                          {#each singingVoices as voice}<option value={voice}>{voiceLabel(voice)}</option>{/each}
-                        </select>
-                      </label>
-                      <label>Division
-                        <select aria-label={`Division for track ${track.index + 1}`} value={classification.division ?? ""} on:change={(event) => setMidiDivision(track, classification, event.currentTarget.value)}>
-                          <option value="">None</option>
-                          {#each midiVoiceDivisions as division}<option value={division}>{division}</option>{/each}
-                        </select>
-                      </label>
-                    {/if}
-                    <button type="button" aria-label={`Preview track ${track.index + 1}`} on:click={() => previewMidiTrack(track)}>Preview pitch</button>
-                  </div>
-                {/each}
-              </div>
-              {#if canPublishMidiVoices}
-                <button type="button" disabled={publishingMidiVoices} on:click={publishMidiVoices}>Publish shared voice names</button>
-                {#if midiVoiceMessage}<p role="status">{midiVoiceMessage}</p>{/if}
-              {/if}
-            </details>
-          {/if}
           <div class="toolbar voice-shortcut-actions">
             {#each ["mute", "solo", "focus"] as action}
               <button type="button" on:click={() => chooseVoices(action as VoiceAction)}>
@@ -2274,7 +2292,16 @@
             {@const name = displayTrackName(track, midiVoiceAssignments)}
             {@const key = preference(track)}
             <div class="voice-row">
-              <strong>{name}</strong>
+              {#if selected.format === "midi"}
+                {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
+                <button type="button" class="midi-track-label" aria-haspopup="dialog"
+                  aria-label={`Edit track ${track.index + 1}: ${name}`} title={name} on:click={() => editMidiTrack(track)}>
+                  <span>{classification ? compactMidiTrackLabel(classification) : name}</span>
+                  <Icon name="edit" />
+                </button>
+              {:else}
+                <strong>{name}</strong>
+              {/if}
               <label class="voice-volume"><span class="sr-only">{name} volume</span><input type="range" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} /></label>
               <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
               <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
