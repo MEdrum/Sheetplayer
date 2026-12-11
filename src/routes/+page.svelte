@@ -46,6 +46,10 @@
   let selectedSingingTracks = new Set<number>();
   let catalogOpen = false;
   let mixerOpen = false;
+  let mixerScrollClosedY = 0;
+  let mixerScrollOpenY = 0;
+  let mixerHasOpenPosition = false;
+  let mixerPanel: HTMLElement;
   type VoiceAction = "mute" | "solo" | "focus";
   let voiceAction: VoiceAction | null = null;
   let voiceDraft = new Set<number>();
@@ -360,6 +364,10 @@
     capturing = null;
     pickLoop = null;
     settingsOpen = shortcutsOpen = catalogOpen = mixerOpen = loopOpen = viewOpen = practiceOpen = false;
+    mixerScrollClosedY = mixerScrollOpenY = 0;
+    mixerHasOpenPosition = false;
+    scoreHost?.style.removeProperty("--mixer-scroll-start");
+    scoreHost?.style.removeProperty("--mixer-scroll-space");
     if (renderer) renderer.settings.player.enableSeekToClick = true;
   }
 
@@ -425,6 +433,10 @@
     teachMeAdvance = Number(localStorage.getItem("sheetplayer-teachme-timing:" + score.id)) || 0;
     voiceAction = null;
     catalogOpen = mixerOpen = loopOpen = viewOpen = practiceOpen = false;
+    mixerScrollClosedY = mixerScrollOpenY = 0;
+    mixerHasOpenPosition = false;
+    scoreHost?.style.removeProperty("--mixer-scroll-start");
+    scoreHost?.style.removeProperty("--mixer-scroll-space");
     currentMeasure = 1;
     lastFollowMeasure = -1;
     systemFollow.reset();
@@ -1758,19 +1770,42 @@
 
   function toggleLoopControls() {
     loopOpen = !loopOpen;
-    if (loopOpen) mixerOpen = false;
+    if (loopOpen) void setMixerOpen(false);
     if (!loopOpen) {
       setPicking(null);
       if (document.activeElement?.closest(".loop-fields")) loopToggle?.focus();
     }
   }
 
-  function toggleMixerControls() {
-    mixerOpen = !mixerOpen;
-    if (mixerOpen) {
+  async function setMixerOpen(open: boolean) {
+    if (mixerOpen === open) return;
+    if (!scoreHost) {
+      mixerOpen = open;
+      return;
+    }
+    if (open) {
+      mixerScrollClosedY = scoreHost.scrollTop;
+      mixerOpen = true;
       loopOpen = false;
       setPicking(null);
+      await tick();
+      const panelHeight = mixerPanel?.getBoundingClientRect().height ?? 0;
+      scoreHost.style.setProperty("--mixer-scroll-start", `${scoreHost.scrollHeight}px`);
+      scoreHost.style.setProperty("--mixer-scroll-space", `${Math.ceil(panelHeight + 16)}px`);
+      scoreHost.scrollTop = mixerHasOpenPosition ? mixerScrollOpenY : mixerScrollClosedY;
+      mixerHasOpenPosition = true;
+      return;
     }
+    mixerScrollOpenY = scoreHost.scrollTop;
+    mixerOpen = false;
+    await tick();
+    scoreHost.style.removeProperty("--mixer-scroll-start");
+    scoreHost.style.removeProperty("--mixer-scroll-space");
+    scoreHost.scrollTop = mixerScrollClosedY;
+  }
+
+  function toggleMixerControls() {
+    void setMixerOpen(!mixerOpen);
   }
 
   function saveShortcut(binding: string) {
@@ -1962,7 +1997,7 @@
       else if (shortcutsOpen) toggleShortcutSettings();
       else if (pickLoop) setPicking(null);
       else if (loopOpen) toggleLoopControls();
-      else if (mixerOpen) { mixerOpen = false; mixerToggle?.focus({ preventScroll: true }); }
+      else if (mixerOpen) { void setMixerOpen(false); mixerToggle?.focus({ preventScroll: true }); }
       else if (catalogOpen) catalogOpen = false;
       else if (viewOpen || practiceOpen) viewOpen = practiceOpen = false;
       else if (settingsOpen) settingsOpen = false;
@@ -2425,7 +2460,7 @@
         {/if}
 
         {#if tracks.length}
-          <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" hidden={!mixerOpen}>
+          <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" bind:this={mixerPanel} hidden={!mixerOpen}>
             <div class="toolbar voice-shortcut-actions">
               {#each Object.keys(voiceActionLabels) as action}
                 <button type="button" aria-haspopup="dialog" aria-label={voiceActionLabels[action as VoiceAction]} on:click={() => chooseVoices(action as VoiceAction)}>
@@ -2464,9 +2499,9 @@
                     <input type="range" aria-label={`${name} volume`} aria-orientation="vertical" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} />
                   </div>
                   <div class="voice-strip-actions">
-                    <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
-                    <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
-                    <button type="button" aria-label={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
+                    <button type="button" aria-label={`Solo ${name}`} title={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>S</button>
+                    <button type="button" aria-label={`Mute ${name}`} title={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>M</button>
+                    <button type="button" aria-label={`Focus ${name}`} title={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>F</button>
                   </div>
                   <label class="voice-source"><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
                     <option value={undefined}>Default</option>

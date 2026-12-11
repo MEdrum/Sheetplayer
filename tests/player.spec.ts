@@ -643,6 +643,7 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   const titleBounds = (await strips.first().getByRole("button", { name: /^Edit track 1:/ }).boundingBox())!;
   const controlsBounds = (await strips.first().getByRole("button", { name: /^Solo / }).boundingBox())!;
   const sourceBounds = (await strips.first().getByRole("combobox").boundingBox())!;
+  await expect(strips.first().locator(".voice-strip-actions button")).toHaveText(["S", "M", "F"]);
   expect(titleBounds.y).toBeLessThan(faderBounds.y);
   expect(faderBounds.height).toBeGreaterThan(faderBounds.width);
   expect(controlsBounds.y).toBeGreaterThan(faderBounds.y + faderBounds.height);
@@ -899,6 +900,30 @@ test("keeps the player fixed while the score scrolls and resizes", async ({ page
   await expect.poll(async () => (await score.boundingBox())!.height).toBeGreaterThan(original.height + 150);
   const resizedDock = (await transport.boundingBox())!;
   expect(resizedDock.y + resizedDock.height).toBeCloseTo((await measureViewport()).height, 0);
+
+  await score.evaluate((element) => { element.scrollTop = 90; });
+  const mixerToggle = page.getByRole("button", { name: "Voice mixer", exact: true });
+  const closedY = await score.evaluate((element) => element.scrollTop);
+  const closedScrollExtent = await score.evaluate((element) => element.scrollHeight - element.clientHeight);
+  await mixerToggle.click();
+  const mixer = page.getByRole("region", { name: "Voice mixer" });
+  await expect(mixer).toBeVisible();
+  await expect.poll(() => score.evaluate((element) => element.scrollTop)).toBe(closedY);
+  const mixerBounds = (await mixer.boundingBox())!;
+  expect(mixerBounds.y + mixerBounds.height).toBeLessThanOrEqual(resizedDock.y);
+  expect(await mixer.evaluate((element) => getComputedStyle(element).overflowY)).toBe("visible");
+  expect(await mixer.locator(".voice-strips").evaluate((element) => getComputedStyle(element).overflowY)).toBe("hidden");
+  const openScrollExtent = await score.evaluate((element) => element.scrollHeight - element.clientHeight);
+  expect(openScrollExtent - closedScrollExtent).toBeGreaterThan(mixerBounds.height - 4);
+  await score.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  const openY = await score.evaluate((element) => element.scrollTop);
+  expect(openY).toBeGreaterThan(closedY);
+  await mixerToggle.click();
+  await expect(mixer).toBeHidden();
+  await expect.poll(() => score.evaluate((element) => element.scrollTop)).toBe(closedY);
+  await mixerToggle.click();
+  await expect(mixer).toBeVisible();
+  await expect.poll(() => score.evaluate((element) => element.scrollTop)).toBe(openY);
 });
 
 test("keeps appearance after reload and fits the score viewport", async ({ page }) => {
