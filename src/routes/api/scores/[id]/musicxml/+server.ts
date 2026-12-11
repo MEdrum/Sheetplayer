@@ -9,7 +9,6 @@ export const GET: RequestHandler = async ({ params, locals, setHeaders }) => {
   if (!getCatalogSnapshot().refreshedAt) await refreshCatalog();
   const score = accessibleScore(locals.sessionId, params.id ?? "");
   if (!score) throw error(404, "Score not found.");
-  if (score.format === "midi") throw error(415, "MIDI files can be downloaded but not displayed as sheet notation.");
   try {
     return text(await getMusicXml(score), { headers: { "content-type": "application/vnd.recordare.musicxml+xml" } });
   } catch (cause) {

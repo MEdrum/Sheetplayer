@@ -1843,16 +1843,10 @@
           <section class="score-group" aria-labelledby={`group-${group.id}`}>
             <h2 id={`group-${group.id}`}>{group.name}</h2>
             {#each group.scores as score (score.id)}
-              {#if score.format === "midi"}
-                <a class="score-item midi-download" href={`/api/scores/${score.id}/download`} download>
-                  <span>{title(score)}</span><small>MIDI · Download</small>
-                </a>
-              {:else}
-                <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => loadScore(score, true)}>
-                  <span>{title(score)}</span>
-                  <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
-                </button>
-              {/if}
+              <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => loadScore(score, true)}>
+                <span>{title(score)}</span>
+                <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
+              </button>
             {/each}
           </section>
         {/each}
@@ -1865,6 +1859,9 @@
       <div class="player-head">
         <h2 tabindex="-1" bind:this={playerHeading}>{title(selected)}</h2>
         <div class="toolbar">
+          {#if selected.format === "midi"}
+            <a class="midi-download" href={`/api/scores/${selected.id}/download`} download>Download MIDI</a>
+          {/if}
           <button class="icon-button" type="button" aria-label="Copy link" title="Copy link" data-command="copy" on:click={copyScoreLink}><Icon name="copy" /><ShortcutBadge binding={shortcutFor("copy", overrides)} /></button>
           <button class="icon-button" type="button" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} data-command="fullscreen" on:click={toggleFullscreen}><Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} /><ShortcutBadge binding={shortcutFor("fullscreen", overrides)} /></button>
         </div>

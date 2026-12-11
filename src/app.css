@@ -5,8 +5,8 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
-button, input, select { font: inherit; }
-button, select, input[type="number"], input[type="search"] {
+button, input, select, a.midi-download { font: inherit; }
+button, select, input[type="number"], input[type="search"], :where(a.midi-download) {
   min-height: 2.45rem;
   border: 1px solid var(--line);
   border-radius: .55rem;
@@ -15,7 +15,7 @@ button, select, input[type="number"], input[type="search"] {
   padding: .4rem .65rem;
 }
 button { cursor: pointer; }
-button:hover:not(:disabled) { background: var(--hover); }
+button:hover:not(:disabled), a.midi-download:hover { background: var(--hover); }
 button:disabled, select:disabled { opacity: .48; cursor: default; }
 .icon-button {
   display: inline-flex;
@@ -160,7 +160,7 @@ h2 { font-family: Georgia, serif; font-size: clamp(1.5rem, 3.4vw, 2.75rem); font
 .score-item span, .score-item small { display: block; }
 .score-item span { font-weight: 650; }
 .score-item small, .muted { color: var(--muted); font-size: .85rem; margin-top: .25rem; }
-a.score-item { color: inherit; text-decoration: none; }
+a.midi-download { display: inline-flex; align-items: center; text-decoration: none; }
 .upload-form { display: grid; gap: .55rem; margin: .7rem 0; padding: .7rem; border: 1px solid var(--line); border-radius: .6rem; }
 .upload-form label { display: grid; gap: .35rem; }
 .upload-form input[type="file"] { width: 100%; min-width: 0; }
@@ -261,7 +261,7 @@ a.score-item { color: inherit; text-decoration: none; }
   .voice-row { grid-template-columns: minmax(0, 1fr) auto auto auto; }
   .voice-volume { grid-column: 1; grid-row: 2; }
   .voice-row label:last-child { grid-column: span 3; }
-  button, select { min-height: 2.75rem; }
+  button, select, a.midi-download { min-height: 2.75rem; }
 }
 .pairing form, .linked-device { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
 .pairing input { width: min(100%, 13.5rem); min-width: 0; min-height: 2.45rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--surface); color: var(--text); padding: .4rem .65rem; }

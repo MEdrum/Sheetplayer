@@ -7,6 +7,7 @@ import { unzipSync, strFromU8 } from "fflate";
 import { env } from "$env/dynamic/private";
 import { davFileUrl } from "./catalog";
 import { fetchDriveFile } from "./google-drive";
+import { validateUploadBytes } from "./upload-validation";
 import type { Score } from "$lib/types";
 
 const execFileAsync = promisify(execFile);
@@ -59,19 +60,24 @@ export async function downloadSource(score: Score): Promise<Buffer> {
   }
 }
 
-async function convertMscz(source: Buffer, output: string): Promise<string> {
+async function convertScore(source: Buffer, format: "mscz" | "midi", output: string): Promise<string> {
   const root = cacheRoot();
   await mkdir(root, { recursive: true });
   const directory = await mkdtemp(join(root, "conversion-"));
-  const input = join(directory, "score.mscz");
+  const input = join(directory, format === "midi" ? "score.mid" : "score.mscz");
   const temporary = join(directory, "score.musicxml");
   try {
-    let expanded = 0;
-    unzipSync(source, { filter: (entry) => {
-      expanded += entry.originalSize;
-      if (expanded > xmlLimit) throw new Error("The MuseScore archive exceeds the expanded size limit.");
-      return false;
-    } });
+    if (format === "midi") {
+      const problem = validateUploadBytes("midi", source);
+      if (problem) throw new Error(problem);
+    } else {
+      let expanded = 0;
+      unzipSync(source, { filter: (entry) => {
+        expanded += entry.originalSize;
+        if (expanded > xmlLimit) throw new Error("The MuseScore archive exceeds the expanded size limit.");
+        return false;
+      } });
+    }
     await writeFile(input, source, { mode: 0o600 });
     const command = env.MUSESCORE_BIN || "musescore";
     try {
@@ -101,7 +107,7 @@ function versionKey(score: Score): string {
   ])).digest("hex");
 }
 
-async function cachedConversion(score: Score, key: string): Promise<string> {
+async function cachedConversion(score: Score, format: "mscz" | "midi", key: string): Promise<string> {
   const source = score.modifiedAt ? undefined : await downloadSource(score);
   const fingerprint = source ? createHash("sha256").update(source).digest("hex") : key;
   const output = join(cacheRoot(), `v2-${fingerprint}.musicxml`);
@@ -113,15 +119,15 @@ async function cachedConversion(score: Score, key: string): Promise<string> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  return convertMscz(source ?? await downloadSource(score), output);
+  return convertScore(source ?? await downloadSource(score), format, output);
 }
 
-function getConversion(score: Score): Promise<string> {
+function getConversion(score: Score, format: "mscz" | "midi"): Promise<string> {
   const key = versionKey(score);
   const existing = conversions.get(key);
   if (existing) return existing;
   if (conversions.size >= 8) throw new Error("The score converter is busy. Try opening the score again shortly.");
-  const result = conversionQueue.then(() => cachedConversion(score, key));
+  const result = conversionQueue.then(() => cachedConversion(score, format, key));
   conversionQueue = result.then(() => undefined, () => undefined);
   conversions.set(key, result);
   void result.then(() => conversions.delete(key), () => conversions.delete(key));
@@ -129,7 +135,7 @@ function getConversion(score: Score): Promise<string> {
 }
 
 export async function getMusicXml(score: Score): Promise<string> {
-  if (score.format === "mscz") return getConversion(score);
+  if (score.format === "mscz" || score.format === "midi") return getConversion(score, score.format);
   const source = await downloadSource(score);
   if (score.format === "musicxml") return checkedMusicXml(source.toString("utf8"));
   let expanded = 0;

@@ -21,7 +21,7 @@ export function validateUploadBytes(format: UploadRecord["format"], bytes: Buffe
     return "MSCZ uploads must be valid ZIP-based MuseScore files.";
   }
   if (format === "midi" && (bytes.length < 14 || bytes.toString("ascii", 0, 4) !== "MThd")) {
-    return "MIDI uploads must contain a standard MIDI file header.";
+    return "MIDI files must contain a standard MIDI file header.";
   }
   return null;
 }

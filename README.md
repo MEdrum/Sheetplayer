@@ -12,7 +12,7 @@ Sheetplayer is a self-hostable rehearsal player for choirs. It reads a public, r
 
 ## Getting started
 
-Use Node.js 24 LTS and npm. MSCZ conversion needs MuseScore Studio 4.7 or a newer version compatible with your scores. On a headless Linux host, run the converter with a virtual X display if its Qt packaging requires one.
+Use Node.js 24 LTS and npm. MSCZ and MIDI conversion need MuseScore Studio 4.7 or a newer version compatible with your scores. On a headless Linux host, run the converter with a virtual X display if its Qt packaging requires one.
 
 ```sh
 npm ci
@@ -28,7 +28,7 @@ You can set a password from the same panel. With a password set, any browser can
 
 Administrators can create choir groups, assign Nextcloud or Google Drive shares to those groups, and issue reusable invitations with theme colors and an optional expiry. Opening an invitation adds the selected groups to the visitor’s synced settings profile. Share invitation URLs only with their intended choir.
 
-In **Admin → Score shares**, paste an “Anyone with the link” Google Drive folder or file URL and select the choirs that should see it in Sheetplayer. Folders include supported files in subfolders. MIDI files appear as downloads. Sheetplayer uses gdown without Google credentials. Rebuild the Docker image to install gdown automatically. For a native install, install `gdown==6.5.2` and make it available on `PATH` or set `GDOWN_BIN`. The Drive link must work while signed out of Google.
+In **Admin → Score shares**, paste an “Anyone with the link” Google Drive folder or file URL and select the choirs that should see it in Sheetplayer. Folders include supported files in subfolders. MIDI files open in the player and can also be downloaded. Sheetplayer uses gdown without Google credentials. Rebuild the Docker image to install gdown automatically. For a native install, install `gdown==6.5.2` and make it available on `PATH` or set `GDOWN_BIN`. The Drive link must work while signed out of Google.
 
 ## Rehearsing a score
 
@@ -53,9 +53,9 @@ SvelteKit serves the catalog, scores, and browser settings. AlphaTab parses and 
 | Compressed MusicXML (`.mxl`) | Extract the score named in the archive manifest, with a fallback for simple archives |
 | MuseScore archive (`.mscz`) | Convert on demand through MuseScore Studio and cache the resulting MusicXML |
 | User uploads `.mxml`, `.xml`, `.musicxml`, `.mscz` | Store in `DATA_DIR/uploads`; render MusicXML and convert MSCZ on demand |
-| User uploads `.mid`, `.midi` | Store and authorize by group/profile; download from the score list (MIDI notation is not rendered) |
+| User uploads `.mid`, `.midi` | Store and authorize by group/profile; convert to playable notation on demand and offer the original MIDI for download |
 
-Uploads accept up to eight files per request, 32 MiB per file, and 64 MiB total per request. MusicXML and MIDI headers are checked before saving; MuseScore archives are checked when converted. Downloads and archive expansion have size limits. One MuseScore process runs at a time, and requests for the same score version share the result. The catalog is available while conversions run. Cached MusicXML is served from disk, expires after 92 days without access, and is recreated as needed. Score downloads are read-only and use the configured share’s WebDAV endpoint.
+Uploads accept up to eight files per request, 32 MiB per file, and 64 MiB total per request. MusicXML and MIDI headers are checked before saving; MuseScore archives are checked when converted. Downloads and archive expansion have size limits. One MuseScore process runs at a time, and requests for the same score version share the result. The catalog is available while conversions run. Cached MusicXML is served from disk, expires after 92 days without access, and is recreated as needed. Sheetplayer reads shared files through Nextcloud WebDAV or gdown.
 
 ### TeachMe mapping
 
@@ -92,7 +92,7 @@ For a host installation, run `npm ci && npm run build` and start `node build` wi
 | `NEXTCLOUD_AUDIO_MAP` | Empty | JSON overrides for TeachMe stems |
 | `NEXTCLOUD_POLL_MS` | `300000` | Catalog refresh interval |
 | `NEXTCLOUD_TIMEOUT_MS` | `15000` | Time limit on upstream requests |
-| `MUSESCORE_BIN` | `musescore` | Executable for MSCZ-to-MusicXML conversion |
+| `MUSESCORE_BIN` | `musescore` | Executable for MSCZ and MIDI conversion to MusicXML |
 | `DATA_DIR` | `./data` | Settings, group access, and score cache |
 | `ADMIN_TOKEN` | Unset | Seeds the admin password on first setup. Manage subsequent password changes in `/admin`. |
 | `ORIGIN` | Deployment-specific | Scheme, host, and optional public port |
@@ -115,7 +115,7 @@ Back up the settings database with SQLite’s backup command, or stop the app an
 | --- | --- |
 | `GET /api/catalog` | Per-profile catalog grouped by choir, with refresh status and available TeachMe URLs |
 | `GET /api/scores/:id/musicxml` | Read, extract, or convert an arrangement |
-| `GET /api/scores/:id/download` | Download an authorized uploaded MIDI file |
+| `GET /api/scores/:id/download` | Download the original authorized MIDI file |
 | `GET /api/scores/:id/audio/:voice` | Stream a validated TeachMe track |
 | `POST /api/uploads` | Upload supported score files, optionally assigning member groups |
 | `GET/PATCH/DELETE /api/settings` | Read, update changed fields, or clear this browser’s settings |
