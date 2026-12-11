@@ -330,12 +330,12 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
   });
 
   await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeEnabled({ timeout: 16000 });
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   await settings.click();
   await page.getByRole("checkbox", { name: "Background listening" }).check();
   await settings.click();
-  const play = page.getByRole("button", { name: "Play", exact: true });
-  await expect(play).toBeEnabled({ timeout: 16000 });
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   await page.getByLabel("Alt audio source").selectOption({ label: "TeachMe" });
   await page.getByRole("button", { name: "Score view", exact: true }).click();
@@ -732,6 +732,35 @@ test("reflects legacy voice levels and lets the singer unmute a migrated part", 
   await expect(mute).toHaveAttribute("aria-pressed", "false");
   await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).voiceMixes.alto).toBeUndefined();
 });
+
+for (const background of [false, true]) {
+  test(`keeps playing from the playhead when the loop markers move (${background ? "background" : "live"})`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await catalog(page);
+    if (background) {
+      await page.addInitScript(() => localStorage.setItem("sheetplayer-background-listening", "on"));
+    }
+    await page.goto("/?score=warmup");
+    const loop = page.getByRole("button", { name: "Loop", exact: true });
+    await expect(loop).toBeEnabled({ timeout: 25000 });
+    await loop.click();
+    await page.getByRole("button", { name: "Turn loop on", exact: true }).click();
+    await page.locator("select[data-field=speed]").selectOption("0.5");
+    const position = page.getByRole("slider", { name: "Playback position" });
+    const seconds = async () => Number(await position.inputValue());
+    await page.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(seconds).toBeGreaterThan(0.3);
+    await page.getByRole("button", { name: "Move loop start to next measure" }).click();
+    expect(await seconds()).toBeLessThan(2);
+    await expect.poll(seconds, { timeout: 10000 }).toBeGreaterThan(2.4);
+    await page.getByRole("button", { name: "Move loop end to previous measure" }).click();
+    expect(await seconds()).toBeGreaterThan(2.3);
+    await expect.poll(seconds).toBeGreaterThan(3.4);
+    await expect.poll(seconds).toBeLessThan(2.7);
+    expect(await seconds()).toBeGreaterThanOrEqual(2);
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  });
+}
 
 test("adjusts individual loop boundaries and keeps playback at the bottom", async ({ page }) => {
   await catalog(page);

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { replaceState } from "$app/navigation";
   import { onMount, tick } from "svelte";
-  import type { AlphaTabApi, model } from "@coderline/alphatab";
+  import type { AlphaTabApi, model, synth } from "@coderline/alphatab";
   import type { PageData } from "./$types";
   import type { AudioSource, Score, Settings } from "$lib/types";
   import { BrowserSettings } from "$lib/client/settings-sync";
@@ -100,6 +100,7 @@
   let loopEnd = 1;
   let loopStartTick: number | null = null;
   let loopEndTick: number | null = null;
+  let loopLeadIn: synth.PlaybackRange | null = null;
   let measureCount = 0;
   let loopError = "";
   let pickLoop: "start" | "end" | null = null;
@@ -297,6 +298,7 @@
     systemFollow.reset();
     pickLoop = null;
     loopStartTick = loopEndTick = null;
+    loopLeadIn = null;
     scoreLoading = true;
     scoreError = audioError = loopError = openNotice = "";
     ready = playing = preparing = loop = false;
@@ -403,7 +405,7 @@
           loopEnd = Math.max(pickedStart, measure);
           loopStartTick = loopEndTick = null;
           setPicking(null);
-          applyLoop(true);
+          applyLoop(!playing && !preparing);
         }
       }, { signal: controller.signal });
       api.error.on((error) => {
@@ -473,8 +475,12 @@
       api.playbackRangeChanged.on(({ playbackRange }) => {
         if (!controller.signal.aborted && !playbackRange) {
           loop = false;
+          loopLeadIn = null;
           api.isLooping = false;
         }
+      });
+      api.playerFinished.on(() => {
+        if (!controller.signal.aborted && !backgroundListening) finishLoopLeadIn(api);
       });
       tracks = parsed.tracks;
       measureCount = parsed.masterBars.length;
@@ -591,7 +597,8 @@
         .filter(([voice, url]) => Boolean(url) && recordedLevels[voice] > 0)
         .map(([voice, url]) => ({ url, level: recordedLevels[voice] }))
     };
-    const key = JSON.stringify({ ...mix, speed: mix.advance ? speed : 1, tracks: [...mix.tracks] });
+    const leadIn = Boolean(loopLeadIn);
+    const key = JSON.stringify({ ...mix, leadIn, speed: mix.advance ? speed : 1, tracks: [...mix.tracks] });
     const attempt = ++playAttempt;
     audioError = "";
     preparing = true;
@@ -606,7 +613,7 @@
         if (attempt !== playAttempt) return;
         const url = URL.createObjectURL(wave);
         const audio = new Audio(url);
-        audio.loop = Boolean(range);
+        audio.loop = Boolean(range) && !leadIn;
         audio.preservesPitch = true;
         listening = { audio, key, url, start };
         const updateState = () => {
@@ -617,7 +624,12 @@
         };
         audio.addEventListener("play", updateState);
         audio.addEventListener("pause", updateState);
-        audio.addEventListener("ended", updateState);
+        audio.addEventListener("ended", () => {
+          if (listening?.audio !== audio) return;
+          const nextRange = finishLoopLeadIn(api);
+          if (nextRange) void playListening(api, secondsAtTick(api, nextRange.startTick));
+          else updateState();
+        });
         audio.addEventListener("seeked", () => {
           if (listening?.audio === audio) syncListeningPosition();
         });
@@ -692,6 +704,7 @@
     pitchPreview.stop();
     preparing = false;
     listeningAbort?.abort();
+    if (renderer && finishLoopLeadIn(renderer)) clearListening();
     if (listening) {
       listening.audio.pause();
       seekListening(listening.start);
@@ -701,8 +714,12 @@
   }
 
   function restart() {
-    if (listening) seekListening(listening.start);
-    else if (renderer) renderer.tickPosition = renderer.playbackRange?.startTick ?? 0;
+    const api = renderer;
+    if (!api) return;
+    const range = finishLoopLeadIn(api);
+    if (range) refreshListeningRange(api, secondsAtTick(api, range.startTick));
+    else if (listening) seekListening(listening.start);
+    else api.tickPosition = api.playbackRange?.startTick ?? 0;
   }
 
   function setSpeed(value: number) {
@@ -721,9 +738,17 @@
     if (seekFrame) return;
     seekFrame = requestAnimationFrame(() => {
       seekFrame = 0;
-      if (!renderer) return;
+      const api = renderer;
+      if (!api) return;
       revealScrub = true;
-      if (!seekListening(seekTarget)) renderer.timePosition = seekTarget * 1000 / speed;
+      const range = finishLoopLeadIn(api);
+      if (range) {
+        const start = secondsAtTick(api, range.startTick);
+        const end = secondsAtTick(api, range.endTick);
+        const position = Math.max(start, Math.min(end, seekTarget));
+        api.timePosition = position * 1000 / speed;
+        refreshListeningRange(api, position);
+      } else if (!seekListening(seekTarget)) api.timePosition = seekTarget * 1000 / speed;
     });
   }
 
@@ -991,15 +1016,33 @@
       return;
     }
     loopError = "";
-    const previous = api.playbackRange;
-    api.playbackRange = range;
+    const previous = loopLeadIn ?? api.playbackRange;
+    if (!reposition && previous?.startTick === range.startTick && previous.endTick === range.endTick) return;
+    const position = scorePosition(api);
+    const playhead = api.tickPosition;
+    const keepPosition = !reposition && playhead < api.endTick;
+    let firstPass = range;
+    if (keepPosition && playhead !== range.startTick &&
+        (!backgroundListening || playhead < range.startTick || playhead >= range.endTick)) {
+      firstPass = { startTick: playhead, endTick: playhead < range.endTick ? range.endTick : api.endTick };
+    }
+    // AlphaTab seeks to the range start on assignment. A one-time range lets
+    // the first pass start at the playhead before adopting the edited in point.
+    loopLeadIn = firstPass === range ? null : range;
+    api.playbackRange = firstPass;
     api.isLooping = true;
     loop = true;
-    const shouldReposition = reposition || api.tickPosition < range.startTick || api.tickPosition >= range.endTick;
-    const target = shouldReposition ? secondsAtTick(api, range.startTick) : scorePosition(api);
-    if (shouldReposition) api.tickPosition = range.startTick;
-    if (previous?.startTick !== range.startTick || previous.endTick !== range.endTick) refreshListeningRange(api, target);
-    else if (shouldReposition) seekListening(target);
+    if (keepPosition && playhead > firstPass.startTick) api.tickPosition = playhead;
+    refreshListeningRange(api, keepPosition ? position : secondsAtTick(api, range.startTick));
+  }
+
+  function finishLoopLeadIn(api: AlphaTabApi) {
+    const range = loopLeadIn;
+    if (range) {
+      loopLeadIn = null;
+      api.playbackRange = range;
+    }
+    return range;
   }
 
   function setPicking(value: typeof pickLoop) {
@@ -1020,7 +1063,7 @@
     loopStartTick = bar.start;
     loopEndTick = bar.end;
     setPicking(null);
-    applyLoop(!playing);
+    applyLoop(!playing && !preparing);
     if (!playing && loop) void togglePlayback();
   }
 
@@ -1079,6 +1122,7 @@
 
   function clearLoop() {
     setPicking(null);
+    loopLeadIn = null;
     if (renderer) {
       renderer.isLooping = false;
       renderer.playbackRange = null;
@@ -1146,7 +1190,7 @@
 
   function seekToScoreTick(api: AlphaTabApi, target: number, measure: number, beat?: model.Beat) {
     revealMeasure(api, measure, beat);
-    const range = api.playbackRange;
+    const range = loopLeadIn ?? api.playbackRange;
     const seconds = secondsAtTick(api, target);
     if (range && (target < range.startTick || target >= range.endTick)) {
       if (listening) {
@@ -1159,7 +1203,10 @@
       }
       clearLoop();
     }
-    if (!seekListening(seconds)) api.tickPosition = target;
+    if (finishLoopLeadIn(api)) {
+      api.tickPosition = target;
+      refreshListeningRange(api, seconds);
+    } else if (!seekListening(seconds)) api.tickPosition = target;
   }
 
   function revealMeasure(api: AlphaTabApi, index: number, beat?: model.Beat) {
@@ -1444,7 +1491,7 @@
       case "stop": stop(); break;
       case "restart": restart(); break;
       case "loop": toggleLoopControls(); break;
-      case "repeat": if (loop) clearLoop(); else applyLoop(true); break;
+      case "repeat": if (loop) clearLoop(); else applyLoop(!playing && !preparing); break;
       case "current": loopCurrentMeasure(); break;
       case "pick": loopOpen = true; pickMeasures(); break;
       case "loopStart": setPointAtPlayhead("start"); break;
@@ -1919,7 +1966,7 @@
             </div>
             <div class="toolbar">
               {#if loop}<button type="button" on:click={clearLoop}>Turn loop off <ShortcutBadge binding={shortcutFor("repeat", overrides)} /></button>
-              {:else}<button type="button" class="primary" on:click={() => applyLoop(true)}>Turn loop on <ShortcutBadge binding={shortcutFor("repeat", overrides)} /></button>{/if}
+              {:else}<button type="button" class="primary" on:click={() => applyLoop(!playing && !preparing)}>Turn loop on <ShortcutBadge binding={shortcutFor("repeat", overrides)} /></button>{/if}
               <button type="button" on:click={toggleLoopControls}>Done <ShortcutBadge binding="Escape" /></button>
             </div>
           {/if}
