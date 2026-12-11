@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loopBoundaryX, midiVoiceLabel, selectionRange, singingTrackIndexes, transportTime, voiceId } from "../src/lib/client/rehearsal";
 import { importedMidiAssignment, midiTrackLabel, parseMidiTrackAssignment } from "../src/lib/midi-track-assignment";
+import { defaultVoiceGroupConfig, parseVoiceGroupConfig, voiceGroupOptions } from "../src/lib/voice-groups";
 
 describe("rehearsal controls", () => {
   it("maps localized names without merging divided voices", () => {
@@ -49,6 +50,24 @@ describe("singing part preferences", () => {
     expect([...singingTrackIndexes(labels, "alto-2")]).toEqual([2]);
     expect([...singingTrackIndexes(labels, "tenor")]).toEqual([5]);
   });
+
+  it("supports configured custom voice groups and exact custom divisions", () => {
+    const config = parseVoiceGroupConfig({
+      enabled: ["soprano", "custom-children"],
+      custom: [{ id: "custom-children", label: "Children", abbreviation: "Ch." }]
+    });
+    const groups = voiceGroupOptions(config);
+    expect(voiceId("Children 2", 0, groups)).toBe("custom-children-2");
+    expect(importedMidiAssignment("Piano, Children 2", 0, groups)).toEqual({
+      kind: "choir", register: "custom-children", division: 2
+    });
+    expect([...singingTrackIndexes(["Children", "Children 2"], "custom-children-2", groups)]).toEqual([1]);
+    expect(parseVoiceGroupConfig(null)).toEqual(defaultVoiceGroupConfig);
+    expect(defaultVoiceGroupConfig.enabled).toEqual(["soprano", "mezzo", "alto", "tenor", "bass"]);
+    expect(defaultVoiceGroupConfig.enabled).not.toContain("countertenor");
+    expect(defaultVoiceGroupConfig.enabled).not.toContain("baritone");
+    expect(defaultVoiceGroupConfig.enabled).not.toContain("contralto");
+  });
 });
 
 describe("MIDI track classifications", () => {
@@ -67,5 +86,11 @@ describe("MIDI track classifications", () => {
     expect(parseMidiTrackAssignment({ kind: "spoken", register: "alto" })).toBeUndefined();
     expect(parseMidiTrackAssignment({ kind: "choir", register: "guitar" })).toBeUndefined();
     expect(parseMidiTrackAssignment({ kind: "solo", division: 0 })).toBeUndefined();
+  });
+
+  it("renders custom voice labels and abbreviations", () => {
+    const groups = [{ id: "custom-children" as const, label: "Children", abbreviation: "Ch." }];
+    const assignment = { kind: "choir" as const, register: "custom-children", division: 2 };
+    expect(midiTrackLabel(assignment, undefined, groups)).toBe("Children 2");
   });
 });

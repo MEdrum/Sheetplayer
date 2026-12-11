@@ -554,11 +554,16 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .voice-chooser::backdrop, .midi-track-editor::backdrop { background: #0007; }
 .voice-chooser h2, .midi-track-editor h2 { font-size: 1.45rem; }
 .voice-chooser .toolbar { margin-block-start: .7rem; }
-.midi-track-editor { width: min(23rem, calc(100% - 1.5rem)); }
+.midi-track-editor { width: min(35rem, calc(100% - 1.5rem)); }
 .midi-track-editor .muted { overflow-wrap: anywhere; }
-.midi-track-fields, .midi-track-fields label { display: grid; gap: .35rem; }
-.midi-track-fields { gap: .65rem; margin-block: .9rem; }
-.midi-track-fields select { width: 100%; }
+.midi-track-fields { display: grid; gap: .65rem; margin-block: .9rem; }
+.midi-choice-section { display: grid; gap: .4rem; min-width: 0; }
+.midi-choice-row, .midi-division-row { display: flex; align-items: center; gap: .35rem; }
+.midi-choice-row { flex-wrap: wrap; }
+.midi-choice-row button, .midi-division-row button { flex: none; }
+.midi-automatic { border-top: 1px solid var(--line); padding-top: .5rem; }
+.midi-division-row { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; padding: .15rem 0 .45rem; }
+.midi-solo-toggle { display: flex; align-items: center; gap: .45rem; width: fit-content; }
 .midi-track-actions { justify-content: space-between; }
 .midi-track-publish { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .8rem; }
 .midi-track-publish p { margin-top: .45rem; }

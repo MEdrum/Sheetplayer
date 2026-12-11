@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onMount } from "svelte";
-  import { singingVoices, type SingingVoice } from "$lib/client/rehearsal";
+  import type { SingingVoice } from "$lib/client/rehearsal";
+  import type { VoiceGroup } from "$lib/voice-groups";
   import {
     allChoirsScope, parseSingingPreferences, selectedSingingTracks, singingScopeForScore,
     singingVoiceForScope, type SingingPreferences as Preferences, type SingingTrack
@@ -10,6 +11,7 @@
   export let scoreId: string | null = null;
   export let scoreGroups: { id: string; name: string }[] = [];
   export let tracks: (SingingTrack & { name: string })[] = [];
+  export let voiceGroups: VoiceGroup[] = [];
 
   const dispatch = createEventDispatcher<{ selectionchange: number[] }>();
   const storageKey = "sheetplayer-singing-preferences";
@@ -24,10 +26,6 @@
   $: selectedTracks = selectedSingingTracks(preferences, scoreId, scoreGroupIds, scope, tracks);
   $: hasScoreOverride = scoreId !== null && Object.hasOwn(preferences.scores, scoreId);
   $: if (hydrated) dispatch("selectionchange", [...selectedTracks]);
-
-  function voiceLabel(voice: string) {
-    return voice[0].toUpperCase() + voice.slice(1);
-  }
 
   function persist() {
     localStorage.setItem(storageKey, JSON.stringify(preferences));
@@ -89,8 +87,8 @@
   </label>
   <div class="singing-choice-buttons" role="group" aria-label="Default singing voice">
     <button type="button" aria-pressed={scopeVoice === null} on:click={() => setDefault(null)}>No default</button>
-    {#each singingVoices as voice}
-      <button type="button" aria-pressed={scopeVoice === voice} on:click={() => setDefault(voice)}>{voiceLabel(voice)}</button>
+    {#each voiceGroups as voice (voice.id)}
+      <button type="button" aria-pressed={scopeVoice === voice.id} on:click={() => setDefault(voice.id)}>{voice.label}</button>
     {/each}
   </div>
   {#if scope !== allChoirsScope}

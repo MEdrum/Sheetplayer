@@ -1,5 +1,7 @@
 import type { PageServerLoad } from "./$types";
 import { settingsStore } from "$lib/server/settings-instance";
+import { accessStore } from "$lib/server/access-instance";
+import { voiceGroupOptions } from "$lib/voice-groups";
 
 export const load: PageServerLoad = async ({ locals, cookies, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
@@ -21,5 +23,10 @@ export const load: PageServerLoad = async ({ locals, cookies, setHeaders }) => {
       invitationError = true;
     }
   }
-  return { initialSettings: await settingsStore().get(locals.sessionId), invitationTheme, invitationError };
+  return {
+    initialSettings: await settingsStore().get(locals.sessionId),
+    invitationTheme,
+    invitationError,
+    voiceGroups: voiceGroupOptions(accessStore().getVoiceGroupConfig())
+  };
 };

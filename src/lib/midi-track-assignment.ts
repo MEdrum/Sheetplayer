@@ -1,4 +1,5 @@
 import { isSingingVoice, midiVoiceLabel, voiceId, type SingingVoice } from "./client/rehearsal";
+import { builtInVoiceGroups, type VoiceGroup } from "./voice-groups";
 
 export const midiTrackKinds = {
   choir: "Choir",
@@ -40,16 +41,21 @@ export function parseMidiTrackAssignment(value: unknown): MidiTrackAssignment | 
   return { kind, ...(register && { register }), ...(division && { division }) };
 }
 
-export function importedMidiAssignment(name: string, index: number): MidiVocalAssignment | undefined {
-  const [register, division] = voiceId(midiVoiceLabel(name), index).split("-");
+export function importedMidiAssignment(name: string, index: number, groups: readonly VoiceGroup[] = []): MidiVocalAssignment | undefined {
+  const [register, division] = voiceId(midiVoiceLabel(name), index, groups).split(/-(?=\d+$)/);
   if (!isSingingVoice(register)) return;
   return { kind: "choir", register, ...(division && { division: Number(division) }) };
 }
 
-export function midiTrackLabel(assignment: MidiTrackAssignment, fallback?: string): string {
+function voiceGroupLabel(register: SingingVoice, groups: readonly VoiceGroup[]) {
+  return groups.find(({ id }) => id === register)?.label ??
+    builtInVoiceGroups.find(({ id }) => id === register)?.label ?? register;
+}
+
+export function midiTrackLabel(assignment: MidiTrackAssignment, fallback?: string, groups: readonly VoiceGroup[] = []): string {
   if (isMidiVocalAssignment(assignment)) {
     const { kind, register, division } = assignment;
-    const voice = register ? register[0].toUpperCase() + register.slice(1) : midiTrackKinds[kind];
+    const voice = register ? voiceGroupLabel(register, groups) : midiTrackKinds[kind];
     const label = division ? `${voice} ${division}` : voice;
     return kind === "solo" && register ? `${label} (solo)` : label;
   }
@@ -57,15 +63,12 @@ export function midiTrackLabel(assignment: MidiTrackAssignment, fallback?: strin
   return fallback && fallback !== category ? `${category} · ${fallback}` : category;
 }
 
-const registerAbbreviations: Record<SingingVoice, string> = {
-  soprano: "Sop.", mezzo: "Mez.", alto: "Alt.", contralto: "Contr.",
-  countertenor: "Cten.", tenor: "Ten.", baritone: "Bar.", bass: "Bass"
-};
-
-export function compactMidiTrackLabel(assignment: MidiTrackAssignment): string {
+export function compactMidiTrackLabel(assignment: MidiTrackAssignment, groups: readonly VoiceGroup[] = []): string {
   if (isMidiVocalAssignment(assignment)) {
     const { kind, register, division } = assignment;
-    const voice = register ? registerAbbreviations[register] : midiTrackKinds[kind];
+    const voice = register
+      ? groups.find(({ id }) => id === register)?.abbreviation ?? builtInVoiceGroups.find(({ id }) => id === register)?.abbreviation ?? register
+      : midiTrackKinds[kind];
     return voice + (division ? ` ${division}` : "") + (kind === "solo" && register ? " - Solo" : "");
   }
   if (assignment.kind === "instrument") return "Instr.";

@@ -1,3 +1,5 @@
+import { builtInVoiceGroups, isVoiceGroupId, type VoiceGroup } from "../voice-groups";
+
 const aliases: Record<string, string> = {
   soprano: "soprano", sopran: "soprano",
   mezzo: "mezzo", mezzosopran: "mezzo", mezzosoprano: "mezzo",
@@ -6,7 +8,12 @@ const aliases: Record<string, string> = {
 };
 
 /** Uses a known choir-part alias, retaining labels for distinct numbered parts. */
-export function voiceId(name: string, index: number): string {
+export function voiceId(name: string, index: number, customGroups: readonly VoiceGroup[] = []): string {
+  for (const group of customGroups) {
+    const label = group.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`^${label}(?:\\s*[- ]?\\s*(\\d+))?$`, "i").exec(name.trim());
+    if (match) return match[1] ? `${group.id}-${match[1]}` : group.id;
+  }
   const match = /^(mezzo(?:[ -]?soprano?)?|soprano?|alto?|contralto|countertenor|tenor|baritone?|bass)(?:\s*[- ]?\s*(\d+))?$/i.exec(name.trim());
   if (!match) return `track-${index}`;
   const voice = aliases[match[1].toLowerCase().replace(/[- ]/g, "")];
@@ -46,22 +53,25 @@ export function transportTime(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-export const singingVoices = ["soprano", "mezzo", "alto", "contralto", "countertenor", "tenor", "baritone", "bass"] as const;
-export type SingingVoice = typeof singingVoices[number];
+export const singingVoices = builtInVoiceGroups.map(({ id }) => id);
+export type SingingVoice = string;
 
 export function isSingingVoice(value: unknown): value is SingingVoice {
-  return singingVoices.some((voice) => voice === value);
+  return isVoiceGroupId(value);
 }
 
 /** Prefers an exact division, falling back to an undivided part when available. */
-export function singingTrackIndexes(names: string[], preference: string): Set<number> {
-  const match = /^([a-z]+)(?:-(\d+))?$/.exec(preference);
-  if (!match || !isSingingVoice(match[1])) return new Set();
-  const ids = names.map(voiceId);
-  const family = match[1];
-  const exact = Boolean(match[2]) && ids.includes(preference);
+export function singingTrackIndexes(names: string[], preference: string, customGroups: readonly VoiceGroup[] = []): Set<number> {
+  const custom = customGroups.find(({ id }) => preference === id || preference.startsWith(id + "-"));
+  const match = custom ? undefined : /^([a-z]+)(?:-(\d+))?$/.exec(preference);
+  const family = custom?.id ?? match?.[1];
+  if (!family || !isSingingVoice(family)) return new Set();
+  const ids = names.map((name, index) => voiceId(name, index, customGroups));
+  const customDivision = custom && preference !== custom.id ? preference.slice(custom.id.length + 1) : undefined;
+  const division = customDivision ?? match?.[2];
+  const exact = Boolean(division) && ids.includes(preference);
   return new Set(ids.flatMap((id, index) => {
-    const matches = exact ? id === preference : id === family || (!match[2] && id.startsWith(family + "-"));
+    const matches = exact ? id === preference : id === family || (!division && id.startsWith(family + "-"));
     return matches ? [index] : [];
   }));
 }

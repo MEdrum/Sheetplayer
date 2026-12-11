@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { builtInVoiceGroups, defaultVoiceGroupConfig, type VoiceGroupConfig, type VoiceGroupId } from "$lib/voice-groups";
 
   type Group = { id: string; name: string };
   type Share = { id: string; name: string; url: string; groups: Group[] };
@@ -18,6 +19,9 @@
   let groups: Group[] = [];
   let shares: Share[] = [];
   let invitations: Invitation[] = [];
+  let voiceConfig: VoiceGroupConfig = structuredClone(defaultVoiceGroupConfig);
+  let customVoiceLabel = "";
+  let customVoiceAbbreviation = "";
   let selectedGroups: string[] = [];
   let selectedShareGroups: string[] = [];
   let shareGroups: Record<string, string[]> = {};
@@ -44,14 +48,16 @@
   async function refresh() {
     session = await api<AdminStatus>("/api/admin/session");
     if (session.authenticated) {
-      const [groupResult, invitationResult, shareResult] = await Promise.all([
+      const [groupResult, invitationResult, shareResult, voiceResult] = await Promise.all([
         api<{ groups: Group[] }>("/api/admin/groups"),
         api<{ invitations: Invitation[] }>("/api/admin/invitations"),
-        api<{ shares: Share[] }>("/api/admin/shares")
+        api<{ shares: Share[] }>("/api/admin/shares"),
+        api<{ config: VoiceGroupConfig }>("/api/admin/voice-groups")
       ]);
       groups = groupResult.groups;
       invitations = invitationResult.invitations;
       shares = shareResult.shares;
+      voiceConfig = voiceResult.config;
       shareGroups = Object.fromEntries(shares.map((share) => [share.id, share.groups.map((group) => group.id)]));
     }
   }
@@ -126,6 +132,57 @@
     } finally {
       busy = false;
     }
+  }
+
+  async function saveVoiceConfig(config: VoiceGroupConfig): Promise<boolean> {
+    if (busy) return false;
+    busy = true;
+    message = "";
+    try {
+      const result = await api<{ config: VoiceGroupConfig }>("/api/admin/voice-groups", "PUT", { config });
+      voiceConfig = result.config;
+      message = "Voice groups saved.";
+      return true;
+    } catch (error) {
+      message = error instanceof Error ? error.message : "Could not save voice groups.";
+      return false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function toggleVoiceGroup(event: Event, id: VoiceGroupId) {
+    const checked = (event.currentTarget as HTMLInputElement).checked;
+    const enabled = new Set(voiceConfig.enabled);
+    if (checked) enabled.add(id);
+    else enabled.delete(id);
+    voiceConfig = { ...voiceConfig, enabled: [...enabled] };
+  }
+
+  async function addCustomVoiceGroup(event: SubmitEvent) {
+    event.preventDefault();
+    const id = ("custom-" + customVoiceLabel.normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")) as VoiceGroupId;
+    if (id === "custom-" || !customVoiceLabel.trim() || !customVoiceAbbreviation.trim() ||
+        voiceConfig.custom.some((group) => group.id === id || group.label.toLocaleLowerCase() === customVoiceLabel.trim().toLocaleLowerCase())) {
+      message = "Choose a unique voice-group name using at least one letter or number.";
+      return;
+    }
+    const saved = await saveVoiceConfig({
+      enabled: [...voiceConfig.enabled, id],
+      custom: [...voiceConfig.custom, { id, label: customVoiceLabel.trim(), abbreviation: customVoiceAbbreviation.trim() }]
+    });
+    if (saved) {
+      customVoiceLabel = "";
+      customVoiceAbbreviation = "";
+    }
+  }
+
+  async function removeCustomVoiceGroup(id: VoiceGroupId) {
+    await saveVoiceConfig({
+      enabled: voiceConfig.enabled.filter((voiceId) => voiceId !== id),
+      custom: voiceConfig.custom.filter((group) => group.id !== id)
+    });
   }
 
   async function createShare(event: SubmitEvent) {
@@ -281,6 +338,36 @@
           {/each}
         </ul>
       {:else}<p>No groups have been created.</p>{/if}
+    </section>
+
+    <section>
+      <h2>Musical voice groups</h2>
+      <p>Choose the voice groups available in MIDI track labels and “I sing”.</p>
+      <fieldset class="voice-groups">
+        <legend>Visible voice groups</legend>
+        {#each builtInVoiceGroups as voice (voice.id)}
+          <label class="check"><input type="checkbox" checked={voiceConfig.enabled.includes(voice.id)}
+            onchange={(event) => toggleVoiceGroup(event, voice.id)} />{voice.label}</label>
+        {/each}
+        {#each voiceConfig.custom as voice (voice.id)}
+          <label class="check"><input type="checkbox" checked={voiceConfig.enabled.includes(voice.id)}
+            onchange={(event) => toggleVoiceGroup(event, voice.id)} />{voice.label}</label>
+        {/each}
+      </fieldset>
+      <button type="button" disabled={busy} onclick={() => saveVoiceConfig(voiceConfig)}>Save voice groups</button>
+      {#if voiceConfig.custom.length}
+        <ul>
+          {#each voiceConfig.custom as voice (voice.id)}
+            <li><span>{voice.label} <small>{voice.abbreviation}</small></span>
+              <button type="button" disabled={busy} onclick={() => removeCustomVoiceGroup(voice.id)}>Remove</button></li>
+          {/each}
+        </ul>
+      {/if}
+      <form class="row" onsubmit={addCustomVoiceGroup}>
+        <label>Custom voice name <input bind:value={customVoiceLabel} maxlength="40" required /></label>
+        <label>Button abbreviation <input bind:value={customVoiceAbbreviation} maxlength="12" required /></label>
+        <button disabled={busy}>Add voice group</button>
+      </form>
     </section>
 
     <section>

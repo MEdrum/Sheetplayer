@@ -24,6 +24,17 @@ afterEach(() => {
 });
 
 describe("group invitations", () => {
+  it("persists enabled and custom musical voice groups", () => {
+    const { access } = open();
+    const saved = access.saveVoiceGroupConfig({
+      enabled: ["soprano", "custom-children"],
+      custom: [{ id: "custom-children", label: "Children", abbreviation: "Ch." }]
+    });
+    expect(saved).toEqual(access.getVoiceGroupConfig());
+    expect(saved.enabled).toEqual(["soprano", "custom-children"]);
+    expect(saved.custom).toEqual([{ id: "custom-children", label: "Children", abbreviation: "Ch." }]);
+  });
+
   it("uses reusable expiring invitations and grants groups to a synced profile", () => {
     const { access, settings } = open();
     const choirA = access.createGroup("Choir A", 100);

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import { parseMidiTrackAssignment, type MidiTrackAssignments } from "../midi-track-assignment";
+import { defaultVoiceGroupConfig, parseVoiceGroupConfig, type VoiceGroupConfig } from "../voice-groups";
 
 const { DatabaseSync: SqliteDatabase } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -107,10 +108,30 @@ export class AccessStore {
         score_id TEXT PRIMARY KEY, track_names TEXT NOT NULL, assignments TEXT NOT NULL
       );
     `);
+    const adminColumns = this.db.prepare("PRAGMA table_info(admin_config)").all() as { name: string }[];
+    if (!adminColumns.some(({ name }) => name === "voice_groups")) {
+      this.db.exec(`ALTER TABLE admin_config ADD COLUMN voice_groups TEXT NOT NULL DEFAULT '${JSON.stringify(defaultVoiceGroupConfig)}'`);
+    }
     if (!this.db.prepare("SELECT 1 FROM admin_config WHERE id = 1").get()) {
       const passwordHash = initialAdminPassword ? this.encodeAdminPassword(initialAdminPassword) : null;
-      this.db.prepare("INSERT OR IGNORE INTO admin_config VALUES (1, ?)").run(passwordHash);
+      this.db.prepare("INSERT OR IGNORE INTO admin_config (id, password_hash, voice_groups) VALUES (1, ?, ?)")
+        .run(passwordHash, JSON.stringify(defaultVoiceGroupConfig));
     }
+  }
+
+  getVoiceGroupConfig(): VoiceGroupConfig {
+    const row = this.db.prepare("SELECT voice_groups FROM admin_config WHERE id = 1").get() as { voice_groups: string };
+    try {
+      return parseVoiceGroupConfig(JSON.parse(row.voice_groups));
+    } catch {
+      return parseVoiceGroupConfig(null);
+    }
+  }
+
+  saveVoiceGroupConfig(config: unknown): VoiceGroupConfig {
+    const parsed = parseVoiceGroupConfig(config);
+    this.db.prepare("UPDATE admin_config SET voice_groups = ? WHERE id = 1").run(JSON.stringify(parsed));
+    return parsed;
   }
 
   getMidiVoices(scoreId: string): { trackNames: string[]; assignments: MidiTrackAssignments } | null {
