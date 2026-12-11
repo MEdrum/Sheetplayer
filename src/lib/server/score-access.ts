@@ -13,12 +13,18 @@ export function accessibleGroups(sessionId: string): Group[] {
 }
 
 export function canAccessScore(sessionId: string, score: Score): boolean {
-  return scoreAccessible(score, new Set(accessibleGroups(sessionId).map((group) => group.id)));
+  return visibleScores([score], accessibleGroups(sessionId)).length > 0;
 }
 
 export function visibleScores(scores: Score[], memberGroups: Group[]): Score[] {
   const groups = new Set(memberGroups.map((group) => group.id));
-  return scores.filter((score) => scoreAccessible(score, groups));
+  const shares = new Map(accessStore().listShares().map((share) => [share.id, share.groups]));
+  return scores.flatMap((score) => {
+    if (!score.sourceId || score.sourceId === "legacy-public") return scoreAccessible(score, groups) ? [score] : [];
+    // Apply current share permissions even while a catalog refresh is in flight.
+    const assigned = shares.get(score.sourceId);
+    return assigned?.some((group) => groups.has(group.id)) ? [{ ...score, groups: assigned }] : [];
+  });
 }
 
 export function scoreFromUpload(upload: UploadRecord & { groups: Group[] }): Score {

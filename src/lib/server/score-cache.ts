@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { unzipSync, strFromU8 } from "fflate";
 import { env } from "$env/dynamic/private";
 import { davFileUrl } from "./catalog";
+import { fetchDriveFile } from "./google-drive";
 import type { Score } from "$lib/types";
 
 const execFileAsync = promisify(execFile);
@@ -26,19 +27,21 @@ function checkedMusicXml(xml: string): string {
   return xml;
 }
 
-async function downloadSource(score: Score): Promise<Buffer> {
+export async function downloadSource(score: Score): Promise<Buffer> {
   if (score.localPath) {
     const source = await readFile(score.localPath);
     if (source.length > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
     return source;
   }
   const share = score.shareUrl ?? env.NEXTCLOUD_SHARE_URL;
-  if (!share) throw new Error("The Nextcloud share is not configured.");
   if ((score.size ?? 0) > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
-  const response = await fetch(davFileUrl(share, score.path), {
-    signal: AbortSignal.timeout(Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000))
-  });
-  if (!response.ok || !response.body) throw new Error(`Nextcloud returned HTTP ${response.status} while reading this score.`);
+  const signal = AbortSignal.timeout(Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000));
+  if (!score.driveFile && !share) throw new Error("The Nextcloud share is not configured.");
+  if (score.driveFile && !env.GOOGLE_DRIVE_API_KEY) throw new Error("The Google Drive API key is not configured.");
+  const response = score.driveFile
+    ? await fetchDriveFile(score.driveFile, env.GOOGLE_DRIVE_API_KEY!, signal)
+    : await fetch(davFileUrl(share!, score.path), { signal });
+  if (!response.ok || !response.body) throw new Error(`The score download returned HTTP ${response.status}.`);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -93,7 +96,7 @@ async function convertMscz(source: Buffer, output: string): Promise<string> {
 function versionKey(score: Score): string {
   return createHash("sha256").update(JSON.stringify([
     score.shareUrl ?? env.NEXTCLOUD_SHARE_URL, score.localPath, env.MUSESCORE_BIN,
-    score.path, score.modifiedAt, score.size
+    score.path, score.modifiedAt, score.size, ...(score.driveFile ? [score.driveFile.id] : [])
   ])).digest("hex");
 }
 

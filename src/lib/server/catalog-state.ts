@@ -2,6 +2,7 @@ import { env } from "$env/dynamic/private";
 import { catalogSources, fetchCatalog } from "./catalog";
 import { cleanupScoreCache } from "./score-cache";
 import { accessStore } from "./access-instance";
+import { fetchDriveCatalog, googleDriveLink } from "./google-drive";
 import type { Score } from "$lib/types";
 
 let snapshot: { scores: Score[]; error: string | null; refreshedAt: number | null } = {
@@ -27,8 +28,12 @@ export async function refreshCatalog(): Promise<void> {
       }
       const results = await Promise.all(sources.map(async (source) => {
         try {
-          const scores = await fetchCatalog(source.url, Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000),
-            source.mapping, source.id === "legacy-public" ? undefined : source.id);
+          const driveLink = googleDriveLink(new URL(source.url));
+          const timeout = Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000);
+          if (driveLink && !env.GOOGLE_DRIVE_API_KEY) throw new Error("GOOGLE_DRIVE_API_KEY is required for Google Drive shares.");
+          const scores = driveLink
+            ? await fetchDriveCatalog(driveLink, env.GOOGLE_DRIVE_API_KEY!, timeout, source.id)
+            : await fetchCatalog(source.url, timeout, source.mapping, source.id === "legacy-public" ? undefined : source.id);
           return {
             id: source.id,
             scores: scores.map((score) => ({ ...score, groups: source.groups })),

@@ -284,10 +284,10 @@
     </section>
 
     <section>
-      <h2>Nextcloud shares</h2>
+      <h2>Score shares</h2>
       <form onsubmit={createShare}>
         <label>Share name <input bind:value={shareName} maxlength="80" required /></label>
-        <label>Public share URL <input type="url" bind:value={shareUrl} placeholder="https://cloud.example/s/token?dir=/Choir" required /></label>
+        <label>Nextcloud or Google Drive share URL <input type="url" bind:value={shareUrl} required /></label>
         <fieldset>
           <legend>Choirs that can access this share</legend>
           {#each groups as group (group.id)}

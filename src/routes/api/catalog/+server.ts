@@ -20,7 +20,7 @@ export const GET: RequestHandler = async ({ locals, setHeaders }) => {
     ...snapshot,
     groups: memberGroups,
     scores: scores.map((score) => {
-      const { shareUrl, sourceId: _sourceId, localPath: _localPath, ...publicScore } = score;
+      const { shareUrl, sourceId: _sourceId, localPath: _localPath, driveFile: _driveFile, ...publicScore } = score;
       return {
         ...publicScore,
         groups: (score.groups ?? []).filter((group) => accessibleGroupIds.has(group.id)),

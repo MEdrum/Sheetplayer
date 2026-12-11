@@ -26,7 +26,9 @@ Open `/admin` from your own browser when first setting up Sheetplayer. The first
 
 You can set a password from the same panel. With a password set, any browser can sign in with it, including linked browsers, and each sign-in lasts eight hours. Changing or removing the password ends other password sessions. When no password is set, access is limited to linked browsers. Keep access to at least one linked browser if you plan to use device-only access.
 
-Administrators can create choir groups, assign Nextcloud shares to those groups, and issue reusable invitations with theme colors and an optional expiry. Opening an invitation adds the selected groups to the visitor’s synced settings profile. Share invitation URLs only with their intended choir.
+Administrators can create choir groups, assign Nextcloud or Google Drive shares to those groups, and issue reusable invitations with theme colors and an optional expiry. Opening an invitation adds the selected groups to the visitor’s synced settings profile. Share invitation URLs only with their intended choir.
+
+To add a Google Drive link, enable the Google Drive API in your Google Cloud project, configure `GOOGLE_DRIVE_API_KEY` on the server, and restart Sheetplayer. In **Admin → Score shares**, paste an “Anyone with the link” folder or file URL and select the choirs that should see it in Sheetplayer. Folders include supported files in subfolders. MIDI files appear as downloads. The link still follows its sharing permissions on Google Drive.
 
 ## Rehearsing a score
 
@@ -85,6 +87,7 @@ For a host installation, run `npm ci && npm run build` and start `node build` wi
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXTCLOUD_SHARE_URL` | Unset | Read-only Nextcloud share and optional folder |
+| `GOOGLE_DRIVE_API_KEY` | Unset | Server-side Google Drive API key for public folder and file shares |
 | `NEXTCLOUD_AUDIO_MAP` | Empty | JSON overrides for TeachMe stems |
 | `NEXTCLOUD_POLL_MS` | `300000` | Catalog refresh interval |
 | `NEXTCLOUD_TIMEOUT_MS` | `15000` | Time limit on upstream requests |
@@ -97,7 +100,7 @@ For a host installation, run `npm ci && npm run build` and start `node build` wi
 
 A persistent random cookie identifies the browser’s rehearsal settings. Profiles are retained until cleared. Pairing uses a random single-use code valid for 10 minutes. A linked device can unlink another device. Settings are readable by the host administrator. If all linked browsers lose their cookies, the profile cannot be recovered through the app.
 
-Group memberships attach to a synced settings profile, so linked browsers receive the same invitation access. Invitation tokens are stored as hashes and are reusable until revoked or expired. Deleting a group removes its memberships and share associations. The invitation’s theme colors are saved in the browser’s local appearance preferences. Share URLs are stored on the server and only shown in the admin page. The legacy `NEXTCLOUD_SHARE_URL` remains public when neither managed shares nor `ADMIN_TOKEN` are configured. To make it group-scoped, add the URL under Nextcloud shares in `/admin` and assign it to the relevant groups.
+Group memberships attach to a synced settings profile, so linked browsers receive the same invitation access. Invitation tokens are stored as hashes and are reusable until revoked or expired. Deleting a group removes its memberships and share associations. The invitation’s theme colors are saved in the browser’s local appearance preferences. Share URLs are stored on the server and only shown in the admin page. The legacy `NEXTCLOUD_SHARE_URL` remains public when neither managed shares nor `ADMIN_TOKEN` are configured. To make it group-scoped, add the URL under Score shares in `/admin` and assign it to the relevant groups.
 
 Uploads are stored under `DATA_DIR/uploads` with server-generated filenames; metadata and group access rules are in `access.sqlite`. Ungrouped uploads are private to the uploading profile. Group uploads are available to current members of those groups, including linked devices. Back up the entire `DATA_DIR` to preserve uploaded files and access metadata.
 
@@ -117,7 +120,7 @@ Back up the settings database with SQLite’s backup command, or stop the app an
 | `GET/PATCH/DELETE /api/settings` | Read, update changed fields, or clear this browser’s settings |
 | `GET/POST /api/settings/pairing` | List linked devices and issue, redeem, or revoke a pairing |
 | `GET/POST/DELETE /api/admin/groups` | List, create, or delete groups (admin session required) |
-| `GET/POST /api/admin/shares` | List or add group-scoped Nextcloud shares (admin session required) |
+| `GET/POST /api/admin/shares` | List or add group-scoped Nextcloud or Google Drive shares (admin session required) |
 | `PATCH/DELETE /api/admin/shares/:id` | Change share group access or remove a share (admin session required) |
 | `GET/POST /api/admin/invitations` | List or create reusable invitations (admin session required) |
 | `DELETE /api/admin/invitations/:id` | Revoke an invitation (admin session required) |

@@ -5,8 +5,11 @@ import type { Score, ScoreFormat } from "$lib/types";
 const formats: Record<string, ScoreFormat> = {
   ".musicxml": "musicxml",
   ".xml": "musicxml",
+  ".mxml": "musicxml",
   ".mxl": "mxl",
-  ".mscz": "mscz"
+  ".mscz": "mscz",
+  ".mid": "midi",
+  ".midi": "midi"
 };
 
 const audioExtension = /\.(?:mp3|wav|ogg|m4a|flac)$/i;
