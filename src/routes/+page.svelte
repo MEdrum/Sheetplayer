@@ -1658,7 +1658,7 @@
 
 <div class="app" class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
   <header class="topbar">
-    <strong>Sheetplayer</strong>
+    <a class="brand" href="/" data-sveltekit-reload>Sheetplayer</a>
     <nav aria-label="Player menu">
       <button class="shortcut-toggle" type="button" aria-expanded={shortcutsOpen} on:click={toggleShortcutSettings}>Keyboard shortcuts <ShortcutBadge binding={shortcutFor("help", overrides)} /></button>
       {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={showCatalog}><Icon name="scores" /><ShortcutBadge binding={shortcutFor("scores", overrides)} /></button>{/if}
@@ -1860,18 +1860,19 @@
     </aside>
     {/if}
 
+    {#if selected}
     <section class="player" aria-label="Score player" bind:this={player}>
       <div class="player-head">
-        <h2 tabindex="-1" bind:this={playerHeading}>{selected ? title(selected) : "Choose a score"}</h2>
+        <h2 tabindex="-1" bind:this={playerHeading}>{title(selected)}</h2>
         <div class="toolbar">
-          {#if selected}<button class="icon-button" type="button" aria-label="Copy link" title="Copy link" data-command="copy" on:click={copyScoreLink}><Icon name="copy" /><ShortcutBadge binding={shortcutFor("copy", overrides)} /></button>{/if}
-          <button class="icon-button" type="button" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} disabled={!selected} data-command="fullscreen" on:click={toggleFullscreen}><Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} /><ShortcutBadge binding={shortcutFor("fullscreen", overrides)} /></button>
+          <button class="icon-button" type="button" aria-label="Copy link" title="Copy link" data-command="copy" on:click={copyScoreLink}><Icon name="copy" /><ShortcutBadge binding={shortcutFor("copy", overrides)} /></button>
+          <button class="icon-button" type="button" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} data-command="fullscreen" on:click={toggleFullscreen}><Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} /><ShortcutBadge binding={shortcutFor("fullscreen", overrides)} /></button>
         </div>
       </div>
 
       {#if openNotice}<p class="muted" role="status">{openNotice}</p>{/if}
 
-      {#if selected}<div class="transport">
+      <div class="transport">
         <div class="transport-buttons">
           <button type="button" aria-label="Return to start" title={loop ? "Jump to the loop start without changing playback" : "Jump to the score start without changing playback"} disabled={!ready} on:click={restart}>↤ <ShortcutBadge binding={shortcutFor("restart", overrides)} /></button>
           <button class="icon-button primary" type="button" aria-label={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || preparing} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={togglePlayback}><Icon name={preparing ? "loading" : playing ? "pause" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
@@ -1886,7 +1887,7 @@
         </div>
         <label class="seek"><span class="sr-only">Playback position</span><input type="range" min="0" max={Math.max(1, duration)} step="0.1" value={current} disabled={!ready} on:input={(event) => seek(Number(event.currentTarget.value))} /></label>
         <span class="position">{transportTime(current)} / {transportTime(duration)}</span>
-      </div>{/if}
+      </div>
 
       {#if audioError}<p class="feedback" role="alert">{audioError}</p>{/if}
 
@@ -1971,58 +1972,54 @@
         </section>
       {/if}
 
-      {#if selected}
-        <div class="toolbar score-tools">
-          <label>Show <select value={notationPart} disabled={!tracks.length} on:change={(event) => showPart(event.currentTarget.value)}>
-            <option value="all">All parts</option>
-            {#each tracks as track}<option value={String(track.index)}>{track.name || `Part ${track.index + 1}`}</option>{/each}
-          </select></label>
-          <label>Follow <select data-field="follow" bind:value={followMode} on:change={setFollow}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label> <ShortcutBadge binding={shortcutFor("follow", overrides)} />
-          <button type="button" bind:this={scoreViewToggle} aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view <ShortcutBadge binding={shortcutFor("view", overrides)} /></button>
-          <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools <ShortcutBadge binding={shortcutFor("practice", overrides)} /></button>
-        </div>
-        <section class="tool-panel toolbar" id="score-view-options" aria-label="Score view" hidden={!viewOpen}>
-          <label>Zoom <select bind:value={zoom} on:change={updateDisplay}><option value={75}>75%</option><option value={100}>100%</option><option value={125}>125%</option><option value={150}>150%</option></select></label>
-          {#if followMode === "smooth"}
-            <span class="muted">Smooth follow uses a continuous staff.</span>
-          {:else}
-            <button type="button" aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff <ShortcutBadge binding={shortcutFor("layout", overrides)} /></button>
-          {/if}
-          <form class="measure-jump" on:submit|preventDefault={submitMeasureJump}>
-            <label>Measure <input type="number" min="1" max={measureCount || 1} required disabled={!ready}
-              bind:this={measureInput} bind:value={jumpMeasure}
-              on:focus={(event) => event.currentTarget.select()}
-              on:pointerdown={(event) => { selectMeasureOnClick = document.activeElement !== event.currentTarget; }}
-              on:click={(event) => {
-                if (selectMeasureOnClick) event.currentTarget.select();
-                selectMeasureOnClick = false;
-              }} /></label> <ShortcutBadge binding={shortcutFor("jump", overrides)} />
-            <button type="submit" disabled={!ready}>Go</button>
-          </form>
-          <span class="measure-shortcuts muted">Step notes <ShortcutBadge binding={shortcutFor("previousNote", overrides)} /><ShortcutBadge binding={shortcutFor("nextNote", overrides)} /> · Step measures <ShortcutBadge binding={shortcutFor("previous", overrides)} /><ShortcutBadge binding={shortcutFor("next", overrides)} /></span>
-        </section>
-        <section class="tool-panel toolbar" id="practice-options" aria-label="Practice tools" hidden={!practiceOpen}>
-          <button type="button" title="Play the first pitch for each singing part" disabled={!ready} on:click={playVoiceEntryNotes}>Play starting notes <ShortcutBadge binding={shortcutFor("entryNotes", overrides)} /></button>
-            <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={() => { metronome = !metronome; if (renderer) renderer.metronomeVolume = metronome ? 1 : 0; }}>Metronome <ShortcutBadge binding={shortcutFor("metronome", overrides)} /></button>
-            <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={() => { countIn = !countIn; if (renderer) renderer.countInVolume = countIn ? 1 : 0; }}>Count-in <ShortcutBadge binding={shortcutFor("countIn", overrides)} /></button>
-          <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
-            {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
-          </select></label>
-        </section>
-        {#if scoreLoading}<p class="feedback" role="status">Opening score…</p>{/if}
-        {#if scoreError}
-          <div class="feedback"><p role="alert">{scoreError}</p><button type="button" data-command="retry-score" on:click={() => selected && loadScore(selected)}>Retry score <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button></div>
+      <div class="toolbar score-tools">
+        <label>Show <select value={notationPart} disabled={!tracks.length} on:change={(event) => showPart(event.currentTarget.value)}>
+          <option value="all">All parts</option>
+          {#each tracks as track}<option value={String(track.index)}>{track.name || `Part ${track.index + 1}`}</option>{/each}
+        </select></label>
+        <label>Follow <select data-field="follow" bind:value={followMode} on:change={setFollow}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label> <ShortcutBadge binding={shortcutFor("follow", overrides)} />
+        <button type="button" bind:this={scoreViewToggle} aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view <ShortcutBadge binding={shortcutFor("view", overrides)} /></button>
+        <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools <ShortcutBadge binding={shortcutFor("practice", overrides)} /></button>
+      </div>
+      <section class="tool-panel toolbar" id="score-view-options" aria-label="Score view" hidden={!viewOpen}>
+        <label>Zoom <select bind:value={zoom} on:change={updateDisplay}><option value={75}>75%</option><option value={100}>100%</option><option value={125}>125%</option><option value={150}>150%</option></select></label>
+        {#if followMode === "smooth"}
+          <span class="muted">Smooth follow uses a continuous staff.</span>
+        {:else}
+          <button type="button" aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff <ShortcutBadge binding={shortcutFor("layout", overrides)} /></button>
         {/if}
-        <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
-          <div class="notation" class:horizontal-notation={horizontal || followMode === "smooth"}
-            use:invertNotation={invertScore} bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
-          {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
-        </div>
-        {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}
-      {:else}
-        <div class="empty">Select a score from the catalog to begin.</div>
+        <form class="measure-jump" on:submit|preventDefault={submitMeasureJump}>
+          <label>Measure <input type="number" min="1" max={measureCount || 1} required disabled={!ready}
+            bind:this={measureInput} bind:value={jumpMeasure}
+            on:focus={(event) => event.currentTarget.select()}
+            on:pointerdown={(event) => { selectMeasureOnClick = document.activeElement !== event.currentTarget; }}
+            on:click={(event) => {
+              if (selectMeasureOnClick) event.currentTarget.select();
+              selectMeasureOnClick = false;
+            }} /></label> <ShortcutBadge binding={shortcutFor("jump", overrides)} />
+          <button type="submit" disabled={!ready}>Go</button>
+        </form>
+        <span class="measure-shortcuts muted">Step notes <ShortcutBadge binding={shortcutFor("previousNote", overrides)} /><ShortcutBadge binding={shortcutFor("nextNote", overrides)} /> · Step measures <ShortcutBadge binding={shortcutFor("previous", overrides)} /><ShortcutBadge binding={shortcutFor("next", overrides)} /></span>
+      </section>
+      <section class="tool-panel toolbar" id="practice-options" aria-label="Practice tools" hidden={!practiceOpen}>
+        <button type="button" title="Play the first pitch for each singing part" disabled={!ready} on:click={playVoiceEntryNotes}>Play starting notes <ShortcutBadge binding={shortcutFor("entryNotes", overrides)} /></button>
+          <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={() => { metronome = !metronome; if (renderer) renderer.metronomeVolume = metronome ? 1 : 0; }}>Metronome <ShortcutBadge binding={shortcutFor("metronome", overrides)} /></button>
+          <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={() => { countIn = !countIn; if (renderer) renderer.countInVolume = countIn ? 1 : 0; }}>Count-in <ShortcutBadge binding={shortcutFor("countIn", overrides)} /></button>
+        <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
+          {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
+        </select></label>
+      </section>
+      {#if scoreLoading}<p class="feedback" role="status">Opening score…</p>{/if}
+      {#if scoreError}
+        <div class="feedback"><p role="alert">{scoreError}</p><button type="button" data-command="retry-score" on:click={() => selected && loadScore(selected)}>Retry score <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button></div>
       {/if}
-
+      <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
+        <div class="notation" class:horizontal-notation={horizontal || followMode === "smooth"}
+          use:invertNotation={invertScore} bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
+        {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
+      </div>
+      {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}
     </section>
+    {/if}
   </main>
 </div>

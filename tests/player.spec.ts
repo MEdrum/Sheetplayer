@@ -16,7 +16,7 @@ test("finds a score, opens a shared address and recovers from a score request er
   await catalog(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Scores" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Choose a score" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Score player" })).toHaveCount(0);
   const search = page.getByRole("searchbox", { name: "Filter scores" });
   await expect(page.getByRole("button", { name: /Evening Warmup/ })).toBeVisible();
   await page.keyboard.press("/");
@@ -39,6 +39,10 @@ test("finds a score, opens a shared address and recovers from a score request er
   await page.getByRole("button", { name: "Retry score" }).click();
   await page.getByLabel("Sheet music").scrollIntoViewIfNeeded();
   await expect(page.getByLabel("Sheet music").locator("svg").first()).toBeVisible({ timeout: 15000 });
+  await page.getByRole("link", { name: "Sheetplayer", exact: true }).click();
+  await expect(page).toHaveURL("/");
+  await expect(page.getByRole("button", { name: /Evening Warmup/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Score player" })).toHaveCount(0);
 });
 
 test("rehearses one voice at a slower tempo, looping a measure", async ({ page }) => {
