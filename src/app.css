@@ -228,24 +228,42 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 .notation .at-selection { visibility: hidden; }
 .feedback { color: var(--alert); padding: .35rem 0; }
 .feedback button { margin-top: .4rem; }
-.mixer { display: grid; gap: .4rem; }
+.mixer { display: grid; grid-template-columns: minmax(0, 1fr); gap: .4rem; }
 .mixer[hidden] { display: none; }
-.voice-row {
+.voice-strips {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: .3rem .4rem;
-  padding: .4rem 0;
-  border-top: 1px solid var(--line);
+  grid-auto-flow: column;
+  grid-auto-columns: 8.25rem;
+  justify-content: start;
+  gap: .35rem;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  padding: .25rem .25rem .55rem;
 }
-.voice-row strong { overflow-wrap: anywhere; }
-.voice-row-actions { display: flex; gap: .2rem; }
-.voice-row-actions button, .voice-shortcut-actions button { padding-inline: .35rem; }
-.voice-source { justify-self: end; }
-.voice-source select { width: 8rem; }
+.voice-strip {
+  display: grid;
+  grid-template-rows: 2rem auto auto auto;
+  align-items: center;
+  gap: .24rem;
+  min-width: 0;
+  padding: .35rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+.voice-strip strong {
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.voice-strip-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .16rem; }
+.voice-strip-actions button { padding-inline: .15rem; font-size: .73rem; }
+.voice-shortcut-actions button { padding-inline: .35rem; }
+.voice-source select { width: 100%; font-size: .8rem; }
 .midi-track-label {
   display: flex;
-  justify-self: start;
+  justify-self: center;
   align-items: center;
   gap: .35rem;
   min-width: 0;
@@ -256,7 +274,14 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 }
 .midi-track-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .midi-track-label svg { flex: none; color: var(--muted); font-size: .85em; }
-.voice-volume { display: flex; }
+.voice-volume { display: grid; justify-items: center; padding: .25rem; }
+.voice-volume input[type="range"] {
+  width: 1.65rem;
+  height: clamp(4rem, 12dvh, 7rem);
+  writing-mode: vertical-lr;
+  direction: rtl;
+  touch-action: pan-x;
+}
 .sr-only {
   position: absolute;
   width: 1px;
@@ -354,7 +379,8 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
   position: fixed;
   z-index: 3;
   inset: auto .75rem 4.5rem auto;
-  width: min(19rem, calc(100% - 1.5rem));
+  width: max-content;
+  max-width: min(36rem, calc(100% - 1.5rem));
   max-height: min(65dvh, 34rem);
   overflow: auto;
   overscroll-behavior: contain;
@@ -365,8 +391,8 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
   color: var(--accent-ink);
   border-color: var(--accent);
 }
-.voice-row button[aria-pressed="false"]:hover { background: var(--surface); }
-.voice-row button:focus-visible { outline-offset: 2px; }
+.voice-strip button[aria-pressed="false"]:hover { background: var(--surface); }
+.voice-strip button:focus-visible { outline-offset: 2px; }
 
 @media (max-width: 720px) {
   .catalog-menu { top: 3.25rem; }
@@ -381,11 +407,15 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
   .score-open .transport { inset-inline: .25rem; padding: .28rem .4rem max(.3rem, env(safe-area-inset-bottom)); gap: .25rem; }
   .score-open .mixer {
     inset: auto .35rem calc(6.6rem + env(safe-area-inset-bottom)) auto;
-    width: min(15.75rem, calc(100% - .7rem));
-    max-height: min(36dvh, 15rem);
+    max-width: min(17rem, calc(100% - .7rem));
+    max-height: min(36dvh, 15.5rem);
     padding: .45rem;
   }
+  .voice-strips { grid-auto-columns: 7.75rem; }
+  .voice-volume input[type="range"] { height: clamp(3.25rem, 9dvh, 4.5rem); }
+  .voice-strip .midi-track-label, .voice-strip-actions button, .voice-source select { min-height: 2rem; }
   .mixer .voice-shortcut-actions { gap: .25rem; }
+  .mixer .voice-shortcut-actions button { min-height: 2rem; }
   .loop-fields {
     position: fixed;
     z-index: 3;

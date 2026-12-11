@@ -2288,33 +2288,35 @@
             </details>
           {/if}
           {#if transpose !== 0 && hasStems}<p class="muted">Transposing switches TeachMe parts to synthesized sound.</p>{/if}
-          {#each tracks as track (track.index)}
-            {@const name = displayTrackName(track, midiVoiceAssignments)}
-            {@const key = preference(track)}
-            <div class="voice-row">
-              {#if selected.format === "midi"}
-                {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
-                <button type="button" class="midi-track-label" aria-haspopup="dialog"
-                  aria-label={`Edit track ${track.index + 1}: ${name}`} title={name} on:click={() => editMidiTrack(track)}>
-                  <span>{classification ? compactMidiTrackLabel(classification) : name}</span>
-                  <Icon name="edit" />
-                </button>
-              {:else}
-                <strong>{name}</strong>
-              {/if}
-              <div class="voice-row-actions">
-                <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
-                <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
-                <button type="button" aria-label={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
+          <div class="voice-strips" role="group" aria-label="Track controls">
+            {#each tracks as track (track.index)}
+              {@const name = displayTrackName(track, midiVoiceAssignments)}
+              {@const key = preference(track)}
+              <div class="voice-strip">
+                {#if selected.format === "midi"}
+                  {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
+                  <button type="button" class="midi-track-label" aria-haspopup="dialog"
+                    aria-label={`Edit track ${track.index + 1}: ${name}`} title={name} on:click={() => editMidiTrack(track)}>
+                    <span>{classification ? compactMidiTrackLabel(classification) : name}</span>
+                    <Icon name="edit" />
+                  </button>
+                {:else}
+                  <strong>{name}</strong>
+                {/if}
+                <label class="voice-volume"><span class="sr-only">{name} volume</span><input type="range" aria-orientation="vertical" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} /></label>
+                <div class="voice-strip-actions">
+                  <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
+                  <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
+                  <button type="button" aria-label={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
+                </div>
+                <label class="voice-source"><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
+                  <option value={undefined}>Default</option>
+                  <option value="virtual">Synthesized</option>
+                  {#if selected?.audioTracks?.[trackKey(track)] && transpose === 0}<option value="recorded">TeachMe</option>{/if}
+                </select></label>
               </div>
-              <label class="voice-volume"><span class="sr-only">{name} volume</span><input type="range" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} /></label>
-              <label class="voice-source"><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
-                <option value={undefined}>Default</option>
-                <option value="virtual">Synthesized</option>
-                {#if selected?.audioTracks?.[trackKey(track)] && transpose === 0}<option value="recorded">TeachMe</option>{/if}
-              </select></label>
-            </div>
-          {/each}
+            {/each}
+          </div>
         </section>
       {/if}
 

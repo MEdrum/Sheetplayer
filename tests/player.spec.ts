@@ -180,7 +180,7 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
   const mute = page.getByRole("button", { name: "Mute Alt", exact: true });
   await expect(mute).toBeVisible();
   for (const [action, key, label] of [["Mute", "m", "Mute voices"], ["Solo", "s", "Solo parts"], ["Focus", "f", "Focus voices"]]) {
-    const voiceButton = page.locator('.voice-row button[aria-label="' + action + ' Alt"]');
+    const voiceButton = page.locator('.voice-strip button[aria-label="' + action + ' Alt"]');
     await expect(voiceButton.locator("kbd")).toHaveCount(0);
     await page.keyboard.press("Shift+" + key);
     const chooser = page.getByRole("dialog", { name: label });
@@ -533,17 +533,29 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   await expect(mixer).toBeEnabled({ timeout: 16000 });
   await mixer.click();
   const panel = page.getByRole("region", { name: "Voice mixer" });
-  const rows = panel.locator(".voice-row");
-  await expect(rows).toHaveCount(2);
-  const firstRow = await rows.first().boundingBox();
-  const secondRow = await rows.last().boundingBox();
-  expect(secondRow!.y).toBeGreaterThan(firstRow!.y);
-  expect(secondRow!.x).toBeCloseTo(firstRow!.x);
+  const strips = panel.locator(".voice-strip");
+  await expect(strips).toHaveCount(2);
+  const firstStrip = await strips.first().boundingBox();
+  const secondStrip = await strips.last().boundingBox();
+  expect(secondStrip!.x).toBeGreaterThan(firstStrip!.x);
+  expect(secondStrip!.y).toBeCloseTo(firstStrip!.y);
+  const fader = strips.first().getByRole("slider");
+  const faderBounds = (await fader.boundingBox())!;
+  const titleBounds = (await strips.first().getByRole("button", { name: /^Edit track 1:/ }).boundingBox())!;
+  const controlsBounds = (await strips.first().getByRole("button", { name: /^Solo / }).boundingBox())!;
+  const sourceBounds = (await strips.first().getByRole("combobox").boundingBox())!;
+  expect(titleBounds.y).toBeLessThan(faderBounds.y);
+  expect(faderBounds.height).toBeGreaterThan(faderBounds.width);
+  expect(controlsBounds.y).toBeGreaterThan(faderBounds.y + faderBounds.height);
+  expect(sourceBounds.y).toBeGreaterThan(controlsBounds.y);
+  await fader.press("Home");
+  await fader.press("ArrowUp");
+  await expect(fader).toHaveValue("0.05");
   const viewport = page.viewportSize()!;
   if (viewport.width <= 525) {
     const bounds = (await panel.boundingBox())!;
     expect(bounds.width).toBeLessThan(viewport.width * 0.75);
-    expect(bounds.height).toBeLessThan(viewport.height * 0.37);
+    expect(bounds.height).toBeLessThan(viewport.height * 0.40);
   }
   const edit = page.getByRole("button", { name: /^Edit track 1:/ });
   await expect(edit).toHaveText("Sop.");
