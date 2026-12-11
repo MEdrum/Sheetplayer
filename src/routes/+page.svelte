@@ -951,12 +951,14 @@
       for (const staff of firstBar.bars) {
         const index = staff.bar.staff.track.index;
         if (!matching.has(index) && !dimmed.has(index)) continue;
-        const y = Math.max(staff.visualBounds.y, staffLines.y);
-        const h = Math.min(staff.visualBounds.y + staff.visualBounds.h, staffLines.y + staffLines.h) - y;
+        const inactive = dimmed.has(index);
+        const y = inactive ? staff.visualBounds.y : Math.max(staff.visualBounds.y, staffLines.y);
+        const h = inactive ? staff.visualBounds.h
+          : Math.min(staff.visualBounds.y + staff.visualBounds.h, staffLines.y + staffLines.h) - y;
         if (h <= 0) continue;
         const { x, w } = system.realBounds;
         const highlight = document.createElement("div");
-        highlight.className = dimmed.has(index) ? "dimmed-staff" : "singing-part-highlight";
+        highlight.className = inactive ? "dimmed-staff" : "singing-part-highlight";
         Object.assign(highlight.style, {
           left: x + "px", top: y + "px", width: w + "px", height: h + "px"
         });

@@ -380,7 +380,8 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .teachme-timing { padding: .2rem .25rem .55rem; }
 .teachme-timing label { display: flex; align-items: center; gap: .45rem; }
 .teachme-timing input { width: 5rem; }
-.singing-part-highlights { position: absolute; inset: 0; pointer-events: none; }
+/* AlphaTab's rendered notation fragments are positioned at z-index 1. */
+.singing-part-highlights { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .singing-part-highlight {
   position: absolute;
   border-inline-start: 3px solid var(--secondary);
@@ -391,7 +392,7 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .topbar .brand { border-inline-start: .22rem solid var(--secondary); padding-inline-start: .5rem; }
 .tool-panel, .shortcut-settings { background: color-mix(in srgb, var(--surface), var(--accent) 7%); }
 .loop-heading { border-inline-start: .2rem solid var(--secondary); padding-inline-start: .4rem; }
-.score-loop-overlay { position: absolute; inset: 0; pointer-events: none; }
+.score-loop-overlay { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
 .score-loop-overlay > div { position: absolute; }
 .outside-loop { background: rgb(110 110 110 / .24); }
 .inside-loop { background: color-mix(in srgb, var(--secondary) 24%, transparent); }
@@ -423,5 +424,5 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .voice-chooser h2 { font-size: 1.45rem; }
 .voice-chooser .toolbar { margin-block-start: .7rem; }
 .voice-shortcut-actions { margin-block-start: .5rem; }
-.dimmed-staff { position: absolute; background: #fffbf199; backdrop-filter: grayscale(1); }
-.inverted-score .dimmed-staff { background: #0009; }
+.dimmed-staff { position: absolute; background: rgb(255 251 241 / .42); }
+.inverted-score .dimmed-staff { background: rgb(0 0 0 / .34); }

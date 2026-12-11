@@ -523,6 +523,27 @@ test("auditions notes and starting pitches with synthesis and dims silenced stav
   await expect.poll(async () => (await references()).slice(12).map(({ pitch }) => pitch)).toEqual([67, 76, 67]);
 });
 
+test("dims muted and non-soloed staves above the notation", async ({ page }) => {
+  await catalog(page);
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  const dimmed = page.locator(".dimmed-staff");
+  const mute = page.getByRole("button", { name: "Mute Sopran", exact: true });
+  const solo = page.getByRole("button", { name: "Solo Alt", exact: true });
+  for (const control of [mute, solo]) {
+    await control.click();
+    await expect(dimmed).toHaveCount(1);
+    await expect.poll(() => dimmed.evaluate((overlay) => {
+      const fragment = overlay.closest(".at-surface")?.querySelector(".at-surface-svg")?.parentElement;
+      return fragment ? Number(getComputedStyle(overlay.parentElement!).zIndex) >
+        Number(getComputedStyle(fragment).zIndex) : false;
+    })).toBe(true);
+    await control.click();
+    await expect(dimmed).toHaveCount(0);
+  }
+});
+
 test("plays only simultaneous entries across split singing registers", async ({ page }) => {
   const scoreWithSplitAlt = xml
     .replace("<part-name>Alt</part-name>", "<part-name>Alt 1</part-name>")
