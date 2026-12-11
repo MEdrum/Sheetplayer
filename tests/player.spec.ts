@@ -45,6 +45,47 @@ test("finds a score, opens a shared address and recovers from a score request er
   await expect(page.getByRole("region", { name: "Score player" })).toHaveCount(0);
 });
 
+test("uses browser history and keeps a score open on the first Back", async ({ page }) => {
+  await catalog(page);
+  await page.route("**/api/scores/warmup/musicxml", (route) =>
+    route.fulfill({ status: 503, json: { message: "Notation unavailable in this navigation test." } }));
+  await page.goto("/");
+  const score = page.getByRole("button", { name: /Evening Warmup/ });
+  const heading = page.getByRole("heading", { name: "Evening Warmup" });
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await score.click();
+  await expect(page).toHaveURL("/?score=warmup");
+  await expect(heading).toBeFocused();
+  const historyLength = await page.evaluate(() => history.length);
+  await page.reload();
+  await expect(heading).toBeFocused();
+  expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  await settings.click();
+  await expect(settings).toHaveAttribute("aria-expanded", "true");
+  await page.goBack();
+  await expect(page).toHaveURL("/?score=warmup");
+  await expect(heading).toBeVisible();
+  await expect(settings).toHaveAttribute("aria-expanded", "false");
+  await settings.click();
+  await expect(settings).toHaveAttribute("aria-expanded", "true");
+  await page.goBack();
+  await expect(settings).toHaveAttribute("aria-expanded", "false");
+  await expect(heading).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL("/");
+  await expect(score).toBeVisible();
+  await expect(heading).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL("/?score=warmup");
+  await expect(heading).toBeVisible();
+  await page.getByRole("link", { name: "Sheetplayer", exact: true }).click();
+  await expect(page).toHaveURL("/");
+  await expect(score).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL("/?score=warmup");
+  await expect(heading).toBeVisible();
+});
+
 test("rehearses one voice at a slower tempo, looping a measure", async ({ page }) => {
   await catalog(page);
   await page.goto("/?score=warmup");

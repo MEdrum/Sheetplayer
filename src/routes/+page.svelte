@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { replaceState } from "$app/navigation";
+  import { afterNavigate, goto, pushState, replaceState } from "$app/navigation";
   import { onMount, tick } from "svelte";
   import type { AlphaTabApi, model, synth } from "@coderline/alphatab";
   import type { PageData } from "./$types";
@@ -258,12 +258,7 @@
       scores = result.scores;
       groups = result.groups ?? [];
       catalogError = result.error ?? "";
-      if (restoreSelection) {
-        const id = new URL(location.href).searchParams.get("score");
-        const match = scores.find((score) => score.id === id);
-        if (match) void loadScore(match, true);
-        else if (id && !catalogError) catalogError = "This score is no longer in the catalog.";
-      }
+      if (restoreSelection) restoreScore(true);
     } catch (error) {
       catalogError = error instanceof Error ? error.message : "The catalog is unavailable.";
     } finally {
@@ -271,7 +266,75 @@
     }
   }
 
-  async function loadScore(score: Score, reveal = false) {
+  function restoreScore(initial = false) {
+    const url = new URL(location.href);
+    const id = url.searchParams.get("score");
+    if (id === selected?.id) return;
+    const match = scores.find((score) => score.id === id);
+    if (match) {
+      if (initial && !scoreHistoryState().scoreHistory) {
+        const state = scoreHistoryState();
+        replaceState(url, { ...state, scoreHistory: "base" });
+        pushState(url, { ...state, scoreHistory: "guard" });
+      }
+      void loadScore(match, true);
+    } else {
+      if (selected) {
+        releaseScore();
+        selected = null;
+        ready = playing = preparing = loop = false;
+        loopLeadIn = null;
+        tracks = [];
+        closeScorePanels();
+      }
+      if (id && (initial || !catalogLoading) && !catalogError) catalogError = "This score is no longer in the catalog.";
+    }
+  }
+
+  afterNavigate(({ type }) => {
+    if (type !== "enter") restoreScore();
+  });
+
+  async function openScore(score: Score) {
+    if (selected?.id === score.id) {
+      void loadScore(score, true);
+      return;
+    }
+    const url = new URL(location.href);
+    url.searchParams.set("score", score.id);
+    await goto(url, { state: { scoreHistory: "base" } });
+    if (location.href === url.href) pushState(url, { scoreHistory: "guard" });
+  }
+
+  function closeScorePanels() {
+    voiceAction = null;
+    capturing = null;
+    pickLoop = null;
+    settingsOpen = shortcutsOpen = catalogOpen = mixerOpen = loopOpen = viewOpen = practiceOpen = false;
+    if (renderer) renderer.settings.player.enableSeekToClick = true;
+  }
+
+  function scoreHistoryState(): App.PageState {
+    // Read the persisted SvelteKit state because hydration resets page.state.
+    return history.state?.["sveltekit:states"] ?? {};
+  }
+
+  function scoreBackStep() {
+    if (scoreHistoryState().scoreHistory !== "base" || !selected ||
+        new URL(location.href).searchParams.get("score") !== selected.id) return;
+    closeScorePanels();
+    playerHeading?.focus({ preventScroll: true });
+  }
+
+  function rearmScoreBackStep(event: PointerEvent | KeyboardEvent) {
+    const state = scoreHistoryState();
+    if (!selected || state.scoreHistory !== "base" ||
+        (event instanceof KeyboardEvent && (event.altKey || event.metaKey || event.ctrlKey ||
+          ["Alt", "Control", "Meta", "Shift", "BrowserBack", "BrowserForward"].includes(event.key)))) return;
+    pushState(location.href, { ...state, scoreHistory: "guard" });
+  }
+
+  function releaseScore() {
     request?.abort();
     followObserver?.disconnect();
     cancelAnimationFrame(seekFrame);
@@ -282,6 +345,12 @@
     renderer?.destroy();
     engine?.destroy();
     renderer = null;
+    engine = null;
+    pitchPreview.stop();
+  }
+
+  async function loadScore(score: Score, reveal = false) {
+    releaseScore();
     const nextEngine = new RecordedVoiceEngine((message) => {
       if (engine === nextEngine) audioError = message;
     });
@@ -291,7 +360,6 @@
     selected = score;
     teachMeAdvance = Number(localStorage.getItem("sheetplayer-teachme-timing:" + score.id)) || 0;
     voiceAction = null;
-    pitchPreview.stop();
     catalogOpen = mixerOpen = loopOpen = viewOpen = practiceOpen = false;
     currentMeasure = 1;
     lastFollowMeasure = -1;
@@ -308,9 +376,6 @@
     soloParts = new Set();
     synthLevels.clear();
     transpose = 0;
-    const url = new URL(location.href);
-    url.searchParams.set("score", score.id);
-    replaceState(url, {});
     if (reveal) {
       await tick();
       if (controller.signal.aborted) return;
@@ -1700,12 +1765,12 @@
   <meta name="theme-color" content={themeColors[activeTheme]} />
 </svelte:head>
 
-<svelte:window on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
+<svelte:window on:popstate={scoreBackStep} on:pointerdown={rearmScoreBackStep} on:keydown={rearmScoreBackStep} on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
 <svelte:document on:visibilitychange={watchListeningPosition} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
 <div class="app" class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
   <header class="topbar">
-    <a class="brand" href="/" data-sveltekit-reload>Sheetplayer</a>
+    <a class="brand" href="/">Sheetplayer</a>
     <nav aria-label="Player menu">
       <button class="shortcut-toggle" type="button" aria-expanded={shortcutsOpen} on:click={toggleShortcutSettings}>Keyboard shortcuts <ShortcutBadge binding={shortcutFor("help", overrides)} /></button>
       {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={showCatalog}><Icon name="scores" /><ShortcutBadge binding={shortcutFor("scores", overrides)} /></button>{/if}
@@ -1890,7 +1955,7 @@
           <section class="score-group" aria-labelledby={`group-${group.id}`}>
             <h2 id={`group-${group.id}`}>{group.name}</h2>
             {#each group.scores as score (score.id)}
-              <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => loadScore(score, true)}>
+              <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => openScore(score)}>
                 <span>{title(score)}</span>
                 <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
               </button>
