@@ -2268,9 +2268,9 @@
       {#if tracks.length}
         <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" hidden={!mixerOpen}>
           <div class="toolbar voice-shortcut-actions">
-            {#each ["mute", "solo", "focus"] as action}
-              <button type="button" on:click={() => chooseVoices(action as VoiceAction)}>
-                {voiceActionLabels[action as VoiceAction]} <ShortcutBadge binding={shortcutFor(action as VoiceAction, overrides)} />
+            {#each Object.keys(voiceActionLabels) as action}
+              <button type="button" aria-haspopup="dialog" aria-label={voiceActionLabels[action as VoiceAction]} on:click={() => chooseVoices(action as VoiceAction)}>
+                {voiceLabel(action)}… <ShortcutBadge binding={shortcutFor(action as VoiceAction, overrides)} />
               </button>
             {/each}
           </div>
@@ -2302,11 +2302,13 @@
               {:else}
                 <strong>{name}</strong>
               {/if}
+              <div class="voice-row-actions">
+                <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
+                <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
+                <button type="button" aria-label={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
+              </div>
               <label class="voice-volume"><span class="sr-only">{name} volume</span><input type="range" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} /></label>
-              <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
-              <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
-              <button type="button" aria-label={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
-              <label><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
+              <label class="voice-source"><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
                 <option value={undefined}>Default</option>
                 <option value="virtual">Synthesized</option>
                 {#if selected?.audioTracks?.[trackKey(track)] && transpose === 0}<option value="recorded">TeachMe</option>{/if}

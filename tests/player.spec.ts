@@ -532,6 +532,19 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
   await expect(mixer).toBeEnabled({ timeout: 16000 });
   await mixer.click();
+  const panel = page.getByRole("region", { name: "Voice mixer" });
+  const rows = panel.locator(".voice-row");
+  await expect(rows).toHaveCount(2);
+  const firstRow = await rows.first().boundingBox();
+  const secondRow = await rows.last().boundingBox();
+  expect(secondRow!.y).toBeGreaterThan(firstRow!.y);
+  expect(secondRow!.x).toBeCloseTo(firstRow!.x);
+  const viewport = page.viewportSize()!;
+  if (viewport.width <= 525) {
+    const bounds = (await panel.boundingBox())!;
+    expect(bounds.width).toBeLessThan(viewport.width * 0.75);
+    expect(bounds.height).toBeLessThan(viewport.height * 0.37);
+  }
   const edit = page.getByRole("button", { name: /^Edit track 1:/ });
   await expect(edit).toHaveText("Sop.");
   await edit.click();

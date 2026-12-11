@@ -232,14 +232,17 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 .mixer[hidden] { display: none; }
 .voice-row {
   display: grid;
-  grid-template-columns: minmax(5rem, 1fr) minmax(4rem, 1.4fr) auto auto auto minmax(7.5rem, auto);
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: .45rem;
+  gap: .3rem .4rem;
   padding: .4rem 0;
   border-top: 1px solid var(--line);
 }
-.voice-row select { width: 100%; }
 .voice-row strong { overflow-wrap: anywhere; }
+.voice-row-actions { display: flex; gap: .2rem; }
+.voice-row-actions button, .voice-shortcut-actions button { padding-inline: .35rem; }
+.voice-source { justify-self: end; }
+.voice-source select { width: 8rem; }
 .midi-track-label {
   display: flex;
   justify-self: start;
@@ -268,9 +271,6 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 @media (max-width: 525px) {
   .transport { grid-template-columns: 1fr auto; gap: .45rem; }
   .transport-buttons { grid-column: span 2; }
-  .voice-row { grid-template-columns: minmax(0, 1fr) auto auto auto; }
-  .voice-volume { grid-column: 1; grid-row: 2; }
-  .voice-row label:last-child { grid-column: span 3; }
   button, select, a.midi-download { min-height: 2.75rem; }
 }
 .pairing form, .linked-device { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
@@ -348,14 +348,16 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 .loop-point span { font-variant-numeric: tabular-nums; }
 .loop-adjust { display: flex; gap: .3rem; }
 .loop-adjust button { white-space: nowrap; }
-.mixer-head { margin: .55rem 0; }
+.mixer-head { margin: .25rem 0; gap: .4rem; }
 .mixer-head input { width: clamp(5rem, 14vw, 10rem); }
 .score-open .mixer {
   position: fixed;
   z-index: 3;
-  inset: auto max(.5rem, calc((100% - 74rem) / 2)) 4.5rem;
+  inset: auto .75rem 4.5rem auto;
+  width: min(19rem, calc(100% - 1.5rem));
   max-height: min(65dvh, 34rem);
   overflow: auto;
+  overscroll-behavior: contain;
   box-shadow: 0 .35rem 1.4rem #180d0835;
 }
 button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
@@ -377,7 +379,13 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
   .score-tools select { min-height: 2.35rem; font-size: .82rem; }
   .score-frame .notation { height: max(16rem, calc(100dvh - 13.8rem - env(safe-area-inset-bottom))); }
   .score-open .transport { inset-inline: .25rem; padding: .28rem .4rem max(.3rem, env(safe-area-inset-bottom)); gap: .25rem; }
-  .score-open .mixer { inset: auto .35rem calc(6.6rem + env(safe-area-inset-bottom)); max-height: 60dvh; }
+  .score-open .mixer {
+    inset: auto .35rem calc(6.6rem + env(safe-area-inset-bottom)) auto;
+    width: min(15.75rem, calc(100% - .7rem));
+    max-height: min(36dvh, 15rem);
+    padding: .45rem;
+  }
+  .mixer .voice-shortcut-actions { gap: .25rem; }
   .loop-fields {
     position: fixed;
     z-index: 3;
@@ -443,6 +451,5 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .midi-track-actions { justify-content: space-between; }
 .midi-track-publish { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .8rem; }
 .midi-track-publish p { margin-top: .45rem; }
-.voice-shortcut-actions { margin-block-start: .5rem; }
 .dimmed-staff { position: absolute; background: rgb(255 251 241 / .42); }
 .inverted-score .dimmed-staff { background: rgb(0 0 0 / .34); }
