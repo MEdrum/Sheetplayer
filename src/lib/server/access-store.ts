@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
+import { parseMidiTrackAssignment, type MidiTrackAssignments } from "../midi-track-assignment";
 
 const { DatabaseSync: SqliteDatabase } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -112,13 +113,18 @@ export class AccessStore {
     }
   }
 
-  getMidiVoices(scoreId: string): { trackNames: string[]; assignments: Record<number, string> } | null {
+  getMidiVoices(scoreId: string): { trackNames: string[]; assignments: MidiTrackAssignments } | null {
     const row = this.db.prepare("SELECT track_names, assignments FROM midi_voice_assignments WHERE score_id = ?")
       .get(scoreId) as { track_names: string; assignments: string } | undefined;
-    return row ? { trackNames: JSON.parse(row.track_names), assignments: JSON.parse(row.assignments) } : null;
+    if (!row) return null;
+    const assignments = Object.fromEntries(Object.entries(JSON.parse(row.assignments)).flatMap(([index, value]) => {
+      const assignment = parseMidiTrackAssignment(value);
+      return assignment ? [[index, assignment]] : [];
+    }));
+    return { trackNames: JSON.parse(row.track_names), assignments };
   }
 
-  saveMidiVoices(scoreId: string, trackNames: string[], assignments: Record<number, string>): void {
+  saveMidiVoices(scoreId: string, trackNames: string[], assignments: MidiTrackAssignments): void {
     this.db.prepare(`
       INSERT INTO midi_voice_assignments VALUES (?, ?, ?)
       ON CONFLICT(score_id) DO UPDATE SET track_names = excluded.track_names, assignments = excluded.assignments

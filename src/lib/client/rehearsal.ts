@@ -1,12 +1,13 @@
 const aliases: Record<string, string> = {
   soprano: "soprano", sopran: "soprano",
   mezzo: "mezzo", mezzosopran: "mezzo", mezzosoprano: "mezzo",
-  alto: "alto", alt: "alto", tenor: "tenor", bass: "bass"
+  alto: "alto", alt: "alto", contralto: "contralto", countertenor: "countertenor",
+  tenor: "tenor", baritone: "baritone", bariton: "baritone", bass: "bass"
 };
 
 /** Uses a known choir-part alias, retaining labels for distinct numbered parts. */
 export function voiceId(name: string, index: number): string {
-  const match = /^(mezzo(?:[ -]?soprano?)?|soprano?|alto?|tenor|bass)(?:\s*[- ]?\s*(\d+))?$/i.exec(name.trim());
+  const match = /^(mezzo(?:[ -]?soprano?)?|soprano?|alto?|contralto|countertenor|tenor|baritone?|bass)(?:\s*[- ]?\s*(\d+))?$/i.exec(name.trim());
   if (!match) return `track-${index}`;
   const voice = aliases[match[1].toLowerCase().replace(/[- ]/g, "")];
   return match[2] ? `${voice}-${match[2]}` : voice;
@@ -45,12 +46,17 @@ export function transportTime(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-export const singingVoices = ["soprano", "mezzo", "alto", "tenor", "bass"] as const;
+export const singingVoices = ["soprano", "mezzo", "alto", "contralto", "countertenor", "tenor", "baritone", "bass"] as const;
+export type SingingVoice = typeof singingVoices[number];
+
+export function isSingingVoice(value: unknown): value is SingingVoice {
+  return singingVoices.some((voice) => voice === value);
+}
 
 /** Prefers an exact division, falling back to an undivided part when available. */
 export function singingTrackIndexes(names: string[], preference: string): Set<number> {
-  const match = /^(soprano|mezzo|alto|tenor|bass)(?:-([123]))?$/.exec(preference);
-  if (!match) return new Set();
+  const match = /^([a-z]+)(?:-(\d+))?$/.exec(preference);
+  if (!match || !isSingingVoice(match[1])) return new Set();
   const ids = names.map(voiceId);
   const family = match[1];
   const exact = Boolean(match[2]) && ids.includes(preference);

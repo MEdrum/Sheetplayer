@@ -1,5 +1,5 @@
 import { error, json, type RequestHandler } from "@sveltejs/kit";
-import { singingVoices } from "$lib/client/rehearsal";
+import { parseMidiTrackAssignment, type MidiTrackAssignments } from "$lib/midi-track-assignment";
 import { accessStore } from "$lib/server/access-instance";
 import { adminStatus, readAdminBody, requireAdmin } from "$lib/server/admin";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
@@ -26,15 +26,17 @@ export const PUT: RequestHandler = async ({ params, locals, cookies, request, ur
       !assignments || typeof assignments !== "object" || Array.isArray(assignments)) {
     throw error(400, "Invalid MIDI track assignments.");
   }
-  const entries = Object.entries(assignments);
-  const allowed: ReadonlySet<string> = new Set(["", ...singingVoices]);
-  if (entries.some(([index, voice]) =>
-    !/^(?:0|[1-9]\d*)$/.test(index) || Number(index) >= trackNames.length || !allowed.has(voice))) {
-    throw error(400, "Invalid MIDI track or voice.");
+  const parsed: MidiTrackAssignments = {};
+  for (const [index, voice] of Object.entries(assignments)) {
+    const assignment = parseMidiTrackAssignment(voice);
+    if (!/^(?:0|[1-9]\d*)$/.test(index) || Number(index) >= trackNames.length || !assignment) {
+      throw error(400, "Invalid MIDI track or voice.");
+    }
+    parsed[Number(index)] = assignment;
   }
   const id = params.id ?? "";
   await requireMidiScore(locals.sessionId, id);
   requireAdmin(cookies);
-  accessStore().saveMidiVoices(id, trackNames, Object.fromEntries(entries));
+  accessStore().saveMidiVoices(id, trackNames, parsed);
   return json({ saved: true }, { headers });
 };

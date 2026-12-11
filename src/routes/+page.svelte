@@ -14,7 +14,12 @@
   import Icon from "$lib/components/Icon.svelte";
   import ShortcutBadge from "$lib/components/ShortcutBadge.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
-  import { loopBoundaryX, midiVoiceLabel, selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
+  import { isSingingVoice, loopBoundaryX, selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
+  import {
+    importedMidiAssignment, isMidiTrackKind, isMidiVocalAssignment, midiTrackKinds, midiTrackLabel,
+    midiVoiceDivisions, parseMidiTrackAssignment, type MidiTrackAssignment, type MidiTrackAssignments,
+    type MidiVocalAssignment, type PersonalMidiTrackAssignments
+  } from "$lib/midi-track-assignment";
 
   export let data: PageData;
 
@@ -167,24 +172,29 @@
 
   const title = (score: Score) => score.name.replace(/\.[^.]+$/, "");
   const trackKey = (track: model.Track) => voiceId(track.name, track.index);
-  let personalMidiVoices: Record<number, string> = {};
-  let sharedMidiVoices: Record<number, string> = {};
-  let midiVoiceAssignments: Record<number, string> = {};
+  let personalMidiVoices: PersonalMidiTrackAssignments = {};
+  let sharedMidiVoices: MidiTrackAssignments = {};
+  let midiVoiceAssignments: MidiTrackAssignments = {};
   let canPublishMidiVoices = false;
   let publishingMidiVoices = false;
   let midiVoiceMessage = "";
-  const singingLabel = (track: model.Track) => selected?.format === "midi"
-    ? midiVoiceAssignments[track.index] ?? midiVoiceLabel(track.name)
-    : track.name;
-  const singingFamily = (track: model.Track) => voiceId(singingLabel(track), track.index).split("-")[0];
+  const midiTrackAssignment = (track: model.Track, assignments: MidiTrackAssignments) =>
+    assignments[track.index] ?? importedMidiAssignment(track.name, track.index);
+  const singingLabel = (track: model.Track) => {
+    if (selected?.format !== "midi") return track.name;
+    const assignment = midiTrackAssignment(track, midiVoiceAssignments);
+    if (assignment?.kind !== "choir" || !assignment.register) return "";
+    return assignment.division ? `${assignment.register}-${assignment.division}` : assignment.register;
+  };
+  const singingFamily = (track: model.Track) => {
+    if (selected?.format === "midi" && midiTrackAssignment(track, midiVoiceAssignments)?.kind === "solo") return "solo";
+    return voiceId(singingLabel(track), track.index).split("-")[0];
+  };
   const voiceLabel = (voice: string) => voice[0].toUpperCase() + voice.slice(1);
-  function displayTrackName(track: model.Track, assignments: Record<number, string>) {
-    if (selected?.format === "midi") {
-      const name = assignments[track.index] ?? midiVoiceLabel(track.name);
-      const id = voiceId(name, track.index);
-      if (!id.startsWith("track-")) return voiceLabel(id.replace("-", " "));
-    }
-    return track.name || `Part ${track.index + 1}`;
+  function displayTrackName(track: model.Track, assignments: MidiTrackAssignments) {
+    const name = track.name || `Part ${track.index + 1}`;
+    const assignment = selected?.format === "midi" ? midiTrackAssignment(track, assignments) : undefined;
+    return assignment ? midiTrackLabel(assignment, name) : name;
   }
   const preference = (track: model.Track) => `${selected?.id}:${track.index}:${trackKey(track)}`;
 
@@ -385,9 +395,10 @@
     if (score.format === "midi") {
       try {
         const saved = JSON.parse(localStorage.getItem("sheetplayer-midi-voices:" + score.id) ?? "{}");
-        personalMidiVoices = Object.fromEntries(Object.entries(saved)
-          .filter((entry): entry is [string, string] =>
-            entry[1] === "" || entry[1] === "auto" || singingVoices.some((family) => family === entry[1])));
+        personalMidiVoices = Object.fromEntries(Object.entries(saved).flatMap(([index, value]) => {
+          const assignment = value === "auto" ? value : parseMidiTrackAssignment(value);
+          return assignment ? [[index, assignment]] : [];
+        }));
       } catch { /* Use the imported track labels if saved assignments are unreadable. */ }
       updateMidiVoiceAssignments();
     }
@@ -922,7 +933,11 @@
     const surface = scoreHost.querySelector(".at-surface");
     if (!surface) return;
     surface.querySelector(".singing-part-highlights")?.remove();
-    const matching = singingTrackIndexes(tracks.map(singingLabel), singingPart);
+    const matching = singingPart === "choir" || singingPart === "solo"
+      ? new Set(tracks.filter((track) => selected?.format === "midi"
+        ? midiTrackAssignment(track, midiVoiceAssignments)?.kind === singingPart
+        : singingPart === "choir" && isSingingVoice(singingFamily(track))).map((track) => track.index))
+      : singingTrackIndexes(tracks.map(singingLabel), singingPart);
     const dimmed = new Set(tracks.filter(isSilenced).map((track) => track.index));
     if ((!matching.size && !dimmed.size) || !api.boundsLookup) return;
 
@@ -1087,11 +1102,15 @@
   function playVoiceEntryNotes() {
     const api = renderer;
     if (!api?.tickCache) return;
-    const families = ["bass", "tenor", "alto", "mezzo", "soprano"];
-    const voices = tracks.filter((track) => !isSilenced(track) && families.includes(singingFamily(track)));
-    const groups = families.map((family) =>
-      firstVoicePitches(voices.filter((track) => singingFamily(track) === family), api)
-    ).filter((pitches) => pitches.length > 0);
+    const audible = tracks.filter((track) => !isSilenced(track));
+    const choir = [...singingVoices].reverse().map((family) => audible.filter((track) => singingFamily(track) === family));
+    const otherSingers = selected?.format === "midi" ? audible.filter((track) => {
+      const assignment = midiTrackAssignment(track, midiVoiceAssignments);
+      return isMidiVocalAssignment(assignment) && (assignment.kind === "solo" || !assignment.register);
+    }).map((track) => [track]) : [];
+    const parts = [...choir, ...otherSingers].filter((group) => group.length > 0);
+    const voices = parts.flat();
+    const groups = parts.map((group) => firstVoicePitches(group, api)).filter((pitches) => pitches.length > 0);
     audioError = groups.length ? "" : "No starting notes for the audible singing parts from this position.";
     playPitchReferenceGroups(groups, 0.98, 0.8, pitchesAtPlayhead(api, voices));
   }
@@ -1123,7 +1142,7 @@
     if (renderer) paintStaffHighlights(renderer);
   }
 
-  function assignMidiVoice(track: model.Track, voice: string) {
+  function assignMidiVoice(track: model.Track, voice: MidiTrackAssignment | "default" | "auto") {
     if (selected?.format !== "midi") return;
     const assignments = { ...personalMidiVoices };
     if (voice === "default") delete assignments[track.index];
@@ -1133,9 +1152,27 @@
     updateMidiVoiceAssignments();
   }
 
+  function setMidiTrackKind(track: model.Track, kind: string) {
+    if (kind === "auto" || kind === "default") return assignMidiVoice(track, kind);
+    if (!isMidiTrackKind(kind)) return;
+    const current = midiTrackAssignment(track, midiVoiceAssignments);
+    const assignment = kind === "choir" || kind === "solo"
+      ? { ...(isMidiVocalAssignment(current) ? current : {}), kind }
+      : { kind };
+    assignMidiVoice(track, assignment);
+  }
+
+  function setMidiRegister(track: model.Track, assignment: MidiVocalAssignment, register: string) {
+    assignMidiVoice(track, { ...assignment, register: isSingingVoice(register) ? register : undefined });
+  }
+
+  function setMidiDivision(track: model.Track, assignment: MidiVocalAssignment, division: string) {
+    assignMidiVoice(track, { ...assignment, division: division ? Number(division) : undefined });
+  }
+
   function updateMidiVoiceAssignments() {
     midiVoiceAssignments = Object.fromEntries(Object.entries({ ...sharedMidiVoices, ...personalMidiVoices })
-      .filter(([, voice]) => voice !== "auto"));
+      .filter((entry): entry is [string, MidiTrackAssignment] => entry[1] !== "auto"));
     if (renderer) paintStaffHighlights(renderer);
   }
 
@@ -1915,13 +1952,13 @@
       <h2 id="voice-chooser-title" tabindex="-1">{voiceActionLabels[voiceAction]}</h2>
       <p class="muted" id="voice-chooser-description">Use S, M, A, T, or B for a whole voice group. Use 1–9 or 0 for an individual part.</p>
       <div class="toolbar" role="group" aria-label="Voice groups">
-        {#each singingVoices as family}
+        {#each [...singingVoices, "solo"] as family}
           {@const members = tracks.filter((track) => singingFamily(track) === family).map((track) => track.index)}
           {#if members.length}
             <button type="button" aria-label={family + " group"}
               aria-pressed={members.every((index) => voiceDraft.has(index)) ? true : members.some((index) => voiceDraft.has(index)) ? "mixed" : false}
               on:click={() => toggleVoiceDraft(members)}>
-              {family[0].toUpperCase() + family.slice(1)} <ShortcutBadge binding={voiceKeys[family]} />
+              {voiceLabel(family)} <ShortcutBadge binding={voiceKeys[family] ?? ""} />
             </button>
           {/if}
         {/each}
@@ -1999,10 +2036,12 @@
         <label>I sing
           <select bind:value={singingPart} on:change={saveSingingPart}>
             <option value="">No staff highlight</option>
+            <option value="choir">Choir voices</option>
+            <option value="solo">Solo voices</option>
             {#each singingVoices as voice}
               <optgroup label={voice[0].toUpperCase() + voice.slice(1)}>
                 <option value={voice}>{voice[0].toUpperCase() + voice.slice(1)} (all)</option>
-                {#each [1, 2, 3] as division}
+                {#each midiVoiceDivisions as division}
                   <option value={voice + "-" + division}>{voice[0].toUpperCase() + voice.slice(1)} {division}</option>
                 {/each}
               </optgroup>
@@ -2172,17 +2211,32 @@
               <div class="midi-voice-assignments">
                 {#each tracks as track (track.index)}
                   {@const shared = sharedMidiVoices[track.index]}
+                  {@const personal = personalMidiVoices[track.index]}
+                  {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
                   <div class="toolbar">
                     <label>Track {track.index + 1}{track.name ? " · " + track.name : ""}
-                      <select value={personalMidiVoices[track.index] ?? "default"} on:change={(event) => assignMidiVoice(track, event.currentTarget.value)}>
-                        <option value="default">{shared === undefined ? "Automatic" : shared ? `Shared: ${voiceLabel(shared)}` : "Shared: Excluded"}</option>
-                        {#if shared !== undefined || personalMidiVoices[track.index] === "auto"}<option value="auto">Use imported name</option>{/if}
-                        <option value="">Exclude from singing parts</option>
-                        {#each singingVoices as voice}
-                          <option value={voice}>{voiceLabel(voice)}</option>
+                      <select value={personal === "auto" ? personal : personal?.kind ?? "default"} on:change={(event) => setMidiTrackKind(track, event.currentTarget.value)}>
+                        <option value="default">{shared ? `Shared: ${midiTrackLabel(shared)}` : "Automatic"}</option>
+                        {#if shared || personal === "auto"}<option value="auto">Use imported name</option>{/if}
+                        {#each Object.entries(midiTrackKinds) as [kind, label]}
+                          <option value={kind}>{label}</option>
                         {/each}
                       </select>
                     </label>
+                    {#if isMidiVocalAssignment(classification)}
+                      <label>Register
+                        <select aria-label={`Register for track ${track.index + 1}`} value={classification.register ?? ""} on:change={(event) => setMidiRegister(track, classification, event.currentTarget.value)}>
+                          <option value="">Unspecified</option>
+                          {#each singingVoices as voice}<option value={voice}>{voiceLabel(voice)}</option>{/each}
+                        </select>
+                      </label>
+                      <label>Division
+                        <select aria-label={`Division for track ${track.index + 1}`} value={classification.division ?? ""} on:change={(event) => setMidiDivision(track, classification, event.currentTarget.value)}>
+                          <option value="">None</option>
+                          {#each midiVoiceDivisions as division}<option value={division}>{division}</option>{/each}
+                        </select>
+                      </label>
+                    {/if}
                     <button type="button" aria-label={`Preview track ${track.index + 1}`} on:click={() => previewMidiTrack(track)}>Preview pitch</button>
                   </div>
                 {/each}

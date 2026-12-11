@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loopBoundaryX, midiVoiceLabel, selectionRange, singingTrackIndexes, transportTime, voiceId } from "../src/lib/client/rehearsal";
+import { importedMidiAssignment, midiTrackLabel, parseMidiTrackAssignment } from "../src/lib/midi-track-assignment";
 
 describe("rehearsal controls", () => {
   it("maps localized names without merging divided voices", () => {
@@ -47,5 +48,24 @@ describe("singing part preferences", () => {
     expect([...singingTrackIndexes(labels, "alto")]).toEqual([2]);
     expect([...singingTrackIndexes(labels, "alto-2")]).toEqual([2]);
     expect([...singingTrackIndexes(labels, "tenor")]).toEqual([5]);
+  });
+});
+
+describe("MIDI track classifications", () => {
+  it("keeps earlier assignments and separates choir divisions from solo parts", () => {
+    expect(parseMidiTrackAssignment("alto")).toEqual({ kind: "choir", register: "alto" });
+    expect(parseMidiTrackAssignment("")).toEqual({ kind: "other" });
+    expect(importedMidiAssignment("Piano, Bariton 2", 1)).toEqual({ kind: "choir", register: "baritone", division: 2 });
+    expect(midiTrackLabel({ kind: "solo", register: "countertenor", division: 2 })).toBe("Countertenor 2 (solo)");
+    expect(midiTrackLabel({ kind: "solo" })).toBe("Solo");
+    expect([...singingTrackIndexes(["Baritone 2", "Baritone"], "baritone-2")]).toEqual([0]);
+  });
+
+  it("keeps non-singing roles separate and rejects invalid register and division values", () => {
+    expect(parseMidiTrackAssignment({ kind: "percussion" })).toEqual({ kind: "percussion" });
+    expect(midiTrackLabel({ kind: "instrument" }, "Piano")).toBe("Instrument · Piano");
+    expect(parseMidiTrackAssignment({ kind: "spoken", register: "alto" })).toBeUndefined();
+    expect(parseMidiTrackAssignment({ kind: "choir", register: "guitar" })).toBeUndefined();
+    expect(parseMidiTrackAssignment({ kind: "solo", division: 0 })).toBeUndefined();
   });
 });
