@@ -12,6 +12,11 @@ export function voiceId(name: string, index: number): string {
   return match[2] ? `${voice}-${match[2]}` : voice;
 }
 
+/** MuseScore prefixes an imported MIDI track name with its playback instrument. */
+export function midiVoiceLabel(name: string): string {
+  return name.slice(name.lastIndexOf(",") + 1).trim();
+}
+
 export function selectionRange(
   bars: readonly { start: number; end: number }[], first: number, last: number
 ): { startTick: number; endTick: number } | null {

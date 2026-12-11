@@ -14,7 +14,7 @@
   import Icon from "$lib/components/Icon.svelte";
   import ShortcutBadge from "$lib/components/ShortcutBadge.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
-  import { selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
+  import { midiVoiceLabel, selectionRange, singingTrackIndexes, singingVoices, transportTime, voiceId } from "$lib/client/rehearsal";
 
   export let data: PageData;
 
@@ -166,6 +166,12 @@
 
   const title = (score: Score) => score.name.replace(/\.[^.]+$/, "");
   const trackKey = (track: model.Track) => voiceId(track.name, track.index);
+  let midiVoiceAssignments: Record<number, string> = {};
+  const singingLabel = (track: model.Track) => selected?.format === "midi"
+    ? midiVoiceAssignments[track.index] ?? midiVoiceLabel(track.name)
+    : track.name;
+  const singingFamily = (track: model.Track) => voiceId(singingLabel(track), track.index).split("-")[0];
+  const voiceLabel = (voice: string) => voice[0].toUpperCase() + voice.slice(1);
   const preference = (track: model.Track) => `${selected?.id}:${track.index}:${trackKey(track)}`;
 
   function sourceFor(track: model.Track): AudioSource {
@@ -358,6 +364,15 @@
     const controller = new AbortController();
     request = controller;
     selected = score;
+    midiVoiceAssignments = {};
+    if (score.format === "midi") {
+      try {
+        const saved = JSON.parse(localStorage.getItem("sheetplayer-midi-voices:" + score.id) ?? "{}");
+        midiVoiceAssignments = Object.fromEntries(Object.entries(saved)
+          .filter((entry): entry is [string, string] =>
+            entry[1] === "" || singingVoices.some((family) => family === entry[1])));
+      } catch { /* Use the imported track labels if saved assignments are unreadable. */ }
+    }
     teachMeAdvance = Number(localStorage.getItem("sheetplayer-teachme-timing:" + score.id)) || 0;
     voiceAction = null;
     catalogOpen = mixerOpen = loopOpen = viewOpen = practiceOpen = false;
@@ -894,7 +909,7 @@
     const surface = scoreHost.querySelector(".at-surface");
     if (!surface) return;
     surface.querySelector(".singing-part-highlights")?.remove();
-    const matching = singingTrackIndexes(tracks.map((track) => track.name), singingPart);
+    const matching = singingTrackIndexes(tracks.map(singingLabel), singingPart);
     const dimmed = new Set(tracks.filter(isSilenced).map((track) => track.index));
     if ((!matching.size && !dimmed.size) || !api.boundsLookup) return;
 
@@ -1023,9 +1038,9 @@
     const api = renderer;
     if (!api?.tickCache) return;
     const families = ["bass", "tenor", "alto", "mezzo", "soprano"];
-    const voices = tracks.filter((track) => !isSilenced(track) && families.includes(trackKey(track).split("-")[0]));
+    const voices = tracks.filter((track) => !isSilenced(track) && families.includes(singingFamily(track)));
     const groups = families.map((family) =>
-      firstVoicePitches(voices.filter((track) => trackKey(track).split("-")[0] === family), api)
+      firstVoicePitches(voices.filter((track) => singingFamily(track) === family), api)
     ).filter((pitches) => pitches.length > 0);
     audioError = groups.length ? "" : "No starting notes for the audible singing parts from this position.";
     playPitchReferenceGroups(groups, 0.98, 0.8, pitchesAtPlayhead(api, voices));
@@ -1055,6 +1070,16 @@
 
   function saveSingingPart() {
     localStorage.setItem("sheetplayer-singing-part", singingPart);
+    if (renderer) paintStaffHighlights(renderer);
+  }
+
+  function assignMidiVoice(track: model.Track, voice: string) {
+    if (selected?.format !== "midi") return;
+    const assignments = { ...midiVoiceAssignments };
+    if (voice === "auto") delete assignments[track.index];
+    else assignments[track.index] = voice;
+    midiVoiceAssignments = assignments;
+    localStorage.setItem("sheetplayer-midi-voices:" + selected.id, JSON.stringify(assignments));
     if (renderer) paintStaffHighlights(renderer);
   }
 
@@ -1643,7 +1668,7 @@
     const binding = event.key.toLowerCase();
     const part = tracks[chooserDigits.indexOf(binding)];
     const indexes = part ? [part.index] : tracks.filter((track) =>
-      voiceKeys[trackKey(track).split("-")[0]] === binding).map((track) => track.index);
+      voiceKeys[singingFamily(track)] === binding).map((track) => track.index);
     if (indexes.length) {
       event.preventDefault();
       if (!event.repeat) toggleVoiceDraft(indexes);
@@ -1791,7 +1816,7 @@
       <p class="muted" id="voice-chooser-description">Use S, M, A, T, or B for a whole voice group. Use 1–9 or 0 for an individual part.</p>
       <div class="toolbar" role="group" aria-label="Voice groups">
         {#each singingVoices as family}
-          {@const members = tracks.filter((track) => trackKey(track).split("-")[0] === family).map((track) => track.index)}
+          {@const members = tracks.filter((track) => singingFamily(track) === family).map((track) => track.index)}
           {#if members.length}
             <button type="button" aria-label={family + " group"}
               aria-pressed={members.every((index) => voiceDraft.has(index)) ? true : members.some((index) => voiceDraft.has(index)) ? "mixed" : false}
@@ -2041,6 +2066,24 @@
 
       {#if tracks.length}
         <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" hidden={!mixerOpen}>
+          {#if selected.format === "midi"}
+            <details>
+              <summary>Assign MIDI voices</summary>
+              <div class="toolbar">
+                {#each tracks as track (track.index)}
+                  <label>Track {track.index + 1}{track.name ? " · " + track.name : ""}
+                    <select value={midiVoiceAssignments[track.index] ?? "auto"} on:change={(event) => assignMidiVoice(track, event.currentTarget.value)}>
+                      <option value="auto">Automatic</option>
+                      <option value="">Exclude from singing parts</option>
+                      {#each singingVoices as voice}
+                        <option value={voice}>{voiceLabel(voice)}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {/each}
+              </div>
+            </details>
+          {/if}
           <div class="toolbar voice-shortcut-actions">
             {#each ["mute", "solo", "focus"] as action}
               <button type="button" on:click={() => chooseVoices(action as VoiceAction)}>

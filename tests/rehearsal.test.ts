@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectionRange, singingTrackIndexes, transportTime, voiceId } from "../src/lib/client/rehearsal";
+import { midiVoiceLabel, selectionRange, singingTrackIndexes, transportTime, voiceId } from "../src/lib/client/rehearsal";
 
 describe("rehearsal controls", () => {
   it("maps localized names without merging divided voices", () => {
@@ -28,5 +28,15 @@ describe("singing part preferences", () => {
     expect([...singingTrackIndexes(names, "soprano-1")]).toEqual([0]);
     expect([...singingTrackIndexes(names, "mezzo")]).toEqual([2]);
     expect([...singingTrackIndexes(["Stimme", "Klavier"], "alto")]).toEqual([]);
+  });
+
+  it("uses the imported MIDI track label rather than the playback instrument", () => {
+    const labels = ["Piano, Sopran", "Piano, Mezzosopran", "Piano, Alt 2", "Alto, Stimme",
+      "Classical Guitar, Klassische Gitarre", "Tenor"].map(midiVoiceLabel);
+    expect([...singingTrackIndexes(labels, "soprano")]).toEqual([0]);
+    expect([...singingTrackIndexes(labels, "mezzo")]).toEqual([1]);
+    expect([...singingTrackIndexes(labels, "alto")]).toEqual([2]);
+    expect([...singingTrackIndexes(labels, "alto-2")]).toEqual([2]);
+    expect([...singingTrackIndexes(labels, "tenor")]).toEqual([5]);
   });
 });
