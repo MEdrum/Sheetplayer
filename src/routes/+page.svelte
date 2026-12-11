@@ -2272,9 +2272,11 @@
     {#if selected}
     <section class="player" aria-label="Score player" bind:this={player}>
       {#if fullscreen}
-        <div class="fullscreen-controls toolbar" aria-label="Fullscreen controls">
+        <div class="fullscreen-controls fullscreen-controls-left toolbar" role="group" aria-label="Fullscreen view controls">
           <button type="button" aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view</button>
           <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools</button>
+        </div>
+        <div class="fullscreen-controls fullscreen-controls-right" role="group" aria-label="Fullscreen controls">
           <button class="icon-button" type="button" aria-label="Exit fullscreen" title="Exit fullscreen" data-command="fullscreen" on:click={toggleFullscreen}><Icon name="exitFullscreen" /></button>
         </div>
       {/if}

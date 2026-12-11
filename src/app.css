@@ -356,18 +356,27 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 .fullscreen-controls { display: none; }
 .player:fullscreen .player-head,
 .player:fullscreen .score-tools { display: none; }
-.player:fullscreen .fullscreen-controls {
+.player:fullscreen .fullscreen-controls-left,
+.player:fullscreen .fullscreen-controls-right {
   position: absolute;
   z-index: 6;
   top: max(.5rem, env(safe-area-inset-top));
-  left: 50%;
   display: flex;
-  transform: translateX(-50%);
+  align-items: center;
+  gap: .35rem;
   padding: .4rem;
   border: 1px solid var(--line);
   border-radius: .75rem;
   background: color-mix(in srgb, var(--surface), transparent 8%);
   box-shadow: 0 .35rem 1.4rem #180d0835;
+}
+.player:fullscreen .fullscreen-controls-left {
+  left: max(.5rem, env(safe-area-inset-left));
+  max-width: calc(100% - 5rem);
+  flex-wrap: wrap;
+}
+.player:fullscreen .fullscreen-controls-right {
+  right: max(.5rem, env(safe-area-inset-right));
 }
 .player:fullscreen .score-frame { width: 100%; }
 .player:fullscreen .transport-dock {

@@ -942,6 +942,13 @@ test("keeps appearance after reload and fits the score viewport", async ({ page 
     await expect(page.getByRole("button", { name: "Practice tools", exact: true })).toBeVisible();
     await expect(page.locator(".score-tools")).toBeHidden();
     await expect(page.getByRole("button", { name: "Exit fullscreen" })).toBeVisible();
+    const fullscreenControls = page.getByRole("group", { name: "Fullscreen view controls" });
+    const exitControls = page.getByRole("group", { name: "Fullscreen controls" });
+    const leftBounds = (await fullscreenControls.boundingBox())!;
+    const rightBounds = (await exitControls.boundingBox())!;
+    expect(leftBounds.x).toBeLessThan(page.viewportSize()!.width * 0.1);
+    expect(rightBounds.x + rightBounds.width).toBeGreaterThan(page.viewportSize()!.width * 0.9);
+    expect(leftBounds.y).toBeCloseTo(rightBounds.y, 0);
     await expect(page.getByRole("heading", { name: "Evening Warmup" })).toBeHidden();
     await expect(page.getByRole("button", { name: "Go", exact: true })).toBeHidden();
     await page.getByRole("button", { name: "Exit fullscreen" }).click();
