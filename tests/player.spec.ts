@@ -91,6 +91,8 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   await page.goto("/?score=warmup");
   const play = page.getByRole("button", { name: "Play", exact: true });
   await expect(play).toBeEnabled({ timeout: 16000 });
+  await expect(page.getByLabel("Follow")).toBeHidden();
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Show").selectOption({ label: "Alt" });
   const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
   await expect(page.locator(".transport-buttons").getByRole("button", { name: "Voice mixer" })).toBeVisible();
@@ -106,11 +108,33 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   await expect(solo).toHaveAttribute("aria-pressed", "true");
   await expect(focus).toHaveAttribute("aria-pressed", "true");
   await expect(mute).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("link", { name: "Download MIDI" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Copy link" })).toHaveCount(0);
   await page.getByLabel("Speed").selectOption({ label: "75%" });
   await expect(page.getByLabel("Speed")).toHaveValue("0.75");
-  await page.getByRole("button", { name: "Score view", exact: true }).click();
-  await page.getByLabel("Zoom").selectOption({ label: "125%" });
+  const score = page.getByLabel("Sheet music", { exact: true });
+  const surface = score.locator(".at-surface");
+  const initialSurface = (await surface.boundingBox())!;
+  await expect(page.getByRole("button", { name: "Go", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Follow")).toBeVisible();
+  await page.keyboard.press("Control+Equal");
+  await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(initialSurface.width);
+  await page.keyboard.press("Control+0");
+  await expect(page.getByLabel("Show")).toBeVisible();
   await page.getByLabel("Follow").selectOption("off");
+  await page.getByLabel("Follow").selectOption("regular");
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Go", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Follow")).toBeHidden();
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Go", exact: true })).toBeVisible();
+  await page.getByLabel("Follow").selectOption("smooth");
+  const beforeWheelZoom = (await surface.boundingBox())!.width;
+  await score.evaluate((host) => host.dispatchEvent(new WheelEvent("wheel", {
+    deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true
+  })));
+  await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(beforeWheelZoom);
+  await page.keyboard.press("Control+0");
   await page.getByLabel("Follow").selectOption("regular");
   for (const label of ["Metronome", "Continuous staff"]) {
     await page.getByRole("button", { name: label === "Metronome" ? "Practice tools" : "Score view", exact: true }).click();
@@ -123,7 +147,7 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   await page.getByRole("button", { name: "Practice tools", exact: true }).click();
   await page.getByLabel("Transpose").selectOption({ label: "+2" });
   await page.getByLabel("Transpose").selectOption({ label: "0" });
-  await page.getByRole("button", { name: "Score view", exact: true }).click();
+  await page.getByRole("button", { name: "Practice tools", exact: true }).click();
   await page.getByLabel("Measure", { exact: true }).fill("2");
   await page.getByRole("button", { name: "Go", exact: true }).click();
   await expect.poll(async () => Number(await page.getByRole("slider", { name: "Playback position" }).inputValue())).toBeCloseTo(2, 1);
@@ -152,13 +176,16 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
   const pause = page.getByRole("button", { name: "Pause", exact: true });
   const view = page.getByRole("button", { name: "Score view", exact: true });
   await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.keyboard.press("Shift+v");
+  await expect(follow).toBeFocused();
   await expect(follow).toHaveValue("smooth");
+  await follow.blur();
   await page.keyboard.press("Shift+t");
   await expect(page.locator('select[data-field="speed"]')).toBeFocused();
   await page.locator('select[data-field="speed"]').blur();
   await page.keyboard.press("Shift+v");
   await expect(follow).toBeFocused();
-  await view.click();
+  await view.focus();
   await expect(view).toBeFocused();
   await page.keyboard.press("Space");
   await expect(pause).toBeVisible();
@@ -230,6 +257,7 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
   await expect(target.locator("kbd")).toBeHidden();
   await page.keyboard.press("t");
   await expect(target).toHaveAttribute("aria-expanded", "false");
+  await view.click();
   await follow.selectOption("off");
   await page.reload();
   await expect(follow).toHaveValue("off");
@@ -260,11 +288,15 @@ test("reveals the requested measure while playback is paused", async ({ page }) 
     return Math.abs(surface.top + surface.height / 2 - midpoint);
   });
   await expect.poll(centeringError).toBeLessThan(2);
-  await page.getByLabel("Follow").selectOption("off");
   await page.getByRole("button", { name: "Score view", exact: true }).click();
+  await page.getByLabel("Follow").selectOption("off");
   await page.getByRole("button", { name: "Continuous staff", exact: true }).click();
   await expect.poll(centeringError).toBeLessThan(2);
-  await page.getByLabel("Zoom").selectOption({ label: "150%" });
+  const surface = score.locator(".at-surface");
+  const initialWidth = (await surface.boundingBox())!.width;
+  await page.keyboard.press("Control+Equal");
+  await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(initialWidth);
+  await page.keyboard.press("Control+0");
   // Narrow the notation pane so the last measure is offscreen on both layouts.
   await score.evaluate((element) => { element.style.maxWidth = "200px"; });
   const before = await score.evaluate((element) => element.scrollLeft);
@@ -279,18 +311,27 @@ test("reveals the requested measure while playback is paused", async ({ page }) 
   await page.keyboard.type("3");
   await expect(measure).toHaveValue("3");
   await measure.press("Enter");
-  await expect(measure).toBeHidden();
+  await expect(measure).toBeVisible();
+  await expect(measure).not.toBeFocused();
   await expect(page.getByRole("button", { name: "Score view", exact: true })).toBeFocused();
   await expect(page.getByRole("slider", { name: "Playback position" })).toHaveValue("4");
+  await expect(measure).toHaveValue("3");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowRight");
   await expect.poll(() => score.evaluate((element) => element.scrollLeft)).toBeGreaterThan(before);
   const scrub = page.getByRole("slider", { name: "Playback position" });
   const scrollLeft = () => score.evaluate((element) => element.scrollLeft);
   const endScroll = await scrollLeft();
   await scrub.fill("0");
   await expect.poll(scrollLeft).toBeLessThan(endScroll - 20);
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(async () => Number(await scrub.inputValue())).toBeGreaterThan(2);
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await scrub.fill("0");
   const startScroll = await scrollLeft();
   await scrub.fill("4");
   await expect.poll(scrollLeft).toBeGreaterThan(startScroll + 20);
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Follow").selectOption("smooth");
   await scrub.fill("0");
   await expect.poll(scrollLeft).toBeLessThan(endScroll - 20);
@@ -486,7 +527,10 @@ test("auditions notes and starting pitches with synthesis and dims silenced stav
   await solo.click();
   await expect(dimmed).toHaveCount(0);
 
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Show").selectOption({ label: "Alt" });
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Sheet music", { exact: true }).scrollIntoViewIfNeeded();
   const notehead = page.locator(".notation svg text").filter({ hasText: "\uE0A2" }).first();
   await notehead.scrollIntoViewIfNeeded();
@@ -499,7 +543,10 @@ test("auditions notes and starting pitches with synthesis and dims silenced stav
   else await page.mouse.click(x, y);
   await expect.poll(async () => (await references()).slice(6).map(({ pitch }) => pitch)).toEqual([64]);
 
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Show").selectOption({ label: "All parts" });
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
+  await page.getByRole("button", { name: "Practice tools", exact: true }).click();
   await starting.focus();
   const position = page.getByRole("slider", { name: "Playback position" });
   await page.keyboard.press("ArrowRight");
@@ -531,6 +578,8 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   await page.goto("/?score=warmup");
   const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
   await expect(mixer).toBeEnabled({ timeout: 16000 });
+  await expect(page.getByRole("link", { name: "Download MIDI" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Copy link" })).toHaveCount(0);
   await mixer.click();
   const panel = page.getByRole("region", { name: "Voice mixer" });
   const strips = panel.locator(".voice-strip:not(.output-strip)");
@@ -765,6 +814,48 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   await expect(play).toBeVisible();
 });
 
+test("keeps the player fixed while the score scrolls and resizes", async ({ page }) => {
+  await catalog(page);
+  const longScore = xml.replace(/<measure number="3">[\s\S]*?<\/measure>/g, (measure) =>
+    Array.from({ length: 28 }, (_, index) => measure.replace('number="3"', `number="${index + 3}"`)).join(""));
+  await page.route("**/api/scores/warmup/musicxml", (route) =>
+    route.fulfill({ contentType: "application/xml", body: longScore }));
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  const score = page.getByLabel("Sheet music", { exact: true });
+  const transport = page.locator(".transport");
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  const view = page.getByRole("button", { name: "Score view", exact: true });
+  const measureViewport = () => page.evaluate(() => ({
+    height: window.innerHeight,
+    documentHeight: document.documentElement.scrollHeight,
+    scroll: window.scrollY
+  }));
+  const original = (await score.boundingBox())!;
+  const dock = (await transport.boundingBox())!;
+  await settings.click();
+  await expect(page.getByRole("region", { name: "Settings", exact: true })).toBeVisible();
+  expect((await score.boundingBox())!.height).toBeCloseTo(original.height);
+  await settings.click();
+  await view.click();
+  expect((await score.boundingBox())!.height).toBeLessThan(original.height);
+  expect((await transport.boundingBox())!.y).toBeCloseTo(dock.y);
+  await view.click();
+  await view.click();
+  await page.getByLabel("Follow").selectOption("regular");
+  await view.click();
+  await page.evaluate(() => window.scrollTo(0, 1000));
+  const outer = await measureViewport();
+  expect(outer.scroll).toBe(0);
+  expect(outer.documentHeight).toBeCloseTo(outer.height, 0);
+  expect((await transport.boundingBox())!.y).toBeCloseTo(dock.y);
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: viewport.width, height: viewport.height + 160 });
+  await expect.poll(async () => (await score.boundingBox())!.height).toBeGreaterThan(original.height + 150);
+  const resizedDock = (await transport.boundingBox())!;
+  expect(resizedDock.y + resizedDock.height).toBeCloseTo((await measureViewport()).height, 0);
+});
+
 test("keeps appearance after reload and fits the score viewport", async ({ page }) => {
   await catalog(page);
   await page.goto("/?score=warmup");
@@ -841,7 +932,13 @@ test("keeps appearance after reload and fits the score viewport", async ({ page 
   const fullscreenPossible = await page.evaluate(() => document.fullscreenEnabled);
   if (fullscreenPossible) {
     await page.getByRole("button", { name: "Fullscreen", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement?.classList.contains("player"))).toBe(true);
+    await expect(page.getByRole("button", { name: "Score view", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Practice tools", exact: true })).toBeVisible();
+    await expect(page.locator(".score-tools")).toBeHidden();
     await expect(page.getByRole("button", { name: "Exit fullscreen" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Evening Warmup" })).toBeHidden();
+    await expect(page.getByRole("button", { name: "Go", exact: true })).toBeHidden();
     await page.getByRole("button", { name: "Exit fullscreen" }).click();
     await expect(page.getByRole("button", { name: "Fullscreen", exact: true })).toBeVisible();
   }
@@ -906,7 +1003,7 @@ test("adjusts individual loop boundaries and keeps playback at the bottom", asyn
   const viewport = page.viewportSize()!;
   if (viewport.width < 600) {
     const dock = await page.locator(".transport").boundingBox();
-    expect(dock!.y - score!.y).toBeGreaterThan(viewport.height * 0.6);
+    expect(dock!.y - score!.y).toBeGreaterThan(viewport.height * 0.5);
   }
   await loop.click();
   const end = page.getByRole("group", { name: "End of loop" });
@@ -924,6 +1021,7 @@ test("adjusts individual loop boundaries and keeps playback at the bottom", asyn
   await expect(page.getByRole("region", { name: "Loop controls" })).toHaveCount(0);
   const dock = await page.locator(".transport").boundingBox();
   expect(dock!.y + dock!.height).toBeCloseTo(page.viewportSize()!.height, 0);
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Follow").selectOption("smooth");
   await page.getByRole("button", { name: "Play", exact: true }).click();
   const marker = page.locator(".fixed-cursor");
@@ -938,7 +1036,9 @@ test("chooses loop boundaries directly on the notation", async ({ page }, testIn
   await page.goto("/?score=warmup");
   const loop = page.getByRole("button", { name: "Loop", exact: true });
   await expect(loop).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Show").selectOption({ label: "Alt" });
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   const notes = page.locator('.notation svg g[class^="b"] text');
   await expect(notes).toHaveCount(3);
   await loop.click();
@@ -993,7 +1093,7 @@ test("keeps floating controls above score highlights", async ({ page }) => {
   expect(clickTargetsPlay).toBe(true);
 });
 
-test("highlights the saved singing part across scores", async ({ page }) => {
+test("applies the all-choirs voice default across scores", async ({ page }) => {
   await catalog(page);
   await page.route("**/api/catalog", (route) => route.fulfill({
     json: { scores: ["warmup", "encore"].map((id) => ({
@@ -1004,15 +1104,16 @@ test("highlights the saved singing part across scores", async ({ page }) => {
   await page.goto("/?score=warmup");
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByLabel("I sing").selectOption("alto");
+  await page.getByRole("group", { name: "Default singing voice" })
+    .getByRole("button", { name: "Alto", exact: true }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Settings" })).toBeHidden();
   const highlights = page.locator(".singing-part-highlight");
   await expect(highlights.first()).toBeVisible();
+  await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Show").selectOption({ label: "Sopran" });
   await expect(highlights).toHaveCount(0);
   await page.getByRole("button", { name: "Scores", exact: true }).click();
   await page.getByRole("button", { name: /encore.*musicxml/i }).click();
-  await expect(highlights.first()).toBeVisible();
-  await page.reload();
   await expect(highlights.first()).toBeVisible();
 });

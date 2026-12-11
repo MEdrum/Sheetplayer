@@ -443,7 +443,6 @@
       await tick();
       if (controller.signal.aborted) return;
       playerHeading.focus({ preventScroll: true });
-      if (matchMedia("(max-width: 720px)").matches) window.scrollTo(0, 0);
     }
 
     try {
@@ -885,6 +884,17 @@
     renderer.render();
   }
 
+  function changeScoreZoom(direction: number) {
+    zoom = Math.max(50, Math.min(300, zoom + direction * 10));
+    updateDisplay();
+  }
+
+  function zoomScoreWithWheel(event: WheelEvent) {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    changeScoreZoom(event.deltaY < 0 ? 1 : -1);
+  }
+
   function transposeScore() {
     renderer?.changeTrackTranspositionPitch(tracks, transpose);
     updateDisplay();
@@ -1300,7 +1310,6 @@
 
   function pickMeasures() {
     setPicking("start");
-    scoreHost.scrollIntoView({ block: "nearest" });
   }
 
   function loopCurrentMeasure() {
@@ -1473,7 +1482,6 @@
       left: across ? Math.max(0, horizontalBounds.x - anchor) : scrollLeft,
       top: down ? Math.max(0, system.y - 12) : scrollTop
     });
-    scoreHost.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   async function copyScoreLink() {
@@ -1754,7 +1762,8 @@
   }
 
   function runShortcut(command: Command) {
-    const click = (id: string) => document.querySelector<HTMLButtonElement>('[data-command="' + id + '"]')?.click();
+    const click = (id: string) => [...document.querySelectorAll<HTMLButtonElement>('[data-command="' + id + '"]')]
+      .find((button) => button.getClientRects().length)?.click();
     switch (command) {
       case "help": toggleShortcutSettings(); return;
       case "symbols": toggleShortcutSymbols(); return;
@@ -1769,9 +1778,15 @@
     }
     if (!selected) return;
     switch (command) {
-      case "view": case "practice": case "fullscreen": case "copy": click(command); return;
+      case "view": case "practice": case "fullscreen": click(command); return;
+      case "copy": void copyScoreLink(); return;
       case "mixer": toggleMixerControls(); return;
-      case "follow": case "speed": document.querySelector<HTMLElement>('[data-field="' + command + '"]')?.focus(); return;
+      case "follow":
+        viewOpen = true;
+        practiceOpen = false;
+        void tick().then(() => document.querySelector<HTMLElement>('[data-field="follow"]')?.focus());
+        return;
+      case "speed": document.querySelector<HTMLElement>('[data-field="speed"]')?.focus(); return;
       case "layout":
         if (followMode !== "smooth") {
           horizontal = !horizontal;
@@ -1797,9 +1812,7 @@
       case "endForward": shiftLoopPoint("end", 1); break;
       case "metronome": case "countIn": click(command); break;
       case "jump":
-        viewOpen = true;
-        practiceOpen = false;
-        void tick().then(() => measureInput?.focus());
+        measureInput?.focus();
         break;
       case "previous":
       case "next":
@@ -1907,9 +1920,9 @@
       else if (settingsOpen) settingsOpen = false;
       return;
     }
-    const binding = shortcutFromEvent(event, capturing ? captureKey : heldKey);
-    if (!binding) return;
     if (capturing) {
+      const binding = shortcutFromEvent(event, captureKey);
+      if (!binding) return;
       event.preventDefault();
       if (event.repeat) return;
       if (/^[a-z]$/.test(binding)) captureKey = binding;
@@ -1921,6 +1934,26 @@
     }
     const target = event.target as HTMLElement | null;
     const editingText = target?.closest('textarea, [contenteditable]:not([contenteditable=false]), input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=url], [type=tel])');
+    if (selected && !editingText && !target?.closest("input, select") && (event.ctrlKey || event.metaKey)) {
+      if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        changeScoreZoom(1);
+        return;
+      }
+      if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        changeScoreZoom(-1);
+        return;
+      }
+      if (event.key === "0") {
+        event.preventDefault();
+        zoom = 100;
+        updateDisplay();
+        return;
+      }
+    }
+    const binding = shortcutFromEvent(event, heldKey);
+    if (!binding) return;
     if (editingText || (binding !== "Space" && target?.closest("input, select"))) return;
     if (binding === "Space") {
       event.preventDefault();
@@ -1997,22 +2030,77 @@
 <svelte:window on:popstate={scoreBackStep} on:pointerdown={rearmScoreBackStep} on:keydown={rearmScoreBackStep} on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
 <svelte:document on:visibilitychange={watchListeningPosition} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
-<div class="app" class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
-  <header class="topbar">
-    <a class="brand" href="/">Sheetplayer</a>
-    <nav aria-label="Player menu">
-      <button class="shortcut-toggle" type="button" aria-expanded={shortcutsOpen} on:click={toggleShortcutSettings}>Keyboard shortcuts <ShortcutBadge binding={shortcutFor("help", overrides)} /></button>
-      {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={showCatalog}><Icon name="scores" /><ShortcutBadge binding={shortcutFor("scores", overrides)} /></button>{/if}
-      <button class="icon-button" type="button" aria-label="Settings" title="Settings" aria-expanded={settingsOpen} on:click={toggleSettings}><Icon name="settings" /><ShortcutBadge binding={shortcutFor("settings", overrides)} /></button>
-    </nav>
-  </header>
+<div class="app" class:score-view={selected} class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
+  <div class="app-header">
+    <header class="topbar">
+      <a class="brand" href="/">Sheetplayer</a>
+      <nav aria-label="Player menu">
+        <button class="shortcut-toggle" type="button" aria-expanded={shortcutsOpen} on:click={toggleShortcutSettings}>Keyboard shortcuts <ShortcutBadge binding={shortcutFor("help", overrides)} /></button>
+        {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={showCatalog}><Icon name="scores" /><ShortcutBadge binding={shortcutFor("scores", overrides)} /></button>{/if}
+        <button class="icon-button" type="button" aria-label="Settings" title="Settings" aria-expanded={settingsOpen} on:click={toggleSettings}><Icon name="settings" /><ShortcutBadge binding={shortcutFor("settings", overrides)} /></button>
+      </nav>
+    </header>
 
-  {#if data.invitationTheme}
-    <p class="invite-notice" role="status">Welcome! Your invitation has granted access to its choir group.</p>
-  {:else if data.invitationError}
-    <p class="invite-notice" role="alert">That invitation is invalid, expired, or revoked.</p>
-  {/if}
+    {#if data.invitationTheme}
+      <p class="invite-notice" role="status">Welcome! Your invitation has granted access to its choir group.</p>
+    {:else if data.invitationError}
+      <p class="invite-notice" role="alert">That invitation is invalid, expired, or revoked.</p>
+    {/if}
 
+      <section class="preferences" aria-label="Settings" hidden={!settingsOpen}>
+        <section class="settings-group" aria-labelledby="settings-appearance">
+          <h3 id="settings-appearance">Appearance</h3>
+          <label>Theme
+            <select bind:value={theme} on:change={saveAppearance}>
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+              <option value="amoled">AMOLED</option>
+            </select>
+          </label>
+          <label><input type="checkbox" checked={invertScore} on:change={(event) => {
+            invertScore = event.currentTarget.checked;
+            localStorage.setItem("sheetplayer-invert-score", invertScore ? "on" : "off");
+          }} /> Invert sheet music colors</label>
+          <AccentColor label="Accent" value={accent} onColor={(color) => { accent = color; localStorage.setItem("sheetplayer-accent", color); }} />
+          <AccentColor label="Secondary accent" value={secondaryAccent} onColor={(color) => { secondaryAccent = color; localStorage.setItem("sheetplayer-secondary-accent", color); }} />
+        </section>
+        <section class="settings-group" aria-labelledby="settings-rehearsal">
+          <h3 id="settings-rehearsal">Rehearsal</h3>
+          <SingingPreferences {groups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
+            tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
+            on:selectionchange={updateSingingSelection} />
+          <label><input type="checkbox" checked={backgroundListening} on:change={(event) => setBackgroundListening(event.currentTarget.checked)} /> Background listening</label>
+          {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
+        </section>
+        <section class="settings-group pairing" aria-labelledby="settings-sync">
+          <h3 id="settings-sync">Sync settings</h3>
+          <button type="button" data-command="pair" disabled={pairingBusy} on:click={() => pair("issue")}>Generate pairing code <ShortcutBadge binding={shortcutFor("pair", overrides)} /></button>
+          {#if pairingCode}
+            <label>One-time code <input readonly value={pairingCode} on:focus={(event) => event.currentTarget.select()} /></label>
+          {/if}
+          <form on:submit|preventDefault={() => pair("redeem", { code: enteredCode.trim() })}>
+            <label>Pairing code <input data-field="link" type="text" bind:value={enteredCode} required autocomplete="off" spellcheck="false" maxlength="24" /></label> <ShortcutBadge binding={shortcutFor("link", overrides)} />
+            <button type="submit" disabled={pairingBusy}>Link this device</button>
+          </form>
+          {#each devices as device}
+            <div class="linked-device">
+              <span>{device.current ? "This device" : `Device linked ${new Date(device.added).toLocaleDateString()} · ${device.id.slice(-4)}`}</span>
+              {#if !device.current}<button type="button" disabled={pairingBusy} on:click={() => pair("revoke", { id: device.id })}>Unlink</button>{/if}
+            </div>
+          {/each}
+          {#if pairingMessage}<p role="status">{pairingMessage}</p>{/if}
+        </section>
+        <section class="settings-group" aria-labelledby="settings-data">
+          <h3 id="settings-data">Browser data</h3>
+          <button type="button" on:click={clearData}>Clear data</button>
+        </section>
+        {#if settingsError}<p class="feedback" role="alert">{settingsError}</p>{/if}
+      </section>
+    {#if !settingsOpen && settingsError}
+      <p class="feedback" role="alert">{settingsError}</p>
+    {/if}
+  </div>
 
   <dialog class="midi-track-editor" bind:this={midiTrackDialog} aria-labelledby="midi-track-title"
     on:close={() => { if (!midiTrackDialog.open) editingMidiTrack = null; }}>
@@ -2127,57 +2215,6 @@
     </section>
   {/if}
 
-  <section class="preferences" aria-label="Settings" hidden={!settingsOpen}>
-      <section class="settings-group" aria-labelledby="settings-appearance">
-        <h3 id="settings-appearance">Appearance</h3>
-        <label>Theme
-          <select bind:value={theme} on:change={saveAppearance}>
-            <option value="system">System</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-            <option value="amoled">AMOLED</option>
-          </select>
-        </label>
-        <label><input type="checkbox" checked={invertScore} on:change={(event) => {
-          invertScore = event.currentTarget.checked;
-          localStorage.setItem("sheetplayer-invert-score", invertScore ? "on" : "off");
-        }} /> Invert sheet music colors</label>
-        <AccentColor label="Accent" value={accent} onColor={(color) => { accent = color; localStorage.setItem("sheetplayer-accent", color); }} />
-        <AccentColor label="Secondary accent" value={secondaryAccent} onColor={(color) => { secondaryAccent = color; localStorage.setItem("sheetplayer-secondary-accent", color); }} />
-      </section>
-      <section class="settings-group" aria-labelledby="settings-rehearsal">
-        <h3 id="settings-rehearsal">Rehearsal</h3>
-        <SingingPreferences {groups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
-          tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
-          on:selectionchange={updateSingingSelection} />
-        <label><input type="checkbox" checked={backgroundListening} on:change={(event) => setBackgroundListening(event.currentTarget.checked)} /> Background listening</label>
-        {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
-      </section>
-      <section class="settings-group pairing" aria-labelledby="settings-sync">
-        <h3 id="settings-sync">Sync settings</h3>
-        <button type="button" data-command="pair" disabled={pairingBusy} on:click={() => pair("issue")}>Generate pairing code <ShortcutBadge binding={shortcutFor("pair", overrides)} /></button>
-        {#if pairingCode}
-          <label>One-time code <input readonly value={pairingCode} on:focus={(event) => event.currentTarget.select()} /></label>
-        {/if}
-        <form on:submit|preventDefault={() => pair("redeem", { code: enteredCode.trim() })}>
-          <label>Pairing code <input data-field="link" type="text" bind:value={enteredCode} required autocomplete="off" spellcheck="false" maxlength="24" /></label> <ShortcutBadge binding={shortcutFor("link", overrides)} />
-          <button type="submit" disabled={pairingBusy}>Link this device</button>
-        </form>
-        {#each devices as device}
-          <div class="linked-device">
-            <span>{device.current ? "This device" : `Device linked ${new Date(device.added).toLocaleDateString()} · ${device.id.slice(-4)}`}</span>
-            {#if !device.current}<button type="button" disabled={pairingBusy} on:click={() => pair("revoke", { id: device.id })}>Unlink</button>{/if}
-          </div>
-        {/each}
-        {#if pairingMessage}<p role="status">{pairingMessage}</p>{/if}
-      </section>
-      <section class="settings-group" aria-labelledby="settings-data">
-        <h3 id="settings-data">Browser data</h3>
-        <button type="button" on:click={clearData}>Clear data</button>
-      </section>
-  </section>
-  {#if settingsError}<p class="feedback" role="alert">{settingsError}</p>{/if}
-
   <main class="layout" class:score-open={selected}>
     {#if !selected || catalogOpen}
     <aside class="catalog" class:catalog-menu={selected} aria-label="Score catalog">
@@ -2233,154 +2270,28 @@
 
     {#if selected}
     <section class="player" aria-label="Score player" bind:this={player}>
+      {#if fullscreen}
+        <div class="fullscreen-controls toolbar" aria-label="Fullscreen controls">
+          <button type="button" aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view</button>
+          <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools</button>
+          <button class="icon-button" type="button" aria-label="Exit fullscreen" title="Exit fullscreen" data-command="fullscreen" on:click={toggleFullscreen}><Icon name="exitFullscreen" /></button>
+        </div>
+      {/if}
       <div class="player-head">
         <h2 tabindex="-1" bind:this={playerHeading}>{title(selected)}</h2>
         <div class="toolbar">
-          {#if selected.format === "midi"}
-            <a class="midi-download" href={`/api/scores/${selected.id}/download`} download>Download MIDI</a>
-          {/if}
-          <button class="icon-button" type="button" aria-label="Copy link" title="Copy link" data-command="copy" on:click={copyScoreLink}><Icon name="copy" /><ShortcutBadge binding={shortcutFor("copy", overrides)} /></button>
           <button class="icon-button" type="button" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} data-command="fullscreen" on:click={toggleFullscreen}><Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} /><ShortcutBadge binding={shortcutFor("fullscreen", overrides)} /></button>
         </div>
       </div>
 
       {#if openNotice}<p class="muted" role="status">{openNotice}</p>{/if}
 
-      <div class="transport">
-        <div class="transport-buttons">
-          <button type="button" aria-label="Return to start" title={loop ? "Jump to the loop start without changing playback" : "Jump to the score start without changing playback"} disabled={!ready} on:click={restart}>↤ <ShortcutBadge binding={shortcutFor("restart", overrides)} /></button>
-          <button class="icon-button primary" type="button" aria-label={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || preparing} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={togglePlayback}><Icon name={preparing ? "loading" : playing ? "pause" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
-          <button class="icon-button" type="button" aria-label="Stop" title={loop ? "Stop playback and return to the loop start" : "Stop playback and return to the score start"} disabled={!ready} on:click={stop}><Icon name="stop" /><ShortcutBadge binding={shortcutFor("stop", overrides)} /></button>
-          <button class="icon-button" type="button" bind:this={loopToggle} aria-label="Loop" title="Loop controls" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} aria-keyshortcuts={shortcutFor("loop", overrides)} on:click={toggleLoopControls}><Icon name="loop" /><ShortcutBadge binding={shortcutFor("loop", overrides)} /></button>
-          {#if tracks.length}<button class="icon-button" type="button" bind:this={mixerToggle} aria-label="Voice mixer" title="Voice mixer" aria-controls="voice-mixer-controls" aria-expanded={mixerOpen} aria-keyshortcuts={shortcutFor("mixer", overrides)} on:click={toggleMixerControls}><Icon name="mixer" /><ShortcutBadge binding={shortcutFor("mixer", overrides)} /></button>{/if}
-        <label class="transport-speed"><span class="sr-only">Speed</span><select data-field="speed" title="Playback speed" value={String(speed)} on:change={(event) => setSpeed(Number(event.currentTarget.selectedOptions[0]?.dataset.rate))} disabled={!ready}>
-          {#each [...new Set([0.5, 0.65, 0.75, 0.85, 0.95, 1, 1.05, 1.15, 1.25, 1.5, 2, speed])].sort((a, b) => a - b) as rate}
-            <option value={String(rate)} data-rate={rate}>{Math.round(rate * 100)}%</option>
-          {/each}
-        </select></label> <ShortcutBadge binding={shortcutFor("speed", overrides)} />
-        </div>
-        <label class="seek"><span class="sr-only">Playback position</span><input type="range" min="0" max={Math.max(1, duration)} step="0.1" value={current} disabled={!ready} on:input={(event) => seek(Number(event.currentTarget.value))} /></label>
-        <span class="position">{transportTime(current)} / {transportTime(duration)}</span>
-      </div>
-
       {#if audioError}<p class="feedback" role="alert">{audioError}</p>{/if}
 
 
-      {#if loopOpen && ready}
-        <section class="loop-fields" aria-label="Loop controls">
-          <div class="loop-heading">
-            <h3>Repeat a passage</h3>
-            <span class="muted" aria-live="polite">{loop ? "Loop on" : "Loop off"}</span>
-          </div>
-          {#if pickLoop}
-            <div class="toolbar">
-              <p role="status">{pickLoop === "start" ? "Click a measure to set the loop start." : `Measure ${pickedStart} selected as the start. Click a measure to set the loop end.`}</p>
-              <button type="button" on:click={() => setPicking(null)}>Cancel <ShortcutBadge binding="Escape" /></button>
-            </div>
-          {:else}
-            <div class="toolbar">
-              <button type="button" on:click={loopCurrentMeasure}>Loop current measure <ShortcutBadge binding={shortcutFor("current", overrides)} /></button>
-              <button type="button" on:click={pickMeasures}>Pick measures on score <ShortcutBadge binding={shortcutFor("pick", overrides)} /></button>
-            </div>
-            <div class="loop-points">
-              {#each [{ point: "start", measure: loopStart, name: "Start" }, { point: "end", measure: loopEnd, name: "End" }] as boundary}
-                <div class="loop-point" role="group" aria-label={boundary.name + " of loop"}>
-                  <span aria-live="polite"><strong>{boundary.name}</strong> · Measure {boundary.measure}</span>
-                  <div class="loop-adjust">
-                    <button type="button" aria-label={"Move loop " + boundary.point + " to previous measure"} title="Previous measure" disabled={boundary.measure <= 1} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure - 1)}>‹ Previous <ShortcutBadge binding={shortcutFor(boundary.point === "start" ? "startBack" : "endBack", overrides)} /></button>
-                    <button type="button" aria-label={"Move loop " + boundary.point + " to next measure"} title="Next measure" disabled={boundary.measure >= measureCount} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure + 1)}>Next › <ShortcutBadge binding={shortcutFor(boundary.point === "start" ? "startForward" : "endForward", overrides)} /></button>
-                    <button type="button" aria-label={"Set loop " + boundary.point + " to playhead"} title={"Use exact playback position in measure " + currentMeasure} on:click={() => setPointAtPlayhead(boundary.point as "start" | "end")}>Use playhead <ShortcutBadge binding={shortcutFor(boundary.point === "start" ? "loopStart" : "loopEnd", overrides)} /></button>
-                  </div>
-                </div>
-              {/each}
-            </div>
-            <div class="toolbar">
-              {#if loop}<button type="button" on:click={clearLoop}>Turn loop off <ShortcutBadge binding={shortcutFor("repeat", overrides)} /></button>
-              {:else}<button type="button" class="primary" on:click={() => applyLoop(!playing && !preparing)}>Turn loop on <ShortcutBadge binding={shortcutFor("repeat", overrides)} /></button>{/if}
-              <button type="button" on:click={toggleLoopControls}>Done <ShortcutBadge binding="Escape" /></button>
-            </div>
-          {/if}
-          {#if loopError}<span role="alert">{loopError}</span>{/if}
-        </section>
-      {/if}
-
-      {#if tracks.length}
-        <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" hidden={!mixerOpen}>
-          <div class="toolbar voice-shortcut-actions">
-            {#each Object.keys(voiceActionLabels) as action}
-              <button type="button" aria-haspopup="dialog" aria-label={voiceActionLabels[action as VoiceAction]} on:click={() => chooseVoices(action as VoiceAction)}>
-                {voiceLabel(action)}… <ShortcutBadge binding={shortcutFor(action as VoiceAction, overrides)} />
-              </button>
-            {/each}
-          </div>
-          <div class="mixer-head">
-            {#if hasStems}
-              <label>Default sound <select bind:value={settings.globalAudioSource} on:change={() => updateSource()}><option value="virtual">Synthesized</option><option value="recorded">TeachMe</option></select></label>
-            {/if}
-          </div>
-          {#if hasStems}
-            <details class="teachme-timing">
-              <summary>TeachMe timing</summary>
-              <label>Advance (ms) <input type="number" min="-250" max="250" step="5" value={teachMeAdvance} on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} /></label>
-              <p class="muted">Positive values play TeachMe earlier. This setting applies to this score on this device.</p>
-            </details>
-          {/if}
-          {#if transpose !== 0 && hasStems}<p class="muted">Transposing switches TeachMe parts to synthesized sound.</p>{/if}
-          <div class="voice-strips" role="group" aria-label="Track controls">
-            {#each tracks as track (track.index)}
-              {@const name = displayTrackName(track, midiVoiceAssignments)}
-              {@const key = preference(track)}
-              <div class="voice-strip">
-                {#if selected.format === "midi"}
-                  {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
-                  <button type="button" class="midi-track-label" aria-haspopup="dialog"
-                    aria-label={`Edit track ${track.index + 1}: ${name}`} title={name} on:click={() => editMidiTrack(track)}>
-                    <span>{classification ? compactMidiTrackLabel(classification) : name}</span>
-                  </button>
-                {:else}
-                  <strong>{name}</strong>
-                {/if}
-                <div class="voice-volume" role="group" aria-label={`${name} volume control`} on:pointerdown={(event) => startFaderDrag(event, (level) => volumeFor(track, level))} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
-                  <input type="range" aria-label={`${name} volume`} aria-orientation="vertical" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} />
-                </div>
-                <div class="voice-strip-actions">
-                  <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
-                  <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
-                  <button type="button" aria-label={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
-                </div>
-                <label class="voice-source"><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
-                  <option value={undefined}>Default</option>
-                  <option value="virtual">Synthesized</option>
-                  {#if selected?.audioTracks?.[trackKey(track)] && transpose === 0}<option value="recorded">TeachMe</option>{/if}
-                </select></label>
-              </div>
-            {/each}
-            <div class="voice-strip output-strip">
-              <strong>Output</strong>
-              <div class="voice-volume" role="group" aria-label="Output volume control" on:pointerdown={(event) => startFaderDrag(event, setOutputVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
-                <input type="range" aria-label="Output volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={outputVolume} on:input={(event) => setOutputVolume(event.currentTarget.valueAsNumber)} />
-              </div>
-            </div>
-          </div>
-        </section>
-      {/if}
-
       <div class="toolbar score-tools">
-        <label>Show <select value={notationPart} disabled={!tracks.length} on:change={(event) => showPart(event.currentTarget.value)}>
-          <option value="all">All parts</option>
-          {#each tracks as track}<option value={String(track.index)}>{displayTrackName(track, midiVoiceAssignments)}</option>{/each}
-        </select></label>
-        <label>Follow <select data-field="follow" bind:value={followMode} on:change={setFollow}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label> <ShortcutBadge binding={shortcutFor("follow", overrides)} />
         <button type="button" bind:this={scoreViewToggle} aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view <ShortcutBadge binding={shortcutFor("view", overrides)} /></button>
         <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools <ShortcutBadge binding={shortcutFor("practice", overrides)} /></button>
-      </div>
-      <section class="tool-panel toolbar" id="score-view-options" aria-label="Score view" hidden={!viewOpen}>
-        <label>Zoom <select bind:value={zoom} on:change={updateDisplay}><option value={75}>75%</option><option value={100}>100%</option><option value={125}>125%</option><option value={150}>150%</option></select></label>
-        {#if followMode === "smooth"}
-          <span class="muted">Smooth follow uses a continuous staff.</span>
-        {:else}
-          <button type="button" aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff <ShortcutBadge binding={shortcutFor("layout", overrides)} /></button>
-        {/if}
         <form class="measure-jump" on:submit|preventDefault={submitMeasureJump}>
           <label>Measure <input type="number" min="1" max={measureCount || 1} required disabled={!ready}
             bind:this={measureInput} bind:value={jumpMeasure}
@@ -2392,6 +2303,16 @@
             }} /></label> <ShortcutBadge binding={shortcutFor("jump", overrides)} />
           <button type="submit" disabled={!ready}>Go</button>
         </form>
+      </div>
+      <section class="tool-panel toolbar" id="score-view-options" aria-label="Score view" hidden={!viewOpen}>
+        <label>Show <select value={notationPart} disabled={!tracks.length} on:change={(event) => showPart(event.currentTarget.value)}>
+          <option value="all">All parts</option>
+          {#each tracks as track}<option value={String(track.index)}>{displayTrackName(track, midiVoiceAssignments)}</option>{/each}
+        </select></label>
+        <label>Follow <select data-field="follow" bind:value={followMode} on:change={setFollow}><option value="regular">Regular</option><option value="smooth">Smooth</option><option value="off">Off</option></select></label> <ShortcutBadge binding={shortcutFor("follow", overrides)} />
+        {#if followMode !== "smooth"}
+          <button type="button" aria-pressed={horizontal} on:click={() => { horizontal = !horizontal; updateDisplay(); }}>Continuous staff <ShortcutBadge binding={shortcutFor("layout", overrides)} /></button>
+        {/if}
         <span class="measure-shortcuts muted">Step notes <ShortcutBadge binding={shortcutFor("previousNote", overrides)} /><ShortcutBadge binding={shortcutFor("nextNote", overrides)} /> · Step measures <ShortcutBadge binding={shortcutFor("previous", overrides)} /><ShortcutBadge binding={shortcutFor("next", overrides)} /></span>
       </section>
       <section class="tool-panel toolbar" id="practice-options" aria-label="Practice tools" hidden={!practiceOpen}>
@@ -2408,10 +2329,128 @@
       {/if}
       <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
         <div class="notation" class:horizontal-notation={horizontal || followMode === "smooth"}
+          on:wheel|nonpassive={zoomScoreWithWheel}
           use:invertNotation={invertScore} bind:this={scoreHost} aria-label="Sheet music" aria-busy={scoreLoading}></div>
         {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
       </div>
       {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}
+      <div class="transport-dock">
+        <div class="transport">
+          <div class="transport-buttons">
+            <button type="button" aria-label="Return to start" title={loop ? "Jump to the loop start without changing playback" : "Jump to the score start without changing playback"} disabled={!ready} on:click={restart}>↤ <ShortcutBadge binding={shortcutFor("restart", overrides)} /></button>
+            <button class="icon-button primary" type="button" aria-label={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || preparing} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={togglePlayback}><Icon name={preparing ? "loading" : playing ? "pause" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
+            <button class="icon-button" type="button" aria-label="Stop" title={loop ? "Stop playback and return to the loop start" : "Stop playback and return to the score start"} disabled={!ready} on:click={stop}><Icon name="stop" /><ShortcutBadge binding={shortcutFor("stop", overrides)} /></button>
+            <button class="icon-button" type="button" bind:this={loopToggle} aria-label="Loop" title="Loop controls" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} aria-keyshortcuts={shortcutFor("loop", overrides)} on:click={toggleLoopControls}><Icon name="loop" /><ShortcutBadge binding={shortcutFor("loop", overrides)} /></button>
+            {#if tracks.length}<button class="icon-button" type="button" bind:this={mixerToggle} aria-label="Voice mixer" title="Voice mixer" aria-controls="voice-mixer-controls" aria-expanded={mixerOpen} aria-keyshortcuts={shortcutFor("mixer", overrides)} on:click={toggleMixerControls}><Icon name="mixer" /><ShortcutBadge binding={shortcutFor("mixer", overrides)} /></button>{/if}
+          <label class="transport-speed"><span class="sr-only">Speed</span><select data-field="speed" title="Playback speed" value={String(speed)} on:change={(event) => setSpeed(Number(event.currentTarget.selectedOptions[0]?.dataset.rate))} disabled={!ready}>
+            {#each [...new Set([0.5, 0.65, 0.75, 0.85, 0.95, 1, 1.05, 1.15, 1.25, 1.5, 2, speed])].sort((a, b) => a - b) as rate}
+              <option value={String(rate)} data-rate={rate}>{Math.round(rate * 100)}%</option>
+            {/each}
+          </select></label> <ShortcutBadge binding={shortcutFor("speed", overrides)} />
+          </div>
+          <label class="seek"><span class="sr-only">Playback position</span><input type="range" min="0" max={Math.max(1, duration)} step="0.1" value={current} disabled={!ready} on:input={(event) => seek(Number(event.currentTarget.value))} /></label>
+          <span class="position">{transportTime(current)} / {transportTime(duration)}</span>
+        </div>
+
+        {#if loopOpen && ready}
+          <section class="loop-fields" aria-label="Loop controls">
+            <div class="loop-heading">
+              <h3>Repeat a passage</h3>
+              <span class="muted" aria-live="polite">{loop ? "Loop on" : "Loop off"}</span>
+            </div>
+            {#if pickLoop}
+              <div class="toolbar">
+                <p role="status">{pickLoop === "start" ? "Click a measure to set the loop start." : `Measure ${pickedStart} selected as the start. Click a measure to set the loop end.`}</p>
+                <button type="button" on:click={() => setPicking(null)}>Cancel <ShortcutBadge binding="Escape" /></button>
+              </div>
+            {:else}
+              <div class="toolbar">
+                <button type="button" on:click={loopCurrentMeasure}>Loop current measure <ShortcutBadge binding={shortcutFor("current", overrides)} /></button>
+                <button type="button" on:click={pickMeasures}>Pick measures on score <ShortcutBadge binding={shortcutFor("pick", overrides)} /></button>
+              </div>
+              <div class="loop-points">
+                {#each [{ point: "start", measure: loopStart, name: "Start" }, { point: "end", measure: loopEnd, name: "End" }] as boundary}
+                  <div class="loop-point" role="group" aria-label={boundary.name + " of loop"}>
+                    <span aria-live="polite"><strong>{boundary.name}</strong> · Measure {boundary.measure}</span>
+                    <div class="loop-adjust">
+                      <button type="button" aria-label={"Move loop " + boundary.point + " to previous measure"} title="Previous measure" disabled={boundary.measure <= 1} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure - 1)}>‹ Previous <ShortcutBadge binding={shortcutFor(boundary.point === "start" ? "startBack" : "endBack", overrides)} /></button>
+                      <button type="button" aria-label={"Move loop " + boundary.point + " to next measure"} title="Next measure" disabled={boundary.measure >= measureCount} on:click={() => setLoopPoint(boundary.point as "start" | "end", boundary.measure + 1)}>Next › <ShortcutBadge binding={shortcutFor(boundary.point === "start" ? "startForward" : "endForward", overrides)} /></button>
+                      <button type="button" aria-label={"Set loop " + boundary.point + " to playhead"} title={"Use exact playback position in measure " + currentMeasure} on:click={() => setPointAtPlayhead(boundary.point as "start" | "end")}>Use playhead <ShortcutBadge binding={shortcutFor(boundary.point === "start" ? "loopStart" : "loopEnd", overrides)} /></button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+              <div class="toolbar">
+                {#if loop}<button type="button" on:click={clearLoop}>Turn loop off <ShortcutBadge binding={shortcutFor("repeat", overrides)} /></button>
+                {:else}<button type="button" class="primary" on:click={() => applyLoop(!playing && !preparing)}>Turn loop on <ShortcutBadge binding={shortcutFor("repeat", overrides)} /></button>{/if}
+                <button type="button" on:click={toggleLoopControls}>Done <ShortcutBadge binding="Escape" /></button>
+              </div>
+            {/if}
+            {#if loopError}<span role="alert">{loopError}</span>{/if}
+          </section>
+        {/if}
+
+        {#if tracks.length}
+          <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" hidden={!mixerOpen}>
+            <div class="toolbar voice-shortcut-actions">
+              {#each Object.keys(voiceActionLabels) as action}
+                <button type="button" aria-haspopup="dialog" aria-label={voiceActionLabels[action as VoiceAction]} on:click={() => chooseVoices(action as VoiceAction)}>
+                  {voiceLabel(action)}… <ShortcutBadge binding={shortcutFor(action as VoiceAction, overrides)} />
+                </button>
+              {/each}
+            </div>
+            {#if hasStems}
+              <div class="mixer-head">
+                <label>Default sound <select bind:value={settings.globalAudioSource} on:change={() => updateSource()}><option value="virtual">Synthesized</option><option value="recorded">TeachMe</option></select></label>
+              </div>
+            {/if}
+            {#if hasStems}
+              <details class="teachme-timing">
+                <summary>TeachMe timing</summary>
+                <label>Advance (ms) <input type="number" min="-250" max="250" step="5" value={teachMeAdvance} on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} /></label>
+                <p class="muted">Positive values play TeachMe earlier. This setting applies to this score on this device.</p>
+              </details>
+            {/if}
+            {#if transpose !== 0 && hasStems}<p class="muted">Transposing switches TeachMe parts to synthesized sound.</p>{/if}
+            <div class="voice-strips" role="group" aria-label="Track controls">
+              {#each tracks as track (track.index)}
+                {@const name = displayTrackName(track, midiVoiceAssignments)}
+                {@const key = preference(track)}
+                <div class="voice-strip">
+                  {#if selected.format === "midi"}
+                    {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
+                    <button type="button" class="midi-track-label" aria-haspopup="dialog"
+                      aria-label={`Edit track ${track.index + 1}: ${name}`} title={name} on:click={() => editMidiTrack(track)}>
+                      <span>{classification ? compactMidiTrackLabel(classification) : name}</span>
+                    </button>
+                  {:else}
+                    <strong>{name}</strong>
+                  {/if}
+                  <div class="voice-volume" role="group" aria-label={`${name} volume control`} on:pointerdown={(event) => startFaderDrag(event, (level) => volumeFor(track, level))} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
+                    <input type="range" aria-label={`${name} volume`} aria-orientation="vertical" min="0" max="1" step="0.05" value={settings.voiceVolumes[key] ?? settings.voiceVolumes[trackKey(track)] ?? 1} on:input={(event) => volumeFor(track, Number(event.currentTarget.value))} />
+                  </div>
+                  <div class="voice-strip-actions">
+                    <button type="button" aria-label={`Solo ${name}`} aria-pressed={soloParts.has(track.index)} on:click={() => toggleSolo(track.index)}>Solo</button>
+                    <button type="button" aria-label={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>Mute</button>
+                    <button type="button" aria-label={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>Focus</button>
+                  </div>
+                  <label class="voice-source"><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
+                    <option value={undefined}>Default</option>
+                    <option value="virtual">Synthesized</option>
+                    {#if selected?.audioTracks?.[trackKey(track)] && transpose === 0}<option value="recorded">TeachMe</option>{/if}
+                  </select></label>
+                </div>
+              {/each}
+              <div class="voice-strip output-strip">
+                <strong>Output</strong>
+                <div class="voice-volume" role="group" aria-label="Output volume control" on:pointerdown={(event) => startFaderDrag(event, setOutputVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
+                  <input type="range" aria-label="Output volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={outputVolume} on:input={(event) => setOutputVolume(event.currentTarget.valueAsNumber)} />
+                </div>
+              </div>
+            </div>
+          </section>
+        {/if}
+      </div>
     </section>
     {/if}
   </main>
