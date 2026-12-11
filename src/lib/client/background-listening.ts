@@ -1,7 +1,7 @@
 import type { AlphaTabApi, synth } from "@coderline/alphatab";
 
 const sampleRate = 22050;
-const maxListeningSeconds = 600;
+export const maxListeningSeconds = 600;
 
 type TempoBar = { start: number; end: number; tempoChanges: readonly { tick: number; tempo: number }[] };
 

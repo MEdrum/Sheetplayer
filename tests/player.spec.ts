@@ -484,27 +484,30 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
   await page.getByRole("button", { name: "Loop current measure" }).click();
   const pause = page.getByRole("button", { name: "Pause", exact: true });
   await expect(pause).toBeVisible({ timeout: 20000 });
-  await expect.poll(async () => (await media())?.duration).toBeCloseTo(2);
+  await expect.poll(async () => (await media())?.duration).toBeGreaterThan(2);
   const before = (await media())!;
-  const signal = await page.evaluate(async (src) => {
+  const signal = await page.evaluate(async ({ src, offset }) => {
     const wave = new DataView(await (await fetch(src)).arrayBuffer());
     let peak = 0;
     let sine = 0;
     let cosine = 0;
     const rate = wave.getUint32(24, true);
-    for (let i = 44; i < wave.byteLength; i += 2) peak = Math.max(peak, Math.abs(wave.getInt16(i, true)));
+    const firstSample = 44 + Math.round(offset * rate) * 2;
+    for (let i = firstSample; i < Math.min(wave.byteLength, firstSample + rate * 2); i += 2) {
+      peak = Math.max(peak, Math.abs(wave.getInt16(i, true)));
+    }
     for (let i = 0; i < rate; i++) {
-      const sample = wave.getInt16(44 + 2 * i, true);
+      const sample = wave.getInt16(firstSample + 2 * i, true);
       const phase = i * 2 * Math.PI * 392 / rate;
       sine += sample * Math.sin(phase);
       cosine += sample * Math.cos(phase);
     }
     return { peak, teachMe: 2 * Math.hypot(sine, cosine) / rate };
-  }, before.src);
+  }, { src: before.src, offset: before.time });
   expect(signal.teachMe).toBeGreaterThan(100);
   expect(signal.peak).toBeGreaterThan(signal.teachMe * 1.5);
   expect(signal.peak).toBeLessThan(32767);
-  expect(before.loop).toBe(true);
+  expect(before.loop).toBe(false);
 
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
@@ -517,7 +520,7 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
     Reflect.deleteProperty(document, "hidden");
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await expect.poll(async () => Math.abs(Number(await position.inputValue()) - (2 + (await media())!.time))).toBeLessThan(0.25);
+  await expect.poll(async () => Math.abs(Number(await position.inputValue()) - (await media())!.time)).toBeLessThan(0.25);
   expect((await media())?.src).toBe(before.src);
   await pause.click();
   await expect.poll(async () => (await media())?.paused).toBe(true);
@@ -1057,22 +1060,46 @@ for (const background of [false, true]) {
     test.setTimeout(60_000);
     await catalog(page);
     if (background) {
-      await page.addInitScript(() => localStorage.setItem("sheetplayer-background-listening", "on"));
+      await page.addInitScript(() => {
+        localStorage.setItem("sheetplayer-background-listening", "on");
+        const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () {
+          if (this.src.startsWith("blob:")) Object.assign(window, { loopTestAudio: this });
+          return play.call(this);
+        };
+      });
     }
     await page.goto("/?score=warmup");
     const loop = page.getByRole("button", { name: "Loop", exact: true });
     await expect(loop).toBeEnabled({ timeout: 25000 });
     await loop.click();
-    await page.getByRole("button", { name: "Turn loop on", exact: true }).click();
     await page.locator("select[data-field=speed]").selectOption("0.5");
     const position = page.getByRole("slider", { name: "Playback position" });
     const seconds = async () => Number(await position.inputValue());
-    await page.getByRole("button", { name: "Play", exact: true }).click();
+    const turnLoopOn = page.getByRole("button", { name: "Turn loop on", exact: true });
+    const play = page.getByRole("button", { name: "Play", exact: true });
+    await play.click();
+    await expect.poll(seconds).toBeGreaterThan(0.3);
+    const audioSrc = background ? await page.evaluate(() =>
+      (window as Window & { loopTestAudio?: HTMLMediaElement }).loopTestAudio?.src) : undefined;
+    const beforeLoopChange = await seconds();
+    await turnLoopOn.click();
+    expect(await seconds()).toBeGreaterThanOrEqual(beforeLoopChange - 0.15);
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+    if (background) {
+      expect(await page.evaluate(() => (window as Window & { loopTestAudio?: HTMLMediaElement }).loopTestAudio?.src)).toBe(audioSrc);
+    }
     await expect.poll(seconds).toBeGreaterThan(0.3);
     await page.getByRole("button", { name: "Move loop start to next measure" }).click();
+    if (background) {
+      expect(await page.evaluate(() => (window as Window & { loopTestAudio?: HTMLMediaElement }).loopTestAudio?.src)).toBe(audioSrc);
+    }
     expect(await seconds()).toBeLessThan(2);
     await expect.poll(seconds, { timeout: 10000 }).toBeGreaterThan(2.4);
     await page.getByRole("button", { name: "Move loop end to previous measure" }).click();
+    if (background) {
+      expect(await page.evaluate(() => (window as Window & { loopTestAudio?: HTMLMediaElement }).loopTestAudio?.src)).toBe(audioSrc);
+    }
     expect(await seconds()).toBeGreaterThan(2.3);
     await expect.poll(seconds).toBeGreaterThan(3.4);
     await expect.poll(seconds).toBeLessThan(2.7);

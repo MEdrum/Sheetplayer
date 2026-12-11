@@ -6,7 +6,7 @@
   import type { AudioSource, Score, Settings } from "$lib/types";
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
-  import { renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
+  import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
   import SingingPreferences from "$lib/components/SingingPreferences.svelte";
@@ -126,6 +126,9 @@
   let loopEndTick: number | null = null;
   let loopLeadIn: synth.PlaybackRange | null = null;
   let visibleLoopRange: synth.PlaybackRange | null = null;
+  let manualLoopPlayback = false;
+  let manualLoopFirstPassEndTick: number | null = null;
+  let manualLoopSeekPending = false;
   let measureCount = 0;
   let loopError = "";
   let pickLoop: "start" | "end" | null = null;
@@ -336,6 +339,9 @@
         ready = playing = preparing = loop = false;
         loopLeadIn = null;
         visibleLoopRange = null;
+        manualLoopPlayback = false;
+        manualLoopFirstPassEndTick = null;
+        manualLoopSeekPending = false;
         tracks = [];
         closeScorePanels();
       }
@@ -445,6 +451,9 @@
     loopStartTick = loopEndTick = null;
     loopLeadIn = null;
     visibleLoopRange = null;
+    manualLoopPlayback = false;
+    manualLoopFirstPassEndTick = null;
+    manualLoopSeekPending = false;
     scoreLoading = true;
     scoreError = audioError = loopError = openNotice = "";
     ready = playing = preparing = loop = false;
@@ -580,6 +589,17 @@
       let lastTick = -1;
       api.playerPositionChanged.on((event) => {
         if (controller.signal.aborted || (listening && document.hidden)) return;
+        if (manualLoopPlayback && loop && !backgroundListening && !manualLoopSeekPending) {
+          const range = visibleLoopRange;
+          const endTick = manualLoopFirstPassEndTick ?? range?.endTick;
+          if (range && endTick !== undefined && event.currentTick >= endTick) {
+            manualLoopFirstPassEndTick = null;
+            manualLoopSeekPending = true;
+            api.tickPosition = range.startTick;
+          }
+        } else if (manualLoopSeekPending && event.isSeek) {
+          manualLoopSeekPending = false;
+        }
         const bar = barAtTick(api, event.currentTick);
         if (bar) {
           currentMeasure = bar.masterBar.index + 1;
@@ -608,7 +628,7 @@
         lastTick = event.currentTick;
       });
       api.playbackRangeChanged.on(({ playbackRange }) => {
-        if (!controller.signal.aborted && !playbackRange) {
+        if (!controller.signal.aborted && !playbackRange && !manualLoopPlayback) {
           loop = false;
           loopLeadIn = null;
           visibleLoopRange = null;
@@ -616,7 +636,15 @@
         }
       });
       api.playerFinished.on(() => {
-        if (!controller.signal.aborted && !backgroundListening) finishLoopLeadIn(api);
+        if (controller.signal.aborted || backgroundListening) return;
+        if (manualLoopPlayback && loop && visibleLoopRange) {
+          manualLoopFirstPassEndTick = null;
+          manualLoopSeekPending = false;
+          api.tickPosition = visibleLoopRange.startTick;
+          void togglePlayback();
+        } else {
+          finishLoopLeadIn(api);
+        }
       });
       tracks = parsed.tracks;
       if (score.format === "midi") void loadSharedMidiVoices(score, parsed.tracks, controller.signal);
@@ -660,12 +688,22 @@
     const update = (now: number) => {
       if (!listening || listening.audio.paused || document.hidden) return;
       if (now - listeningFrameTime >= 50) {
+        if (renderer) enforceBackgroundLoop(renderer, listening.audio);
         syncListeningPosition();
         listeningFrameTime = now;
       }
       listeningFrame = requestAnimationFrame(update);
     };
     listeningFrame = requestAnimationFrame(update);
+  }
+
+  function enforceBackgroundLoop(api: AlphaTabApi, audio: HTMLAudioElement) {
+    if (listening?.audio !== audio || !manualLoopPlayback || !loop || !visibleLoopRange) return;
+    const endTick = manualLoopFirstPassEndTick ?? visibleLoopRange.endTick;
+    if (listening.start + audio.currentTime >= secondsAtTick(api, endTick)) {
+      manualLoopFirstPassEndTick = null;
+      seekListening(secondsAtTick(api, visibleLoopRange.startTick));
+    }
   }
 
   function seekListening(seconds: number): boolean {
@@ -725,11 +763,14 @@
   async function playListening(api: AlphaTabApi, position: number) {
     applyMix();
     const range = api.playbackRange ?? undefined;
-    const start = range ? secondsAtTick(api, range.startTick) : 0;
-    const end = range ? secondsAtTick(api, range.endTick) : Math.round(api.endTime * speed) / 1000;
+    const scoreEnd = Math.round(api.endTime * speed) / 1000;
+    const fullScoreMix = Boolean(range) && scoreEnd <= maxListeningSeconds;
+    const exportRange = fullScoreMix ? undefined : range;
+    const start = exportRange ? secondsAtTick(api, exportRange.startTick) : 0;
+    const end = exportRange ? secondsAtTick(api, exportRange.endTick) : scoreEnd;
     const mix = {
       start, end, speed, advance: teachMeAdvance, output: outputVolume, metronome,
-      tracks: new Map(synthLevels), transpose, playbackRange: range,
+      tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
       stems: Object.entries(selectedStems())
         .filter(([voice, url]) => Boolean(url) && recordedLevels[voice] > 0)
         .map(([voice, url]) => ({ url, level: recordedLevels[voice] }))
@@ -742,6 +783,12 @@
     try {
       if (listening?.key !== key) {
         clearListening();
+        if (fullScoreMix) {
+          manualLoopPlayback = true;
+          manualLoopFirstPassEndTick = null;
+          manualLoopSeekPending = false;
+          if (api.playbackRange) api.playbackRange = null;
+        }
         const controller = new AbortController();
         listeningAbort = controller;
         const alphaTab = await loadNotationEngine();
@@ -750,7 +797,7 @@
         if (attempt !== playAttempt) return;
         const url = URL.createObjectURL(wave);
         const audio = new Audio(url);
-        audio.loop = Boolean(range) && !leadIn;
+        audio.loop = Boolean(exportRange) && !leadIn;
         audio.preservesPitch = true;
         listening = { audio, key, url, start };
         const updateState = () => {
@@ -763,9 +810,18 @@
         audio.addEventListener("pause", updateState);
         audio.addEventListener("ended", () => {
           if (listening?.audio !== audio) return;
+          if (manualLoopPlayback && loop && visibleLoopRange) {
+            manualLoopFirstPassEndTick = null;
+            seekListening(secondsAtTick(api, visibleLoopRange.startTick));
+            void audio.play();
+            return;
+          }
           const nextRange = finishLoopLeadIn(api);
           if (nextRange) void playListening(api, secondsAtTick(api, nextRange.startTick));
           else updateState();
+        });
+        audio.addEventListener("timeupdate", () => {
+          enforceBackgroundLoop(api, audio);
         });
         audio.addEventListener("seeked", () => {
           if (listening?.audio === audio) syncListeningPosition();
@@ -855,8 +911,9 @@
     if (!api) return;
     const range = finishLoopLeadIn(api);
     if (range) refreshListeningRange(api, secondsAtTick(api, range.startTick));
-    else if (listening) seekListening(listening.start);
-    else api.tickPosition = api.playbackRange?.startTick ?? 0;
+    else if (listening) seekListening(visibleLoopRange
+      ? secondsAtTick(api, visibleLoopRange.startTick) : listening.start);
+    else api.tickPosition = visibleLoopRange?.startTick ?? api.playbackRange?.startTick ?? 0;
   }
 
   function setSpeed(value: number) {
@@ -1344,6 +1401,29 @@
         (!backgroundListening || playhead < range.startTick || playhead >= range.endTick)) {
       firstPass = { startTick: playhead, endTick: playhead < range.endTick ? range.endTick : api.endTick };
     }
+    const backgroundAudioEnd = listening && listening.start + listening.audio.duration;
+    const backgroundCoversScore = backgroundListening && backgroundAudioEnd !== undefined && Number.isFinite(backgroundAudioEnd)
+      && listening && listening.start <= 0.01
+      && backgroundAudioEnd >= secondsAtTick(api, api.endTick) - 0.05;
+    const backgroundCoversRange = backgroundListening && backgroundAudioEnd !== undefined
+      && Number.isFinite(backgroundAudioEnd) && listening
+      && secondsAtTick(api, range.startTick) >= listening.start - 0.05
+      && secondsAtTick(api, range.endTick) <= backgroundAudioEnd + 0.05;
+    if (playing && (!backgroundListening || backgroundCoversScore || backgroundCoversRange)) {
+      manualLoopPlayback = true;
+      manualLoopFirstPassEndTick = playhead >= range.endTick ? api.endTick : null;
+      manualLoopSeekPending = false;
+      loopLeadIn = null;
+      api.isLooping = false;
+      if (api.playbackRange) api.playbackRange = null;
+      if (backgroundListening && listening) listening.audio.loop = false;
+      visibleLoopRange = range;
+      loop = true;
+      return;
+    }
+    manualLoopPlayback = false;
+    manualLoopFirstPassEndTick = null;
+    manualLoopSeekPending = false;
     // AlphaTab seeks to the range start on assignment. A one-time range lets
     // the first pass start at the playhead before adopting the edited in point.
     loopLeadIn = firstPass === range ? null : range;
@@ -1440,6 +1520,9 @@
 
   function clearLoop() {
     setPicking(null);
+    manualLoopPlayback = false;
+    manualLoopFirstPassEndTick = null;
+    manualLoopSeekPending = false;
     loopLeadIn = null;
     visibleLoopRange = null;
     if (renderer) {
