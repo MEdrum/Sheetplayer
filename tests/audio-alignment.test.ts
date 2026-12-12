@@ -24,3 +24,19 @@ it("balances quiet and loud recordings while leaving silence alone", () => {
   expect(recordingGain(recording(0.28))).toBeCloseTo(0.5);
   expect(recordingGain(recording(0))).toBe(1);
 });
+
+it("uses the note contour to resolve two equally plausible attack matches", () => {
+  const synth = new Float32Array(150);
+  const recording = new Float32Array(360);
+  const notes = new Uint8Array(synth.length);
+  const recordingNotes = new Uint8Array(recording.length);
+  for (const [index, note] of [[5, 65], [32, 69], [64, 67], [94, 72]]) {
+    synth[index] = 1;
+    recording[index + 2] = recording[index + 160] = 1;
+    notes.fill(note, index, index + 18);
+    recordingNotes.fill(note, index + 2, index + 20);
+    recordingNotes.fill(note + 2, index + 160, index + 178);
+  }
+  expect(() => correlateAttacks(synth, recording)).toThrow(/No clear timing match/);
+  expect(correlateAttacks(synth, recording, notes, recordingNotes)).toBe(40);
+});

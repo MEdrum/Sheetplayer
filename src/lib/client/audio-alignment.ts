@@ -18,6 +18,49 @@ function attacks(audio: AudioBuffer) {
   return envelope;
 }
 
+/** Estimate the dominant note in each frame of an isolated voice. Zero means unvoiced. */
+function pitchContour(audio: AudioBuffer, frames: number) {
+  const samples = audio.getChannelData(0);
+  const hop = Math.round(audio.sampleRate * frameSeconds);
+  const minLag = Math.floor(audio.sampleRate / 1050);
+  const maxLag = Math.ceil(audio.sampleRate / 75);
+  const contour = new Uint8Array(frames);
+  const scores = new Float32Array(maxLag + 1);
+  for (let frame = 0; frame < frames; frame++) {
+    const start = frame * hop;
+    const length = Math.min(2 * hop, samples.length - start - maxLag);
+    if (length < hop) break;
+    let energy = 0;
+    for (let i = 0; i < length; i += 4) energy += samples[start + i] ** 2;
+    if (energy / Math.ceil(length / 4) < 0.000025) continue;
+    let peak = 0;
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let dot = 0;
+      let delayed = 0;
+      for (let i = 0; i < length; i += 4) {
+        const sample = samples[start + i + lag];
+        dot += samples[start + i] * sample;
+        delayed += sample ** 2;
+      }
+      const similarity = delayed ? dot / Math.sqrt(energy * delayed) : 0;
+      scores[lag] = similarity;
+      peak = Math.max(peak, similarity);
+    }
+    const threshold = Math.max(0.7, peak * 0.9);
+    for (let lag = minLag + 1; lag < maxLag; lag++) {
+      if (scores[lag] < threshold || scores[lag] < scores[lag - 1] || scores[lag] <= scores[lag + 1]) continue;
+      contour[frame] = Math.round(69 + 12 * Math.log2(audio.sampleRate / lag / 440));
+      break;
+    }
+  }
+  return contour;
+}
+
+function timingFeatures(audio: AudioBuffer) {
+  const envelope = attacks(audio);
+  return { envelope, pitches: pitchContour(audio, envelope.length) };
+}
+
 export function recordingGain(audio: Pick<AudioBuffer, "sampleRate" | "numberOfChannels" | "getChannelData">): number {
   // Sample the whole recording, omitting quiet passages and measuring all channels.
   let peak = 0;
@@ -40,17 +83,29 @@ export function recordingGain(audio: Pick<AudioBuffer, "sampleRate" | "numberOfC
 
 export async function inspectRecording(recording: ArrayBuffer) {
   const audio = await new OfflineAudioContext(1, 1, 11025).decodeAudioData(recording);
-  return { gain: recordingGain(audio), envelope: attacks(audio) };
+  return { gain: recordingGain(audio), timing: timingFeatures(audio) };
 }
 
-/** Estimate a constant lead or lag by correlating changes in the two amplitude envelopes. */
-export async function estimateRecordingAdvance(synthWave: Blob, envelope: Float32Array) {
+/** Compare loudness attacks and the sequence of dominant notes. */
+export async function estimateRecordingAdvance(synthWave: Blob, recording: ReturnType<typeof timingFeatures>) {
   const reference = await new OfflineAudioContext(1, 1, 11025).decodeAudioData(await synthWave.arrayBuffer());
-  return correlateAttacks(attacks(reference), envelope);
+  const synth = timingFeatures(reference);
+  return correlateAttacks(synth.envelope, recording.envelope, synth.pitches, recording.pitches);
 }
 
-export function correlateAttacks(synth: Float32Array, audio: Float32Array) {
+export function correlateAttacks(synth: Float32Array, audio: Float32Array, synthPitches?: Uint8Array, audioPitches?: Uint8Array) {
   const correlations: { shift: number; score: number }[] = [];
+  const musicalMatches: typeof correlations = [];
+  let voicedFrames = 0;
+  let previousNote = 0;
+  let noteChanges = 0;
+  for (const note of synthPitches ?? []) {
+    if (!note) continue;
+    voicedFrames++;
+    if (previousNote && note !== previousNote) noteChanges++;
+    previousNote = note;
+  }
+  const comparePitch = voicedFrames >= 25 && noteChanges >= 3 && synthPitches && audioPitches;
   for (let shift = -searchFrames; shift <= searchFrames; shift++) {
     let dot = 0, synthEnergy = 0, audioEnergy = 0;
     for (let i = 0; i < synth.length; i++) {
@@ -61,6 +116,23 @@ export function correlateAttacks(synth: Float32Array, audio: Float32Array) {
     }
     const score = dot / Math.sqrt(synthEnergy * audioEnergy);
     if (Number.isFinite(score)) correlations.push({ shift, score });
+    if (comparePitch) {
+      let matching = 0;
+      for (let i = 0; i < synthPitches.length; i++) {
+        const note = synthPitches[i];
+        if (note && note === audioPitches[i + shift]) matching++;
+      }
+      const agreement = matching / voicedFrames;
+      if (agreement >= 0.45) {
+        musicalMatches.push({ shift, score: 0.75 * agreement + 0.25 * (Number.isFinite(score) ? score : 0) });
+      }
+    }
+  }
+  musicalMatches.sort((a, b) => b.score - a.score);
+  const pitchMatch = musicalMatches[0];
+  const pitchAlternative = pitchMatch && musicalMatches.find(({ shift }) => Math.abs(shift - pitchMatch.shift) > 5);
+  if (pitchMatch && (!pitchAlternative || pitchMatch.score - pitchAlternative.score >= 0.035)) {
+    return Math.round(pitchMatch.shift * frameSeconds * 1000);
   }
   correlations.sort((a, b) => b.score - a.score);
   const best = correlations[0];

@@ -480,7 +480,7 @@
     alignmentMessage = "";
     recordingPart = 0;
     recordingAssignments = readScoreSettings("recording-assignments", score.id);
-    recordingAnalysis = readScoreSettings("recording-analysis", score.id);
+    recordingAnalysis = readScoreSettings("recording-analysis-v2", score.id);
     analysisBusy = {};
     analysisJobs = new Map();
     shareRecording = false;
@@ -2035,7 +2035,7 @@
       try {
         const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) });
         if (!response.ok) throw new Error("The recording could not be analyzed.");
-        const { gain, envelope } = await inspectRecording(await response.arrayBuffer());
+        const { gain, timing } = await inspectRecording(await response.arrayBuffer());
         signal.throwIfAborted();
         let advance = known?.advance;
         if (track) {
@@ -2046,14 +2046,14 @@
               output: 1, metronome: false, tracks: new Map(tracks.map((part) => [part.index, part === track ? 1 : 0])),
               transpose: 0, stems: [], playbackRange: { startTick: 0, endTick: api.endTick }
             }, signal);
-            advance = await estimateRecordingAdvance(wave, envelope) - teachMeAdvance * speed;
+            advance = await estimateRecordingAdvance(wave, timing) - teachMeAdvance * speed;
           } catch {
             // Keep the existing timing when the recording and score have no clear match.
           }
         }
         signal.throwIfAborted();
         recordingAnalysis = { ...recordingAnalysis, [url]: { gain, advance, timingChecked: Boolean(track) || known?.timingChecked === true } };
-        localStorage.setItem("sheetplayer-recording-analysis:" + score.id, JSON.stringify(recordingAnalysis));
+        localStorage.setItem("sheetplayer-recording-analysis-v2:" + score.id, JSON.stringify(recordingAnalysis));
         applyMix();
       } catch {
         if (force && !signal.aborted) alignmentMessage = "The recording could not be analyzed.";
