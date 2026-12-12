@@ -1,0 +1,107 @@
+import { randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { env } from "$env/dynamic/private";
+import { error, json } from "@sveltejs/kit";
+import { accessStore } from "$lib/server/access-instance";
+import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
+import { accessibleScore } from "$lib/server/score-access";
+import { settingsStore } from "$lib/server/settings-instance";
+import type { RequestHandler } from "./$types";
+
+const uploadLimit = 32 * 1024 * 1024;
+const directory = () => join(env.DATA_DIR ?? "./data", "recordings");
+const audioPath = (id: string) => join(directory(), id);
+const mimeTypes: Record<string, string> = {
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", flac: "audio/flac"
+};
+
+async function requireScore(sessionId: string, scoreId: string) {
+  if (!getCatalogSnapshot().refreshedAt) await refreshCatalog();
+  if (!accessibleScore(sessionId, scoreId)) throw error(404, "Score not found.");
+  return settingsStore().profile(sessionId);
+}
+
+function audioMatches(extension: string, bytes: Buffer) {
+  if (bytes.length < 12) return false;
+  const start = bytes.toString("ascii", 0, 4);
+  switch (extension) {
+    case "mp3": return start.startsWith("ID3") || (bytes[0] === 255 && (bytes[1] & 224) === 224);
+    case "wav": return start === "RIFF" && bytes.toString("ascii", 8, 12) === "WAVE";
+    case "ogg": return start === "OggS";
+    case "m4a": return bytes.toString("ascii", 4, 8) === "ftyp";
+    case "flac": return start === "fLaC";
+    default: return false;
+  }
+}
+
+export const PUT: RequestHandler = async ({ locals, params, url, request }) => {
+  const profile = await requireScore(locals.sessionId, params.id);
+  const name = url.searchParams.get("name") ?? "";
+  const part = Number(url.searchParams.get("part") ?? NaN);
+  const extension = name.split(".").at(-1)?.toLowerCase() ?? "";
+  if (name.length > 180 || !Object.hasOwn(mimeTypes, extension) || !request.body ||
+      !Number.isInteger(part) || part < 0 || part > 255) throw error(400, "Choose an MP3, WAV, Ogg, M4A, or FLAC audio file.");
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > uploadLimit) throw error(413, "Audio uploads are limited to 32 MiB.");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  const bytes = Buffer.concat(chunks, length);
+  if (!audioMatches(extension, bytes)) throw error(400, "The file contents do not match the selected audio format.");
+  const id = randomUUID();
+  await mkdir(directory(), { recursive: true, mode: 0o700 });
+  let previous: string | undefined;
+  try {
+    await writeFile(audioPath(id), bytes, { mode: 0o600, flag: "wx" });
+    if (!accessibleScore(locals.sessionId, params.id)) throw error(404, "Score not found.");
+    previous = accessStore().savePersonalAudio(profile, params.id, part, { id, name, mime: mimeTypes[extension] });
+  } catch (cause) {
+    await rm(audioPath(id), { force: true });
+    throw cause;
+  }
+  if (previous) await rm(audioPath(previous), { force: true }).catch(console.error);
+  return json({ id, name, part }, { headers: { "cache-control": "private, no-store" } });
+};
+
+export const GET: RequestHandler = async ({ locals, params, url, request, setHeaders }) => {
+  setHeaders({ "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
+  const profile = await requireScore(locals.sessionId, params.id);
+  const recordings = accessStore().personalAudio(profile, params.id);
+  const id = url.searchParams.get("audio");
+  if (id === null) return json(recordings.map(({ part, id, name }) => ({ part, id, name })));
+  const recording = recordings.find((item) => item.id === id);
+  if (!recording) throw error(404, "Recording not found.");
+  const path = audioPath(recording.id);
+  const { size } = await stat(path).catch(() => { throw error(404, "Recording not found."); });
+  const headers = new Headers({ "content-type": recording.mime, "accept-ranges": "bytes" });
+  const range = request.headers.get("range");
+  let start = 0;
+  let end = size - 1;
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (!match || (!match[1] && !match[2])) throw error(400, "Invalid audio byte range.");
+    start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+    if (match[1] && match[2]) end = Math.min(end, Number(match[2]));
+    if (start > end) {
+      headers.set("content-range", `bytes */${size}`);
+      return new Response(null, { status: 416, headers });
+    }
+    headers.set("content-range", `bytes ${start}-${end}/${size}`);
+  }
+  headers.set("content-length", String(end - start + 1));
+  const body = Readable.toWeb(createReadStream(path, { start, end })) as ReadableStream<Uint8Array>;
+  return new Response(body, { status: range ? 206 : 200, headers });
+};

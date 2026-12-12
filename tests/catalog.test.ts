@@ -95,3 +95,11 @@ describe("semester shares and TeachMe discovery", () => {
     expect(Object.keys(score.audioTracks ?? {})).toEqual(["soprano"]);
   });
 });
+
+it("offers recordings in the score folder and its descendants", () => {
+  const files = ["/share/choir/song.mid", "/share/choir/alto.wav", "/share/choir/rehearsal/tenor.m4a",
+    "/share/choir2/bass.mp3", "/share/other.mp3"];
+  const xml = "<multistatus>" + files.map((path) => "<response><href>" + path + "</href></response>").join("") + "</multistatus>";
+  const [score] = parseDavResponse(xml, new URL("https://example.test/share"));
+  expect(score.audioOptions?.map(({ name }) => name)).toEqual(["alto.wav", "rehearsal/tenor.m4a"]);
+});

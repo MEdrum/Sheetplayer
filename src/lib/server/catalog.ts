@@ -12,6 +12,8 @@ const formats: Record<string, ScoreFormat> = {
   ".midi": "midi"
 };
 
+export const audioOptionId = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 24);
+
 const audioExtension = /\.(?:mp3|wav|ogg|m4a|flac)$/i;
 const voiceNames: Record<string, string> = {
   sopran: "soprano", soprano: "soprano", mezzo: "mezzo",
@@ -169,6 +171,7 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
     const score = scoreFromDavEntry(path, timestamp, Number.isSafeInteger(length) && length >= 0 ? length : null, sourceId);
     if (score) scores.set(path, score);
   }
+  const audioFiles = [...files].filter((path) => audioExtension.test(path)).sort();
   return sortScores([...scores.values()].map((score) => {
     const audioTracks = teachMeTracks(score, files);
     if (root) {
@@ -181,7 +184,11 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
         }
       }
     }
-    return { ...score, audioTracks };
+    const directory = score.path.slice(0, score.path.lastIndexOf("/") + 1);
+    const audioOptions = audioFiles.filter((path) => path.startsWith(directory)).map((path) => ({
+      name: path.slice(directory.length), url: path
+    }));
+    return { ...score, audioTracks, audioOptions };
   }));
 }
 

@@ -21,14 +21,17 @@ test("finds a score, opens a shared address and recovers from a score request er
   await expect(page.getByRole("button", { name: /Evening Warmup/ })).toBeVisible();
   await page.keyboard.press("/");
   await expect(search).toBeFocused();
-  await search.fill("unknown");
+  await search.fill("warmup");
+  await page.keyboard.press("/");
+  await page.keyboard.type("unknown");
+  await expect(search).toHaveValue("unknown");
   await expect(page.getByText("No matching scores.")).toBeVisible();
   await search.fill("warmup");
   await page.getByRole("button", { name: /Evening Warmup/ }).click();
   await expect(page).toHaveURL(/[?&]score=warmup/);
   await expect(page.getByRole("heading", { name: "Evening Warmup" })).toBeFocused();
-  await page.getByLabel("Sheet music").scrollIntoViewIfNeeded();
-  await expect(page.getByLabel("Sheet music").locator("svg").first()).toBeVisible({ timeout: 15000 });
+  await page.getByLabel("Sheet music", { exact: true }).scrollIntoViewIfNeeded();
+  await expect(page.getByLabel("Sheet music", { exact: true }).locator("svg").first()).toBeVisible({ timeout: 15000 });
   await page.reload();
   await expect(page.getByRole("heading", { name: "Evening Warmup" })).toBeVisible();
   await expect(page.getByRole("complementary", { name: "Score catalog" })).toHaveCount(0);
@@ -37,8 +40,8 @@ test("finds a score, opens a shared address and recovers from a score request er
   await page.getByRole("button", { name: /Evening Warmup/ }).click();
   await expect(page.getByRole("alert")).toHaveText("Conversion temporarily unavailable.");
   await page.getByRole("button", { name: "Retry score" }).click();
-  await page.getByLabel("Sheet music").scrollIntoViewIfNeeded();
-  await expect(page.getByLabel("Sheet music").locator("svg").first()).toBeVisible({ timeout: 15000 });
+  await page.getByLabel("Sheet music", { exact: true }).scrollIntoViewIfNeeded();
+  await expect(page.getByLabel("Sheet music", { exact: true }).locator("svg").first()).toBeVisible({ timeout: 15000 });
   await page.getByRole("link", { name: "Sheetplayer", exact: true }).click();
   await expect(page).toHaveURL("/");
   await expect(page.getByRole("button", { name: /Evening Warmup/ })).toBeVisible();
@@ -270,6 +273,7 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
     await expect(chooser).toBeHidden();
     await page.keyboard.press("Shift+" + key);
     await expect(chooser).toBeVisible();
+    await expect(chooser.getByRole("heading")).toBeFocused();
     await page.keyboard.press("2");
     await expect(altoChoice).toHaveAttribute("aria-pressed", "false", { timeout: 1500 });
     await page.keyboard.press("Escape");
@@ -278,7 +282,7 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
     await expect(chooser).toBeVisible();
     await altoGroup.click();
     await expect(voiceButton).toHaveAttribute("aria-pressed", "true");
-    await page.keyboard.press("Shift+" + key);
+    await page.keyboard.press("Enter");
     await expect(chooser).toBeHidden();
   }
   await page.keyboard.press("Alt+m");
@@ -1231,4 +1235,90 @@ test("applies the all-choirs voice default across scores", async ({ page }) => {
   await page.getByRole("button", { name: "Scores", exact: true }).click();
   await page.getByRole("button", { name: /encore.*musicxml/i }).click();
   await expect(highlights.first()).toBeVisible();
+});
+
+test("practice shortcuts work with the menu closed and a count-in can be paused", async ({ page }) => {
+  await catalog(page);
+  await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.keyboard.press("c");
+  await page.keyboard.press("m");
+  const practice = page.getByRole("button", { name: "Practice tools", exact: true });
+  await expect(practice).toHaveAttribute("aria-expanded", "false");
+  await practice.click();
+  await expect(page.getByRole("button", { name: "Count-in", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Metronome", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await practice.click();
+  await play.click();
+  await pause.click();
+  await expect(play).toBeEnabled();
+  await expect(page.locator(".position")).toHaveText(/^0:00\s*\//);
+  await play.click();
+  await expect(page.locator(".position")).not.toHaveText(/^0:00\s*\//, { timeout: 8000 });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  const [position, end] = (await page.locator(".position").innerText()).split("/").map((value) => value.trim());
+  expect(position).toBe(end);
+});
+
+test("chooses a folder recording, keeps its own offset, and restores MIDI lyric edits", async ({ page }) => {
+  await catalog(page);
+  await page.route("**/api/catalog", (route) => route.fulfill({
+    json: {
+      scores: [{ id: "warmup", name: "Evening Warmup.mid", path: "Warmups/Evening Warmup.mid",
+        format: "midi", ready: true, modifiedAt: null, size: null,
+        audioOptions: [
+          { name: "Rehearsal/Alto.wav", url: "/api/scores/warmup/audio/file-1" },
+          { name: "Rehearsal/Alternate.wav", url: "/api/scores/warmup/audio/file-2" }
+        ] }]
+    }
+  }));
+  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/scores/warmup/audio/file-*", (route) => route.fulfill({ status: 404 }));
+  await page.goto("/?score=warmup");
+  const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await mixer.click();
+  await page.getByText("Recordings by part", { exact: true }).click();
+  const part = page.getByRole("group", { name: "Alto", exact: true });
+  const choice = part.getByRole("combobox", { name: "Recording", exact: true });
+  const advance = part.getByLabel("Track advance (ms)", { exact: true });
+  await choice.selectOption({ label: "Rehearsal/Alto.wav" });
+  await advance.fill("125");
+  await advance.blur();
+  await choice.selectOption({ label: "Rehearsal/Alternate.wav" });
+  await expect(advance).toHaveValue("0");
+  await choice.selectOption({ label: "Rehearsal/Alto.wav" });
+  await expect(advance).toHaveValue("125");
+  await page.getByText("Recordings by part", { exact: true }).click();
+  await page.getByText("MIDI lyrics", { exact: true }).click();
+  await page.getByRole("button", { name: "Edit Alto lyrics" }).click();
+  const lyric = page.getByLabel("Alto lyric lines");
+  await lyric.fill("New\nwords\nhere");
+  await page.getByRole("button", { name: "Save lyrics", exact: true }).click();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await mixer.click();
+  await page.getByText("MIDI lyrics", { exact: true }).click();
+  await page.getByRole("button", { name: "Edit Alto lyrics" }).click();
+  await expect(lyric).toHaveValue("New\nwords\nhere");
+  await page.getByRole("button", { name: "Restore imported lyrics" }).click();
+  await page.getByRole("button", { name: "Edit Alto lyrics" }).click();
+  await expect(lyric).toHaveValue("Light\nflows\nhome");
+});
+
+test("dismisses a successful invitation notice after five seconds", async ({ page, context, baseURL }) => {
+  await catalog(page);
+  await page.clock.install();
+  await context.addCookies([{
+    name: "sheetplayer_invite_result",
+    value: encodeURIComponent(JSON.stringify({ accent: "#123456", secondaryAccent: "#abcdef" })),
+    url: baseURL!
+  }]);
+  await page.goto("/");
+  const notice = page.getByText("Welcome! Your invitation has granted access to its choir group.");
+  await expect(notice).toBeVisible();
+  await page.clock.fastForward(5000);
+  await expect(notice).toBeHidden();
 });

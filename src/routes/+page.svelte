@@ -3,8 +3,10 @@
   import { onMount, tick } from "svelte";
   import type { AlphaTabApi, model, synth } from "@coderline/alphatab";
   import type { PageData } from "./$types";
-  import type { AudioSource, Score, Settings } from "$lib/types";
+  import type { AudioSource, Concert, Score, Settings } from "$lib/types";
   import { BrowserSettings } from "$lib/client/settings-sync";
+  import { playCountIn } from "$lib/client/count-in";
+  import { alignmentSeconds, estimateRecordingAdvance } from "$lib/client/audio-alignment";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
   import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
@@ -14,6 +16,9 @@
   import { shortcutGroups, shortcuts, shortcutFor, shortcutFromEvent, shortcutLabel, type Command, type ShortcutOverrides } from "$lib/client/button-shortcuts";
   import Icon from "$lib/components/Icon.svelte";
   import ShortcutBadge from "$lib/components/ShortcutBadge.svelte";
+  import MidiLyrics from "$lib/components/MidiLyrics.svelte";
+  import { cleanMidiLyric } from "$lib/client/midi-lyrics";
+  import ChoirConcerts from "$lib/components/ChoirConcerts.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
   import { isSingingVoice, loopBoundaryX, selectionRange, transportTime, voiceId } from "$lib/client/rehearsal";
   import type { VoiceGroup } from "$lib/voice-groups";
@@ -32,6 +37,7 @@
   let scores: Score[] = [];
   let groups: { id: string; name: string }[] = [];
   let selected: Score | null = null;
+  let concerts: Concert[] = [];
   let query = "";
   let catalogLoading = true;
   let catalogError = "";
@@ -76,6 +82,14 @@
     onValue: (value: number) => void;
   } | null = null;
   let teachMeAdvance = 0;
+  let audioChoices: Record<number, string> = {};
+  let audioOffsets: Record<string, number> = {};
+  let uploads: { part: number; id: string; name: string }[] = [];
+  let audioWorking = false;
+  let alignmentMessage = "";
+  let showMidiLyrics = true;
+  let midiLyricsEdits: Record<number, string[]> = {};
+  let midiLyricParts: { track: model.Track; beats: { beat: model.Beat; lines: string[] | null }[] }[] = [];
   let scoreHost: HTMLDivElement;
   let player: HTMLElement;
   let playerHeading: HTMLHeadingElement;
@@ -122,6 +136,11 @@
   let mixerToggle: HTMLButtonElement;
   let metronome = false;
   let countIn = false;
+  let countInAbort: AbortController | null = null;
+  let countInPending = false;
+  let restoreEnd = false;
+  let reachedEnd = false;
+  let inviteNotice = Boolean(data.invitationTheme);
   let loop = false;
   let loopOpen = false;
   let loopStart = 1;
@@ -194,7 +213,7 @@
     }
     return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
   })();
-  $: hasStems = Boolean(selected && Object.keys(selected.audioTracks ?? {}).length);
+  $: hasStems = Boolean(selected && (Object.keys(selected.audioTracks ?? {}).length || selected.audioOptions?.length || uploads.length));
 
   const title = (score: Score) => score.name.replace(/\.[^.]+$/, "");
   const trackKey = (track: model.Track) => voiceId(track.name, track.index, voiceGroups);
@@ -233,7 +252,7 @@
 
   function sourceFor(track: model.Track): AudioSource {
     const source = settings.voiceMixes[preference(track)] ?? settings.voiceMixes[trackKey(track)] ?? settings.globalAudioSource;
-    return source === "recorded" && (transpose !== 0 || !selected?.audioTracks?.[trackKey(track)]) ? "virtual" : source;
+    return source === "recorded" && (transpose !== 0 || !recordedUrl(track)) ? "virtual" : source;
   }
 
   async function uploadScores(event: SubmitEvent) {
@@ -305,9 +324,10 @@
         renderer?.changeTrackVolume([track], synth);
         synthLevels.set(track.index, synth);
       }
-      if (mode === "recorded") recordedLevels[trackKey(track)] = volume;
+      if (mode === "recorded") recordedLevels[track.index] = volume;
     }
     if (renderer && ready) renderer.masterVolume = outputVolume * 0.45;
+    engine?.setOffsets(Object.fromEntries(tracks.map((track) => [track.index, trackOffset(track)])));
     engine?.mix(recordedLevels, outputVolume);
     if (renderer) paintStaffHighlights(renderer);
   }
@@ -320,8 +340,13 @@
       const result = await response.json();
       scores = result.scores;
       groups = result.groups ?? [];
+      concerts = result.concerts ?? [];
       catalogError = result.error ?? "";
-      if (restoreSelection) restoreScore(true);
+      if (restoreSelection) {
+        const updated = scores.find((score) => score.id === selected?.id);
+        if (selected && updated) selected.groups = updated.groups;
+        restoreScore(true);
+      }
     } catch (error) {
       catalogError = error instanceof Error ? error.message : "The catalog is unavailable.";
     } finally {
@@ -332,7 +357,7 @@
   function restoreScore(initial = false) {
     const url = new URL(location.href);
     const id = url.searchParams.get("score");
-    if (id === selected?.id) return;
+    if (id === selected?.id && scores.some((score) => score.id === id)) return;
     const match = scores.find((score) => score.id === id);
     if (match) {
       if (initial && !scoreHistoryState().scoreHistory) {
@@ -411,6 +436,8 @@
     midiTrackDialog?.close();
     editingMidiTrack = null;
     request?.abort();
+    cancelCountIn();
+    restoreEnd = reachedEnd = false;
     followObserver?.disconnect();
     cancelAnimationFrame(seekFrame);
     seekFrame = 0;
@@ -433,6 +460,15 @@
     const controller = new AbortController();
     request = controller;
     selected = score;
+    audioChoices = readScoreSettings("recordings", score.id);
+    audioOffsets = readScoreSettings("recording-offsets", score.id);
+    uploads = [];
+    audioWorking = false;
+    alignmentMessage = "";
+    showMidiLyrics = localStorage.getItem("sheetplayer-midi-lyrics:" + score.id) !== "hide";
+    midiLyricsEdits = readScoreSettings("midi-lyric-edits", score.id);
+    midiLyricParts = [];
+    void loadRecordings(score, controller.signal);
     personalMidiVoices = sharedMidiVoices = midiVoiceAssignments = {};
     canPublishMidiVoices = publishingMidiVoices = false;
     midiVoiceMessage = "";
@@ -582,7 +618,6 @@
         synthLevels.clear();
         api.playbackSpeed = speed;
         api.metronomeVolume = metronome ? 1 : 0;
-        api.countInVolume = countIn ? 1 : 0;
         applyMix();
       });
       api.beatMouseUp.on((beat) => {
@@ -594,10 +629,17 @@
         if (controller.signal.aborted || backgroundListening) return;
         playing = event.state === 1;
         if (!playing) nextEngine.stop();
+        if (!playing && restoreEnd) {
+          restoreEnd = false;
+          reachedEnd = true;
+          api.tickPosition = Math.max(0, api.endTick - 1);
+          current = duration;
+        }
       });
       let lastTick = -1;
       api.playerPositionChanged.on((event) => {
-        if (controller.signal.aborted || (listening && document.hidden)) return;
+        if (controller.signal.aborted || (listening && document.hidden) || restoreEnd) return;
+        if (reachedEnd && event.currentTick < api.endTick - 1) reachedEnd = false;
         if (manualLoopPlayback && loop && !backgroundListening && !manualLoopSeekPending) {
           const range = visibleLoopRange;
           const endTick = manualLoopFirstPassEndTick ?? range?.endTick;
@@ -626,7 +668,7 @@
           }
         }
         const seconds = event.currentTime * speed / 1000;
-        const whole = Math.floor(seconds * 10) / 10;
+        const whole = reachedEnd ? duration : Math.floor(seconds * 10) / 10;
         if (current !== whole) current = whole;
         const total = Math.round(event.endTime * speed / 100) / 10;
         if (duration !== total) duration = total;
@@ -653,10 +695,23 @@
           void togglePlayback();
         } else {
           finishLoopLeadIn(api);
+          if (!loop) restoreEnd = true;
         }
       });
       tracks = parsed.tracks;
-      if (score.format === "midi") void loadSharedMidiVoices(score, parsed.tracks, controller.signal);
+      if (score.format === "midi") {
+        midiLyricParts = tracks.map((track) => ({
+          track,
+          beats: track.staves.flatMap((staff, staffIndex) => staff.bars.flatMap((bar) => bar.voices.flatMap((voice, voiceIndex) =>
+            voice.beats.flatMap((beat) => {
+              const lines = beat.lyrics?.map((line) => typeof line === "string" ? cleanMidiLyric(line) : line) ?? null;
+              const editable = Boolean(lines?.length) || staffIndex === 0 && voiceIndex === 0 && beat.notes.some((note) => !note.isTieDestination);
+              return editable ? [{ beat, lines }] : [];
+            }))))
+        }));
+        applyMidiLyrics();
+        void loadSharedMidiVoices(score, parsed.tracks, controller.signal);
+      }
       measureCount = parsed.masterBars.length;
       loopStart = jumpMeasure = 1;
       loopEnd = Math.min(4, measureCount);
@@ -669,10 +724,10 @@
   }
 
   function selectedStems() {
-    const available = selected?.audioTracks ?? {};
-    return Object.fromEntries(tracks
-      .filter((track) => sourceFor(track) === "recorded")
-      .map((track) => [trackKey(track), available[trackKey(track)]]));
+    return Object.fromEntries(tracks.flatMap((track) => {
+      const url = recordedUrl(track);
+      return url && sourceFor(track) === "recorded" ? [[String(track.index), url]] : [];
+    }));
   }
 
   function secondsAtTick(api: AlphaTabApi, position: number) {
@@ -686,7 +741,14 @@
 
   function syncListeningPosition() {
     if (!listening || !renderer || document.hidden) return;
-    renderer.timePosition = scorePosition(renderer) * 1000 / speed;
+    if (listening.audio.ended && !loop) {
+      reachedEnd = true;
+      renderer.tickPosition = Math.max(0, renderer.endTick - 1);
+      current = duration;
+    } else {
+      reachedEnd = false;
+      renderer.timePosition = scorePosition(renderer) * 1000 / speed;
+    }
   }
 
   function watchListeningPosition() {
@@ -758,6 +820,7 @@
     clearListening();
     api?.pause();
     engine?.stop();
+    cancelCountIn();
     backgroundListening = enabled;
     if (!enabled) setAudioSessionType("auto");
     localStorage.setItem("sheetplayer-background-listening", enabled ? "on" : "off");
@@ -780,9 +843,11 @@
     const mix = {
       start, end, speed, advance: teachMeAdvance, output: outputVolume, metronome,
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
-      stems: Object.entries(selectedStems())
-        .filter(([voice, url]) => Boolean(url) && recordedLevels[voice] > 0)
-        .map(([voice, url]) => ({ url, level: recordedLevels[voice] }))
+      stems: tracks.flatMap((track) => {
+        const url = recordedUrl(track);
+        const level = recordedLevels[track.index];
+        return url && level > 0 ? [{ url, level, advance: trackOffset(track) }] : [];
+      })
     };
     const leadIn = Boolean(loopLeadIn);
     const key = JSON.stringify({ ...mix, leadIn, speed: mix.advance ? speed : 1, tracks: [...mix.tracks] });
@@ -869,9 +934,32 @@
     if (resume) void playListening(api, position);
   }
 
+  function cancelCountIn() {
+    countInAbort?.abort();
+    countInAbort = null;
+    countInPending = false;
+  }
+
+  function toggleMetronome() {
+    metronome = !metronome;
+    if (renderer) renderer.metronomeVolume = metronome ? 1 : 0;
+  }
+
+  function toggleCountIn() {
+    if (!backgroundListening) countIn = !countIn;
+  }
+
   async function togglePlayback() {
     const api = renderer;
-    if (!api || !ready || preparing) return;
+    if (!api || !ready) return;
+    if (countInPending) {
+      cancelCountIn();
+      playAttempt++;
+      preparing = false;
+      engine?.stop();
+      return;
+    }
+    if (preparing) return;
     if (backgroundListening) {
       if (playing && listening) listening.audio.pause();
       else await playListening(api, scorePosition(api));
@@ -885,23 +973,44 @@
     preparing = true;
     const attempt = ++playAttempt;
     const active = engine;
+    if (reachedEnd) {
+      reachedEnd = false;
+      api.timePosition = secondsAtTick(api, api.playbackRange?.startTick ?? 0) * 1000 / speed;
+    }
+    const count = countIn ? new AbortController() : null;
+    countInAbort = count;
+    countInPending = Boolean(count);
     try {
-      await active?.prepare(selectedStems(), true);
+      if (count) api.player?.output.activate();
+      const prepare = active?.prepare(selectedStems(), true);
+      const bar = barAtTick(api, api.tickPosition)?.masterBar;
+      const beatTicks = 960 * 4 / (bar?.timeSignatureDenominator || 4);
+      const position = api.tickPosition;
+      const interval = (secondsAtTick(api, position + beatTicks) - secondsAtTick(api, position)) / speed;
+      await Promise.all([
+        prepare,
+        count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal)
+      ]);
       if (attempt !== playAttempt || api !== renderer) return;
       await active?.cue(api.timePosition * speed / 1000, speed, teachMeAdvance);
       if (attempt === playAttempt && api === renderer) {
         applyMix();
         if (!api.play()) audioError = "Playback could not start. Try again.";
-        else if (!countIn) active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, outputVolume, true, teachMeAdvance);
+        else active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, outputVolume, true, teachMeAdvance);
       }
     } catch (error) {
-      if (attempt === playAttempt && api === renderer) audioError = error instanceof Error ? error.message : "A TeachMe track could not start.";
+      if (attempt === playAttempt && api === renderer) audioError = error instanceof Error ? error.message : "Playback could not start.";
     } finally {
-      if (attempt === playAttempt && api === renderer) preparing = false;
+      if (attempt === playAttempt && api === renderer) {
+        cancelCountIn();
+        preparing = false;
+      }
     }
   }
 
   function stop() {
+    cancelCountIn();
+    reachedEnd = restoreEnd = false;
     playAttempt++;
     pitchPreview.stop();
     preparing = false;
@@ -1737,6 +1846,149 @@
     if (faderDrag?.pointerId === event.pointerId) faderDrag = null;
   }
 
+  function recordingOptions(track: model.Track, score = selected, personal = uploads) {
+    if (!score) return [];
+    const uploaded = personal.find(({ part }) => part === track.index);
+    const options = score.audioOptions ?? [];
+    return uploaded ? [{ name: uploaded.name + " (uploaded)", url: recordingUrl(score.id, uploaded.id) }, ...options] : options;
+  }
+
+  function recordingUrl(scoreId: string, id: string) {
+    return "/api/scores/" + scoreId + "/recordings?audio=" + id;
+  }
+
+  function recordedUrl(track: model.Track, choices = audioChoices, score = selected, personal = uploads) {
+    const choice = choices[track.index];
+    const uploaded = personal.find(({ part }) => part === track.index);
+    if (choice && recordingOptions(track, score, personal).some(({ url }) => url === choice)) return choice;
+    if (choice !== "" && uploaded && score) return recordingUrl(score.id, uploaded.id);
+    return score?.audioTracks?.[trackKey(track)];
+  }
+
+  function applyMidiLyrics() {
+    for (const { track, beats } of midiLyricParts) {
+      const replacement = midiLyricsEdits[track.index];
+      beats.forEach(({ beat, lines }, index) => {
+        if (!showMidiLyrics) beat.lyrics = null;
+        else if (replacement) {
+          const first = replacement[index]?.trim() ?? "";
+          const others = lines?.slice(1) ?? [];
+          beat.lyrics = first || others.length ? [first, ...others] : null;
+        } else beat.lyrics = lines;
+      });
+    }
+  }
+
+  function toggleMidiLyrics() {
+    if (!selected || !renderer) return;
+    showMidiLyrics = !showMidiLyrics;
+    localStorage.setItem("sheetplayer-midi-lyrics:" + selected.id, showMidiLyrics ? "show" : "hide");
+    applyMidiLyrics();
+    renderer.render();
+  }
+
+  function saveMidiLyrics(part: number, lines: string[] | null) {
+    if (!selected || !renderer) return;
+    if (lines === null) delete midiLyricsEdits[part];
+    else midiLyricsEdits[part] = lines;
+    midiLyricsEdits = { ...midiLyricsEdits };
+    localStorage.setItem("sheetplayer-midi-lyric-edits:" + selected.id, JSON.stringify(midiLyricsEdits));
+    applyMidiLyrics();
+    renderer.render();
+  }
+
+  function readScoreSettings(kind: string, id: string) {
+    try {
+      return JSON.parse(localStorage.getItem("sheetplayer-" + kind + ":" + id) ?? "{}") ?? {};
+    } catch { return {}; }
+  }
+
+  async function loadRecordings(score: Score, signal: AbortSignal) {
+    try {
+      const response = await fetch("/api/scores/" + score.id + "/recordings", { signal });
+      if (!response.ok) return;
+      const result = await response.json();
+      if (selected === score && !signal.aborted) {
+        uploads = result;
+        if (tracks.length) void updateSource(false);
+      }
+    } catch { /* Folder audio remains available if personal recordings cannot be fetched. */ }
+  }
+
+  function trackOffset(track: model.Track, offsets = audioOffsets, url = recordedUrl(track)) {
+    const value = offsets[track.index + ":" + url];
+    return Number.isFinite(value) ? value : 0;
+  }
+
+  function setTrackOffset(track: model.Track, value: number) {
+    if (!selected || !Number.isFinite(value)) return;
+    audioOffsets = { ...audioOffsets, [track.index + ":" + recordedUrl(track)]: Math.max(-10000, Math.min(10000, value)) };
+    localStorage.setItem("sheetplayer-recording-offsets:" + selected.id, JSON.stringify(audioOffsets));
+    applyMix();
+  }
+
+  async function chooseRecording(track: model.Track, url: string) {
+    if (!selected) return;
+    audioChoices = { ...audioChoices, [track.index]: url };
+    localStorage.setItem("sheetplayer-recordings:" + selected.id, JSON.stringify(audioChoices));
+    settings.voiceMixes[preference(track)] = "recorded";
+    await updateSource();
+  }
+
+  async function uploadRecording(track: model.Track, event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    const score = selected;
+    if (!score || !file || audioWorking) return;
+    audioWorking = true;
+    alignmentMessage = "";
+    try {
+      const params = new URLSearchParams({ name: file.name, part: String(track.index) });
+      const response = await fetch("/api/scores/" + score.id + "/recordings?" + params, { method: "PUT", body: file });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message ?? "The recording could not be uploaded.");
+      if (selected === score) {
+        uploads = [...uploads.filter(({ part }) => part !== track.index), result];
+        await chooseRecording(track, recordingUrl(score.id, result.id));
+      }
+    } catch (error) {
+      if (selected === score) alignmentMessage = error instanceof Error ? error.message : "The recording could not be uploaded.";
+    } finally {
+      input.value = "";
+      if (selected === score) audioWorking = false;
+    }
+  }
+
+  async function suggestTrackOffset(track: model.Track) {
+    const api = renderer;
+    const url = recordedUrl(track);
+    const signal = request?.signal;
+    if (!api || !url || !signal || audioWorking || playing || preparing) return;
+    audioWorking = true;
+    alignmentMessage = "Comparing the recording with synthesized playback…";
+    try {
+      const [alphaTab, response] = await Promise.all([loadNotationEngine(), fetch(url, { signal })]);
+      if (!response.ok) throw new Error("The recording could not be loaded.");
+      const trackVolumes = new Map(tracks.map((part) => [part.index, part === track ? 1 : 0]));
+      const [wave, recording] = await Promise.all([
+        renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), {
+          start: 0, end: Math.min(alignmentSeconds, api.endTime * speed / 1000), speed: 1, advance: 0,
+          output: 1, metronome: false, tracks: trackVolumes, transpose: 0, stems: [],
+          playbackRange: { startTick: 0, endTick: api.endTick }
+        }, signal),
+        response.arrayBuffer()
+      ]);
+      const advance = await estimateRecordingAdvance(wave, recording);
+      if (api !== renderer || recordedUrl(track) !== url) return;
+      setTrackOffset(track, advance - teachMeAdvance * speed);
+      alignmentMessage = "Suggested advance applied. Listen to a short loop to check the timing.";
+    } catch (error) {
+      if (api === renderer) alignmentMessage = error instanceof Error ? error.message : "No timing suggestion is available.";
+    } finally {
+      if (api === renderer) audioWorking = false;
+    }
+  }
+
   function setTeachMeTiming(milliseconds: number) {
     if (!selected || !Number.isFinite(milliseconds)) return;
     teachMeAdvance = Math.max(-250, Math.min(250, milliseconds));
@@ -1859,11 +2111,12 @@
     }
   }
 
-  async function showCatalog() {
+  async function showCatalog(selectSearch = false) {
     catalogOpen = !catalogOpen;
     if (!selected || catalogOpen) {
       await tick();
       filter?.focus();
+      if (selectSearch) filter?.select();
     }
   }
 
@@ -1959,8 +2212,8 @@
       case "pair": if (settingsOpen) click(command); return;
       case "link": if (settingsOpen) document.querySelector<HTMLElement>('[data-field="link"]')?.focus(); return;
       case "scores":
-        if (selected && !catalogOpen) void showCatalog();
-        else filter?.focus();
+        if (selected && !catalogOpen) void showCatalog(true);
+        else { filter?.focus(); filter?.select(); }
         return;
     }
     if (!selected) return;
@@ -1997,7 +2250,8 @@
       case "startForward": shiftLoopPoint("start", 1); break;
       case "endBack": shiftLoopPoint("end", -1); break;
       case "endForward": shiftLoopPoint("end", 1); break;
-      case "metronome": case "countIn": click(command); break;
+      case "metronome": toggleMetronome(); break;
+      case "countIn": toggleCountIn(); break;
       case "jump":
         measureInput?.focus();
         break;
@@ -2115,7 +2369,7 @@
 
   function voiceChoiceKey(event: KeyboardEvent) {
     const binding = shortcutFromEvent(event, heldKey);
-    const action = (["mute", "solo", "focus"] as const).find((command) =>
+    const action = binding && (["mute", "solo", "focus"] as const).find((command) =>
       shortcutFor(command, overrides) === binding);
     if (action) {
       event.preventDefault();
@@ -2129,7 +2383,12 @@
       closeVoiceChooser();
       return;
     }
-    if (event.key === "Enter") return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (voiceNumberBuffer) selectVoiceNumber(voiceNumberBuffer);
+      closeVoiceChooser();
+      return;
+    }
     const key = event.key.toLowerCase();
     if (/^\d$/.test(key)) {
       event.preventDefault();
@@ -2186,6 +2445,11 @@
     const editingText = target?.closest('textarea, [contenteditable]:not([contenteditable=false]), input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=url], [type=tel])');
     const binding = shortcutFromEvent(event, heldKey);
     if (!binding) return;
+    if (target === filter && binding === shortcutFor("scores", overrides)) {
+      event.preventDefault();
+      filter.select();
+      return;
+    }
     if (editingText || (binding !== "Space" && target?.closest("input, select"))) return;
     if (binding === "Space") {
       event.preventDefault();
@@ -2222,6 +2486,7 @@
     const secondary = localStorage.getItem("sheetplayer-secondary-accent");
     if (primary && /^#[\da-f]{6}$/i.test(primary)) accent = primary;
     if (secondary && /^#[\da-f]{6}$/i.test(secondary)) secondaryAccent = secondary;
+    const inviteTimer = setTimeout(() => { inviteNotice = false; }, 5000);
     if (data.invitationTheme) {
       accent = data.invitationTheme.accent;
       secondaryAccent = data.invitationTheme.secondaryAccent;
@@ -2240,6 +2505,8 @@
     if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     return () => {
       request?.abort();
+      clearTimeout(inviteTimer);
+      cancelCountIn();
       systemPalette.removeEventListener("change", updateSystemPalette);
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
@@ -2269,12 +2536,12 @@
       <a class="brand" href="/">Sheetplayer</a>
       <nav aria-label="Player menu">
         <button class="shortcut-toggle" type="button" aria-expanded={shortcutsOpen} on:click={toggleShortcutSettings}>Keyboard shortcuts <ShortcutBadge binding={shortcutFor("help", overrides)} /></button>
-        {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={showCatalog}><Icon name="scores" /><ShortcutBadge binding={shortcutFor("scores", overrides)} /></button>{/if}
+        {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={() => showCatalog()}><Icon name="scores" /><ShortcutBadge binding={shortcutFor("scores", overrides)} /></button>{/if}
         <button class="icon-button" type="button" aria-label="Settings" title="Settings" aria-expanded={settingsOpen} on:click={toggleSettings}><Icon name="settings" /><ShortcutBadge binding={shortcutFor("settings", overrides)} /></button>
       </nav>
     </header>
 
-    {#if data.invitationTheme}
+    {#if inviteNotice}
       <p class="invite-notice" role="status">Welcome! Your invitation has granted access to its choir group.</p>
     {:else if data.invitationError}
       <p class="invite-notice" role="alert">That invitation is invalid, expired, or revoked.</p>
@@ -2495,6 +2762,10 @@
           {#if uploadMessage}<p class="muted" role="status">{uploadMessage}</p>{/if}
         </form>
       {/if}
+      <ChoirConcerts bind:groups bind:concerts {scores} {openScore} {title} updateCatalog={async () => {
+        uploadGroups = uploadGroups.filter((id) => groups.some((group) => group.id === id));
+        await loadCatalog(true);
+      }} />
       {#if catalogError}
         <p class="feedback" role="alert">{catalogError}</p>
         <button type="button" data-command="retry-catalog" on:click={() => loadCatalog()}>Retry catalog <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button>
@@ -2570,8 +2841,8 @@
       </section>
       <section class="tool-panel toolbar" id="practice-options" aria-label="Practice tools" hidden={!practiceOpen}>
         <button type="button" title="Play the first pitch for each singing part" disabled={!ready} on:click={playVoiceEntryNotes}>Play starting notes <ShortcutBadge binding={shortcutFor("entryNotes", overrides)} /></button>
-          <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={() => { metronome = !metronome; if (renderer) renderer.metronomeVolume = metronome ? 1 : 0; }}>Metronome <ShortcutBadge binding={shortcutFor("metronome", overrides)} /></button>
-          <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={() => { countIn = !countIn; if (renderer) renderer.countInVolume = countIn ? 1 : 0; }}>Count-in <ShortcutBadge binding={shortcutFor("countIn", overrides)} /></button>
+          <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={toggleMetronome}>Metronome <ShortcutBadge binding={shortcutFor("metronome", overrides)} /></button>
+          <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={toggleCountIn}>Count-in <ShortcutBadge binding={shortcutFor("countIn", overrides)} /></button>
         <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
           {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
         </select></label>
@@ -2592,7 +2863,7 @@
         <div class="transport">
           <div class="transport-buttons">
             <button type="button" aria-label="Return to start" title={loop ? "Jump to the loop start without changing playback" : "Jump to the score start without changing playback"} disabled={!ready} on:click={restart}>↤ <ShortcutBadge binding={shortcutFor("restart", overrides)} /></button>
-            <button class="icon-button primary" type="button" aria-label={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || preparing} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={togglePlayback}><Icon name={preparing ? "loading" : playing ? "pause" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
+            <button class="icon-button primary" type="button" aria-label={countInPending ? "Pause" : preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={countInPending ? "Pause" : preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || (preparing && !countInPending)} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={togglePlayback}><Icon name={countInPending ? "pause" : preparing ? "loading" : playing ? "pause" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
             <button class="icon-button" type="button" aria-label="Stop" title={loop ? "Stop playback and return to the loop start" : "Stop playback and return to the score start"} disabled={!ready} on:click={stop}><Icon name="stop" /><ShortcutBadge binding={shortcutFor("stop", overrides)} /></button>
             <button class="icon-button" type="button" bind:this={loopToggle} aria-label="Loop" title="Loop controls" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} aria-keyshortcuts={shortcutFor("loop", overrides)} on:click={toggleLoopControls}><Icon name="loop" /><ShortcutBadge binding={shortcutFor("loop", overrides)} /></button>
             {#if tracks.length}<button class="icon-button" type="button" bind:this={mixerToggle} aria-label="Voice mixer" title="Voice mixer" aria-controls="voice-mixer-controls" aria-expanded={mixerOpen} aria-keyshortcuts={shortcutFor("mixer", overrides)} on:click={toggleMixerControls}><Icon name="mixer" /><ShortcutBadge binding={shortcutFor("mixer", overrides)} /></button>{/if}
@@ -2646,6 +2917,13 @@
 
         {#if tracks.length}
           <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" bind:this={mixerPanel} hidden={!mixerOpen}>
+            {#if selected.format === "midi"}
+              <MidiLyrics visible={showMidiLyrics} toggle={toggleMidiLyrics} save={saveMidiLyrics}
+                parts={midiLyricParts.filter(({ beats }) => beats.length).map(({ track, beats }) => ({
+                  index: track.index, name: displayTrackName(track, midiVoiceAssignments), count: beats.length,
+                  text: (midiLyricsEdits[track.index] ?? beats.map(({ lines }) => lines?.[0] ?? "")).join("\n")
+                }))} />
+            {/if}
             <div class="toolbar voice-shortcut-actions">
               {#each Object.keys(voiceActionLabels) as action}
                 <button type="button" aria-haspopup="dialog" aria-label={voiceActionLabels[action as VoiceAction]} on:click={() => chooseVoices(action as VoiceAction)}>
@@ -2666,6 +2944,32 @@
               </details>
             {/if}
             {#if transpose !== 0 && hasStems}<p class="muted">Transposing switches TeachMe parts to synthesized sound.</p>{/if}
+            {#if alignmentMessage}<p role="status">{alignmentMessage}</p>{/if}
+            <details class="teachme-timing recording-controls">
+              <summary>Recordings by part</summary>
+              <p class="muted">Track advance adds to the score advance and is saved on this device. Positive values play the recording earlier. Use a short loop to check the timing.</p>
+              {#each tracks as track (track.index)}
+                {@const url = recordedUrl(track, audioChoices, selected, uploads)}
+                <fieldset>
+                  <legend>{displayTrackName(track, midiVoiceAssignments)}</legend>
+                  <label>Recording <select value={url === selected.audioTracks?.[trackKey(track)] ? "" : url ?? ""} disabled={audioWorking}
+                    on:change={(event) => chooseRecording(track, event.currentTarget.value)}>
+                    <option value="">{selected.audioTracks?.[trackKey(track)] ? "Automatic recording" : "No recording selected"}</option>
+                    {#each recordingOptions(track, selected, uploads) as option (option.url)}
+                      <option value={option.url}>{option.name}</option>
+                    {/each}
+                  </select></label>
+                  <label>Upload audio <input type="file" accept=".mp3,.wav,.ogg,.m4a,.flac" disabled={audioWorking}
+                    on:change={(event) => uploadRecording(track, event)} /></label>
+                  {#if url}
+                    <label>Track advance (ms) <input type="number" min="-10000" max="10000" step="5"
+                      value={trackOffset(track, audioOffsets, url)} on:change={(event) => setTrackOffset(track, event.currentTarget.valueAsNumber)} /></label>
+                    <button type="button" disabled={!ready || playing || preparing || audioWorking || transpose !== 0}
+                      on:click={() => suggestTrackOffset(track)}>Suggest timing</button>
+                  {/if}
+                </fieldset>
+              {/each}
+            </details>
             <div class="voice-strips" role="group" aria-label="Track controls">
               {#each tracks as track (track.index)}
                 {@const name = displayTrackName(track, midiVoiceAssignments)}
@@ -2691,7 +2995,7 @@
                   <label class="voice-source"><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
                     <option value={undefined}>Default</option>
                     <option value="virtual">Synthesized</option>
-                    {#if selected?.audioTracks?.[trackKey(track)] && transpose === 0}<option value="recorded">TeachMe</option>{/if}
+                    {#if recordedUrl(track, audioChoices, selected, uploads) && transpose === 0}<option value="recorded">TeachMe</option>{/if}
                   </select></label>
                 </div>
               {/each}

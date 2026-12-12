@@ -159,3 +159,37 @@ describe("group invitations", () => {
     expect(access.bootstrapAdminDevice()).toBeNull();
   });
 });
+
+it("shares multiple concerts and scores only with current choir members", () => {
+  const { access } = open();
+  const choir = access.createGroup("Concert choir");
+  const invite = access.createInvitation({
+    name: "Concert invite", groupIds: [choir.id], accent: "#000000", secondaryAccent: "#ffffff", expiresAt: null
+  });
+  access.acceptInvitation("alice", invite.token);
+  access.acceptInvitation("bob", invite.token);
+  expect(access.createConcert("outsider", choir.id, "Winter", "")).toBe(false);
+  expect(access.createConcert("alice", choir.id, "Winter", "2026-12-20")).toBe(true);
+  expect(access.createConcert("bob", choir.id, "Spring", "2027-04-04")).toBe(true);
+  const [winter, spring] = access.concertsForProfile("alice");
+  access.updateConcertScore("alice", winter.id, "score-a", false);
+  access.updateConcertScore("bob", winter.id, "score-b", false);
+  access.updateConcertScore("bob", spring.id, "score-a", false);
+  access.updateConcertScore("outsider", winter.id, "score-b", true);
+  expect(access.concertsForProfile("bob").map(({ scoreIds }) => scoreIds)).toEqual([["score-a", "score-b"], ["score-a"]]);
+  access.leaveGroup("alice", choir.id);
+  expect(access.groupsForProfile("alice")).toEqual([]);
+  expect(access.concertsForProfile("alice")).toEqual([]);
+  expect(access.concertsForProfile("bob")).toHaveLength(2);
+});
+
+it("keeps recordings isolated by profile and replaces only the selected part", () => {
+  const { access } = open();
+  const first = { id: "first", name: "Alto.wav", mime: "audio/wav" };
+  const second = { id: "second", name: "Tenor.wav", mime: "audio/wav" };
+  expect(access.savePersonalAudio("alice", "score", 1, first)).toBeUndefined();
+  expect(access.savePersonalAudio("alice", "score", 2, second)).toBeUndefined();
+  expect(access.personalAudio("bob", "score")).toEqual([]);
+  expect(access.savePersonalAudio("alice", "score", 1, { ...first, id: "updated" })).toBe("first");
+  expect(access.personalAudio("alice", "score")).toEqual([{ part: 1, ...first, id: "updated" }, { part: 2, ...second }]);
+});

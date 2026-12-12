@@ -62,7 +62,7 @@ interface ListeningMix {
   metronome: boolean;
   tracks: Map<number, number>;
   transpose: number;
-  stems: { url: string; level: number }[];
+  stems: { url: string; level: number; advance?: number }[];
   playbackRange?: synth.PlaybackRange;
 }
 
@@ -102,8 +102,8 @@ export async function renderListeningMix(
 
   if (mix.stems.length) {
     const decoder = new OfflineAudioContext(1, 1, sampleRate);
-    const start = Math.round((mix.start + mix.advance * mix.speed / 1000) * sampleRate);
     for (const stem of mix.stems) {
+      const start = Math.round((mix.start + (mix.advance * mix.speed + (stem.advance ?? 0)) / 1000) * sampleRate);
       signal.throwIfAborted();
       const response = await fetch(stem.url, { signal });
       if (!response.ok) throw new Error("A TeachMe track could not be loaded for background listening.");

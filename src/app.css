@@ -569,3 +569,20 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .midi-track-publish p { margin-top: .45rem; }
 .dimmed-staff { position: absolute; background: rgb(255 251 241 / .42); }
 .inverted-score .dimmed-staff { background: rgb(0 0 0 / .34); }
+
+.recording-controls[open] {
+  max-height: min(38dvh, 23rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.recording-controls fieldset {
+  min-width: 0;
+  display: grid;
+  gap: .4rem;
+  margin: .45rem 0;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+}
+.recording-controls select { min-width: 0; max-width: 100%; }
+.recording-controls input[type="file"] { flex: 1; width: auto; min-width: 0; }
+.midi-lyrics textarea { width: 100%; }

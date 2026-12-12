@@ -77,6 +77,19 @@ export class AccessStore {
         PRIMARY KEY (profile, group_id)
       );
       CREATE INDEX IF NOT EXISTS memberships_by_group ON memberships(group_id);
+      CREATE TABLE IF NOT EXISTS concerts (
+        id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, date TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS concert_scores (
+        concert_id TEXT NOT NULL REFERENCES concerts(id) ON DELETE CASCADE,
+        score_id TEXT NOT NULL, PRIMARY KEY (concert_id, score_id)
+      );
+      CREATE TABLE IF NOT EXISTS personal_audio (
+        profile TEXT NOT NULL, score_id TEXT NOT NULL, part INTEGER NOT NULL,
+        id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, mime TEXT NOT NULL,
+        PRIMARY KEY (profile, score_id, part)
+      );
       CREATE TABLE IF NOT EXISTS shares (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, created_at INTEGER NOT NULL
       );
@@ -434,6 +447,49 @@ export class AccessStore {
       throw error;
     }
     return { accent: invitation.accent, secondaryAccent: invitation.secondaryAccent };
+  }
+
+  leaveGroup(profile: string, groupId: string): void {
+    this.db.prepare("DELETE FROM memberships WHERE profile = ? AND group_id = ?").run(profile, groupId);
+  }
+
+  concertsForProfile(profile: string) {
+    const concerts = this.db.prepare(`
+      SELECT concerts.id, group_id AS groupId, name, date FROM concerts
+      JOIN memberships USING (group_id) WHERE profile = ?
+      ORDER BY date = '', date, name COLLATE NOCASE
+    `).all(profile) as { id: string; groupId: string; name: string; date: string }[];
+    const scores = this.db.prepare("SELECT score_id AS id FROM concert_scores WHERE concert_id = ? ORDER BY rowid");
+    return concerts.map((concert) => ({ ...concert, scoreIds: scores.all(concert.id).map((score) => String(score.id)) }));
+  }
+
+  createConcert(profile: string, groupId: string, name: string, date: string) {
+    return this.db.prepare(`
+      INSERT INTO concerts SELECT ?, group_id, ?, ? FROM memberships WHERE profile = ? AND group_id = ?
+    `).run(id(), name, date, profile, groupId).changes > 0;
+  }
+
+  updateConcertScore(profile: string, concertId: string, scoreId: string, remove: boolean) {
+    const concert = this.db.prepare(`
+      SELECT concerts.id FROM concerts JOIN memberships USING (group_id)
+      WHERE concerts.id = ? AND profile = ?
+    `).get(concertId, profile);
+    if (!concert) return;
+    this.db.prepare(remove
+      ? "DELETE FROM concert_scores WHERE concert_id = ? AND score_id = ?"
+      : "INSERT OR IGNORE INTO concert_scores VALUES (?, ?)").run(concertId, scoreId);
+  }
+
+  personalAudio(profile: string, scoreId: string) {
+    return this.db.prepare("SELECT part, id, name, mime FROM personal_audio WHERE profile = ? AND score_id = ?")
+      .all(profile, scoreId) as { part: number; id: string; name: string; mime: string }[];
+  }
+
+  savePersonalAudio(profile: string, scoreId: string, part: number, audio: { id: string; name: string; mime: string }) {
+    const previous = this.personalAudio(profile, scoreId).find((track) => track.part === part);
+    this.db.prepare("INSERT OR REPLACE INTO personal_audio VALUES (?, ?, ?, ?, ?, ?)")
+      .run(profile, scoreId, part, audio.id, audio.name, audio.mime);
+    return previous?.id;
   }
 
   groupsForProfile(profile: string): Group[] {

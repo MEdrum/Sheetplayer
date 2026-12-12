@@ -1,8 +1,9 @@
 import { json } from "@sveltejs/kit";
-import { catalogRelativePath, webDavUrl } from "$lib/server/catalog";
+import { audioOptionId, catalogRelativePath, webDavUrl } from "$lib/server/catalog";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { accessibleGroups, uploadsForProfile, visibleScores } from "$lib/server/score-access";
 import { settingsStore } from "$lib/server/settings-instance";
+import { accessStore } from "$lib/server/access-instance";
 import type { RequestHandler } from "./$types";
 
 export const GET: RequestHandler = async ({ locals, setHeaders }) => {
@@ -19,12 +20,16 @@ export const GET: RequestHandler = async ({ locals, setHeaders }) => {
   return json({
     ...snapshot,
     groups: memberGroups,
+    concerts: accessStore().concertsForProfile(profile),
     scores: scores.map((score) => {
       const { shareUrl, sourceId: _sourceId, localPath: _localPath, driveFile: _driveFile, ...publicScore } = score;
       return {
         ...publicScore,
         groups: (score.groups ?? []).filter((group) => accessibleGroupIds.has(group.id)),
         path: shareUrl ? catalogRelativePath(webDavUrl(shareUrl), score.path) : score.path,
+        audioOptions: (score.audioOptions ?? []).map(({ name, url }) => ({
+          name, url: `/api/scores/${score.id}/audio/file-${audioOptionId(url)}`
+        })),
         audioTracks: Object.fromEntries(Object.keys(score.audioTracks ?? {}).map(
           (voice) => [voice, `/api/scores/${score.id}/audio/${voice}`]
         ))

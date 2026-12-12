@@ -42,6 +42,7 @@ RUN npm ci --omit=dev && npm cache clean --force \
 COPY --chmod=755 deploy/start.sh /usr/local/bin/start-sheetplayer
 USER node
 ENV HOME=/home/node
+ENV BODY_SIZE_LIMIT=64M
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

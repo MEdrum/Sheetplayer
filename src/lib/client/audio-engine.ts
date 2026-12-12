@@ -1,5 +1,7 @@
 interface Stem {
   media: HTMLAudioElement;
+  url: string;
+  advance: number;
   source: MediaElementAudioSourceNode;
   gain: GainNode;
   meter: AnalyserNode;
@@ -22,7 +24,11 @@ export class RecordedVoiceEngine {
   private abort = new AbortController();
   private active = false;
   private lastTick = 0;
-  private lastAdvance = 0;
+  private offsets: Record<string, number> = {};
+
+  setOffsets(offsets: Record<string, number>) {
+    this.offsets = offsets;
+  }
   private nextMeterAt = 0;
 
   constructor(private reportError: (message: string) => void) {}
@@ -32,6 +38,11 @@ export class RecordedVoiceEngine {
     const context = this.context ??= new AudioContext();
     const resume = context.resume();
     const loaded = Object.entries(tracks).map(async ([voice, url]) => {
+      const existing = this.tracks.get(voice);
+      if (existing && existing.url !== url) {
+        this.tracks.delete(voice);
+        this.disposeStem(existing);
+      }
       const stem = this.tracks.get(voice) ?? this.load(voice, url, context);
       // Start on the user gesture to authorize later starts driven by score events.
       const prime = unlock && stem.media.paused
@@ -53,7 +64,7 @@ export class RecordedVoiceEngine {
     meter.fftSize = 4096;
     source.connect(meter).connect(gain).connect(context.destination);
     const stem: Stem = {
-      media, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
+      media, url, advance: NaN, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
       lastSeek: -Infinity, driftSince: null, starting: false,
       ready: this.waitForMedia(media, voice).catch((error) => {
         if (this.tracks.get(voice) === stem) {
@@ -91,8 +102,8 @@ export class RecordedVoiceEngine {
   }
 
   async cue(seconds: number, speed: number, advance: number): Promise<void> {
-    const position = Math.max(0, seconds + advance * speed / 1000);
-    await Promise.all([...this.tracks.values()].map(({ media }) => {
+    await Promise.all([...this.tracks].map(([voice, { media }]) => {
+      const position = Math.max(0, seconds + (advance * speed + (this.offsets[voice] ?? 0)) / 1000);
       if (media.readyState === 0 || !media.paused) return;
       media.playbackRate = speed;
       if (Math.abs(media.currentTime - position) < 0.012) return;
@@ -116,11 +127,9 @@ export class RecordedVoiceEngine {
   synchronize(seconds: number, tick: number, speed: number, levels: Record<string, number>, output: number, seek: boolean, advance = 0): void {
     const context = this.context;
     if (!context || context.state !== "running") return;
-    const advanceChanged = advance !== this.lastAdvance;
-    const forced = !this.active || seek || tick < this.lastTick || advanceChanged;
+    const forced = !this.active || seek || tick < this.lastTick;
     this.active = true;
     this.lastTick = tick;
-    this.lastAdvance = advance;
     const now = context.currentTime;
     if (now >= this.nextMeterAt) {
       this.nextMeterAt = now + 0.25;
@@ -134,8 +143,11 @@ export class RecordedVoiceEngine {
       }
     }
     this.mix(levels, output);
-    const target = seconds + advance * speed / 1000;
     for (const [voice, stem] of this.tracks) {
+      const combinedAdvance = advance * speed + (this.offsets[voice] ?? 0);
+      const target = seconds + combinedAdvance / 1000;
+      const advanceChanged = combinedAdvance !== stem.advance;
+      stem.advance = combinedAdvance;
       const { media } = stem;
       if (!(levels[voice] > 0) || target < 0 || target >= media.duration) {
         if (!media.paused) media.pause();
@@ -152,7 +164,7 @@ export class RecordedVoiceEngine {
       }
       const recover = stem.driftSince !== null && now - stem.driftSince >= recoveryHold;
       const starting = media.paused && !media.seeking && !stem.starting && now - stem.lastSeek > 0.2;
-      if (recover || ((forced || starting) && Math.abs(error) > (advanceChanged ? 0.004 : 0.025))) {
+      if (recover || ((forced || advanceChanged || starting) && Math.abs(error) > (advanceChanged ? 0.004 : 0.025))) {
         media.currentTime = target;
         stem.lastSeek = now;
         stem.driftSince = null;

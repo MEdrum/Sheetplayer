@@ -1,6 +1,6 @@
 import { error } from "@sveltejs/kit";
 import { env } from "$env/dynamic/private";
-import { davFileUrl } from "$lib/server/catalog";
+import { audioOptionId, davFileUrl } from "$lib/server/catalog";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { canAccessScore } from "$lib/server/score-access";
 import type { RequestHandler } from "./$types";
@@ -11,7 +11,8 @@ export const GET: RequestHandler = async ({ params, fetch, request, locals }) =>
   const score = getCatalogSnapshot().scores.find((item) => item.id === params.id);
   if (!score || !canAccessScore(locals.sessionId, score)) throw error(404, "TeachMe track not found.");
   const tracks = score?.audioTracks ?? {};
-  const path = Object.hasOwn(tracks, params.voice) ? tracks[params.voice] : undefined;
+  const path = Object.hasOwn(tracks, params.voice) ? tracks[params.voice] :
+    score.audioOptions?.find(({ url }) => "file-" + audioOptionId(url) === params.voice)?.url;
   const share = score.shareUrl ?? env.NEXTCLOUD_SHARE_URL;
   if (!path || !share) throw error(404, "TeachMe track not found.");
   const range = request.headers.get("range");

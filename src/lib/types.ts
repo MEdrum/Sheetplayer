@@ -9,12 +9,21 @@ export interface Score {
   size: number | null;
   ready: boolean;
   audioTracks?: Record<string, string>;
+  audioOptions?: { name: string; url: string }[];
   groups?: { id: string; name: string }[];
   sourceId?: string;
   shareUrl?: string;
   driveFile?: { id: string };
   localPath?: string;
   visibility?: "private";
+}
+
+export interface Concert {
+  id: string;
+  groupId: string;
+  name: string;
+  date: string;
+  scoreIds: string[];
 }
 
 export type VoiceId = "soprano" | "mezzo" | "alto" | "tenor" | "bass" | string;
