@@ -193,3 +193,12 @@ it("keeps recordings isolated by profile and replaces only the selected part", (
   expect(access.savePersonalAudio("alice", "score", 1, { ...first, id: "updated" })).toBe("first");
   expect(access.personalAudio("alice", "score")).toEqual([{ part: 1, ...first, id: "updated" }, { part: 2, ...second }]);
 });
+
+it("exposes only the owner's private recordings and explicitly shared score recordings", () => {
+  const { access } = open();
+  access.savePersonalAudio("alice", "score", 1, { id: "private", name: "Alto.wav", mime: "audio/wav" });
+  access.savePersonalAudio("alice", "score", 2, { id: "shared", name: "Tenor.wav", mime: "audio/wav", shared: true });
+  expect(access.accessibleAudio("bob", "score").map(({ id, owned }) => [id, owned])).toEqual([["shared", 0]]);
+  expect(access.accessibleAudio("alice", "score").map(({ id }) => id)).toEqual(["private", "shared"]);
+  expect(access.accessibleAudio("bob", "other")).toEqual([]);
+});

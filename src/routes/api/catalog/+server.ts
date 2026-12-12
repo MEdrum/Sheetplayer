@@ -30,8 +30,8 @@ export const GET: RequestHandler = async ({ locals, setHeaders }) => {
         audioOptions: (score.audioOptions ?? []).map(({ name, url }) => ({
           name, url: `/api/scores/${score.id}/audio/file-${audioOptionId(url)}`
         })),
-        audioTracks: Object.fromEntries(Object.keys(score.audioTracks ?? {}).map(
-          (voice) => [voice, `/api/scores/${score.id}/audio/${voice}`]
+        audioTracks: Object.fromEntries(Object.entries(score.audioTracks ?? {}).map(
+          ([voice, path]) => [voice, `/api/scores/${score.id}/audio/file-${audioOptionId(path)}`]
         ))
       };
     })

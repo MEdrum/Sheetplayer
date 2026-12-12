@@ -121,6 +121,10 @@ export class AccessStore {
         score_id TEXT PRIMARY KEY, track_names TEXT NOT NULL, assignments TEXT NOT NULL
       );
     `);
+    const audioColumns = this.db.prepare("PRAGMA table_info(personal_audio)").all();
+    if (!audioColumns.some(({ name }) => name === "shared")) {
+      this.db.exec("ALTER TABLE personal_audio ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
+    }
     const adminColumns = this.db.prepare("PRAGMA table_info(admin_config)").all() as { name: string }[];
     if (!adminColumns.some(({ name }) => name === "voice_groups")) {
       this.db.exec(`ALTER TABLE admin_config ADD COLUMN voice_groups TEXT NOT NULL DEFAULT '${JSON.stringify(defaultVoiceGroupConfig)}'`);
@@ -485,10 +489,17 @@ export class AccessStore {
       .all(profile, scoreId) as { part: number; id: string; name: string; mime: string }[];
   }
 
-  savePersonalAudio(profile: string, scoreId: string, part: number, audio: { id: string; name: string; mime: string }) {
+  accessibleAudio(profile: string, scoreId: string) {
+    return this.db.prepare(`
+      SELECT part, id, name, mime, shared, profile = ? AS owned FROM personal_audio
+      WHERE score_id = ? AND (profile = ? OR shared = 1) ORDER BY owned DESC, name COLLATE NOCASE
+    `).all(profile, scoreId, profile) as { part: number; id: string; name: string; mime: string; shared: number; owned: number }[];
+  }
+
+  savePersonalAudio(profile: string, scoreId: string, part: number, audio: { id: string; name: string; mime: string; shared?: boolean }) {
     const previous = this.personalAudio(profile, scoreId).find((track) => track.part === part);
-    this.db.prepare("INSERT OR REPLACE INTO personal_audio VALUES (?, ?, ?, ?, ?, ?)")
-      .run(profile, scoreId, part, audio.id, audio.name, audio.mime);
+    this.db.prepare("INSERT OR REPLACE INTO personal_audio (profile, score_id, part, id, name, mime, shared) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(profile, scoreId, part, audio.id, audio.name, audio.mime, audio.shared ? 1 : 0);
     return previous?.id;
   }
 

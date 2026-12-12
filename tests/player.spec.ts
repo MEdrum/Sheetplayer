@@ -1262,7 +1262,7 @@ test("practice shortcuts work with the menu closed and a count-in can be paused"
   expect(position).toBe(end);
 });
 
-test("chooses a folder recording, keeps its own offset, and restores MIDI lyric edits", async ({ page }) => {
+test("lists matching recordings in the existing voice dropdown and offers shared uploads", async ({ page }) => {
   await catalog(page);
   await page.route("**/api/catalog", (route) => route.fulfill({
     json: {
@@ -1270,42 +1270,62 @@ test("chooses a folder recording, keeps its own offset, and restores MIDI lyric 
         format: "midi", ready: true, modifiedAt: null, size: null,
         audioOptions: [
           { name: "Rehearsal/Alto.wav", url: "/api/scores/warmup/audio/file-1" },
-          { name: "Rehearsal/Alternate.wav", url: "/api/scores/warmup/audio/file-2" }
+          { name: "Rehearsal/Alt langsam.wav", url: "/api/scores/warmup/audio/file-2" },
+          { name: "Rehearsal/Sopran.wav", url: "/api/scores/warmup/audio/file-3" }
         ] }]
     }
   }));
-  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/scores/warmup/recordings**", (route) => route.request().method() === "PUT"
+    ? route.fulfill({ json: { part: 1, name: "Live.wav", id: "user-recording", shared: true, owned: true } })
+    : route.fulfill({ json: [] }));
   await page.route("**/api/scores/warmup/audio/file-*", (route) => route.fulfill({ status: 404 }));
   await page.goto("/?score=warmup");
-  const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
-  await mixer.click();
-  await page.getByText("Recordings by part", { exact: true }).click();
-  const part = page.getByRole("group", { name: "Alto", exact: true });
-  const choice = part.getByRole("combobox", { name: "Recording", exact: true });
-  const advance = part.getByLabel("Track advance (ms)", { exact: true });
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  const part = page.locator(".voice-strip").filter({ has: page.getByRole("button", { name: "Edit track 2: Alto" }) });
+  const choice = part.getByRole("combobox", { name: "Alto audio source", exact: true });
+  await expect(choice.locator("option")).toHaveText(["Default", "Synthesized", "Rehearsal/Alto.wav", "Rehearsal/Alt langsam.wav", "Upload audio…"]);
+  await expect(page.getByRole("combobox", { name: "Soprano audio source" }).locator("option"))
+    .toHaveText(["Default", "Synthesized", "Rehearsal/Sopran.wav", "Upload audio…"]);
   await choice.selectOption({ label: "Rehearsal/Alto.wav" });
+  await part.getByText("Timing", { exact: true }).click();
+  const advance = part.getByLabel("Advance (ms)", { exact: true });
   await advance.fill("125");
   await advance.blur();
-  await choice.selectOption({ label: "Rehearsal/Alternate.wav" });
+  await choice.selectOption({ label: "Rehearsal/Alt langsam.wav" });
   await expect(advance).toHaveValue("0");
   await choice.selectOption({ label: "Rehearsal/Alto.wav" });
   await expect(advance).toHaveValue("125");
-  await page.getByText("Recordings by part", { exact: true }).click();
-  await page.getByText("MIDI lyrics", { exact: true }).click();
-  await page.getByRole("button", { name: "Edit Alto lyrics" }).click();
-  const lyric = page.getByLabel("Alto lyric lines");
-  await lyric.fill("New\nwords\nhere");
-  await page.getByRole("button", { name: "Save lyrics", exact: true }).click();
-  await page.reload();
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
-  await mixer.click();
-  await page.getByText("MIDI lyrics", { exact: true }).click();
-  await page.getByRole("button", { name: "Edit Alto lyrics" }).click();
-  await expect(lyric).toHaveValue("New\nwords\nhere");
-  await page.getByRole("button", { name: "Restore imported lyrics" }).click();
-  await page.getByRole("button", { name: "Edit Alto lyrics" }).click();
-  await expect(lyric).toHaveValue("Light\nflows\nhome");
+  await expect(page.getByText("MIDI lyrics", { exact: true })).toHaveCount(0);
+  await choice.selectOption({ label: "Upload audio…" });
+  await page.getByRole("checkbox", { name: "Share with everyone who can access this score" }).check();
+  const request = page.waitForRequest((request) => request.method() === "PUT" && request.url().includes("shared=true"));
+  await page.getByLabel("Audio file").setInputFiles({ name: "Live.wav", mimeType: "audio/wav", buffer: Buffer.from("RIFF") });
+  await request;
+  await expect(choice).toHaveValue("/api/scores/warmup/recordings?audio=user-recording");
+});
+
+test("filters score search by concert and puts management in Settings", async ({ page }) => {
+  await catalog(page);
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: {
+    groups: [{ id: "choir", name: "Test Choir" }],
+    concerts: [{ id: "winter", groupId: "choir", name: "Winter", scoreIds: ["warmup"] }],
+    scores: [
+      { id: "warmup", name: "Evening Warmup.musicxml", path: "Evening Warmup.musicxml", format: "musicxml", groups: [{ id: "choir", name: "Test Choir" }] },
+      { id: "other", name: "Other Song.musicxml", path: "Other Song.musicxml", format: "musicxml", groups: [{ id: "choir", name: "Test Choir" }] }
+    ]
+  } }));
+  await page.goto("/");
+  const search = page.getByRole("complementary", { name: "Score catalog" });
+  await expect(search.getByRole("button", { name: /Other Song/ })).toBeVisible();
+  await search.getByRole("combobox", { name: "Concert" }).selectOption("winter");
+  await expect(search.getByRole("button", { name: /Other Song/ })).toHaveCount(0);
+  await expect(search.getByRole("button", { name: /Evening Warmup/ })).toBeVisible();
+  await expect(search.getByText("Choirs and concerts")).toHaveCount(0);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByText("Choirs and concerts", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Add concert", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Leave choir", exact: true })).toBeVisible();
 });
 
 test("dismisses a successful invitation notice after five seconds", async ({ page, context, baseURL }) => {

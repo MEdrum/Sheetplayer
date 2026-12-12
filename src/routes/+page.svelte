@@ -16,7 +16,7 @@
   import { shortcutGroups, shortcuts, shortcutFor, shortcutFromEvent, shortcutLabel, type Command, type ShortcutOverrides } from "$lib/client/button-shortcuts";
   import Icon from "$lib/components/Icon.svelte";
   import ShortcutBadge from "$lib/components/ShortcutBadge.svelte";
-  import MidiLyrics from "$lib/components/MidiLyrics.svelte";
+  import { recordingMatchesVoice } from "$lib/client/recording-voices";
   import { cleanMidiLyric } from "$lib/client/midi-lyrics";
   import ChoirConcerts from "$lib/components/ChoirConcerts.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
@@ -35,7 +35,7 @@
     (id ? id[0].toUpperCase() + id.slice(1) : id);
   let settings: Settings = data.initialSettings;
   let scores: Score[] = [];
-  let groups: { id: string; name: string }[] = [];
+  let groups: { id: string; name: string; shared?: boolean; owned?: boolean }[] = [];
   let selected: Score | null = null;
   let concerts: Concert[] = [];
   let query = "";
@@ -84,12 +84,12 @@
   let teachMeAdvance = 0;
   let audioChoices: Record<number, string> = {};
   let audioOffsets: Record<string, number> = {};
-  let uploads: { part: number; id: string; name: string }[] = [];
+  let uploads: { part: number; id: string; name: string; shared: boolean; owned: boolean }[] = [];
   let audioWorking = false;
   let alignmentMessage = "";
-  let showMidiLyrics = true;
-  let midiLyricsEdits: Record<number, string[]> = {};
-  let midiLyricParts: { track: model.Track; beats: { beat: model.Beat; lines: string[] | null }[] }[] = [];
+  let concertFilter = "";
+  let recordingPart: number | null = null;
+  let shareRecording = false;
   let scoreHost: HTMLDivElement;
   let player: HTMLElement;
   let playerHeading: HTMLHeadingElement;
@@ -199,7 +199,10 @@
   let transpose = 0;
   let horizontal = false;
 
-  $: visibleScores = scores.filter((score) => score.name.toLowerCase().includes(query.trim().toLowerCase()));
+  $: activeConcert = concerts.find((concert) => concert.id === concertFilter);
+  $: concertScoreIds = activeConcert ? new Set(activeConcert.scoreIds) : null;
+  $: visibleScores = scores.filter((score) => (!concertScoreIds || concertScoreIds.has(score.id)) &&
+    score.name.toLowerCase().includes(query.trim().toLowerCase()));
   $: visibleScoreGroups = (() => {
     const groups = new Map<string, { id: string; name: string; scores: Score[] }>();
     for (const score of visibleScores) {
@@ -213,7 +216,7 @@
     }
     return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
   })();
-  $: hasStems = Boolean(selected && (Object.keys(selected.audioTracks ?? {}).length || selected.audioOptions?.length || uploads.length));
+  $: hasStems = tracks.some((track) => recordingOptions(track, selected, uploads, midiVoiceAssignments).length > 0);
 
   const title = (score: Score) => score.name.replace(/\.[^.]+$/, "");
   const trackKey = (track: model.Track) => voiceId(track.name, track.index, voiceGroups);
@@ -341,6 +344,7 @@
       scores = result.scores;
       groups = result.groups ?? [];
       concerts = result.concerts ?? [];
+      if (!concerts.some(({ id }) => id === concertFilter)) concertFilter = "";
       catalogError = result.error ?? "";
       if (restoreSelection) {
         const updated = scores.find((score) => score.id === selected?.id);
@@ -465,9 +469,8 @@
     uploads = [];
     audioWorking = false;
     alignmentMessage = "";
-    showMidiLyrics = localStorage.getItem("sheetplayer-midi-lyrics:" + score.id) !== "hide";
-    midiLyricsEdits = readScoreSettings("midi-lyric-edits", score.id);
-    midiLyricParts = [];
+    recordingPart = null;
+    shareRecording = false;
     void loadRecordings(score, controller.signal);
     personalMidiVoices = sharedMidiVoices = midiVoiceAssignments = {};
     canPublishMidiVoices = publishingMidiVoices = false;
@@ -700,16 +703,11 @@
       });
       tracks = parsed.tracks;
       if (score.format === "midi") {
-        midiLyricParts = tracks.map((track) => ({
-          track,
-          beats: track.staves.flatMap((staff, staffIndex) => staff.bars.flatMap((bar) => bar.voices.flatMap((voice, voiceIndex) =>
-            voice.beats.flatMap((beat) => {
-              const lines = beat.lyrics?.map((line) => typeof line === "string" ? cleanMidiLyric(line) : line) ?? null;
-              const editable = Boolean(lines?.length) || staffIndex === 0 && voiceIndex === 0 && beat.notes.some((note) => !note.isTieDestination);
-              return editable ? [{ beat, lines }] : [];
-            }))))
-        }));
-        applyMidiLyrics();
+        for (const track of tracks) for (const staff of track.staves) for (const bar of staff.bars) {
+          for (const voice of bar.voices) for (const beat of voice.beats) {
+            if (beat.lyrics) beat.lyrics = beat.lyrics.map((line) => typeof line === "string" ? cleanMidiLyric(line) : line);
+          }
+        }
         void loadSharedMidiVoices(score, parsed.tracks, controller.signal);
       }
       measureCount = parsed.masterBars.length;
@@ -1846,55 +1844,43 @@
     if (faderDrag?.pointerId === event.pointerId) faderDrag = null;
   }
 
-  function recordingOptions(track: model.Track, score = selected, personal = uploads) {
+  function recordingOptions(track: model.Track, score = selected, personal = uploads, assignments = midiVoiceAssignments) {
     if (!score) return [];
-    const uploaded = personal.find(({ part }) => part === track.index);
-    const options = score.audioOptions ?? [];
-    return uploaded ? [{ name: uploaded.name + " (uploaded)", url: recordingUrl(score.id, uploaded.id) }, ...options] : options;
+    const assignment = score.format === "midi" ? midiTrackAssignment(track, assignments) : undefined;
+    const voice = isMidiVocalAssignment(assignment) && assignment.register
+      ? assignment.register + (assignment.division ? "-" + assignment.division : "") : trackKey(track);
+    const folder = (score.audioOptions ?? []).filter(({ name }) => recordingMatchesVoice(name, voice, voiceGroups));
+    const uploaded = personal.filter(({ part }) => part === track.index).map(({ name, id, shared }) => ({
+      name: name + (shared ? " (shared)" : " (private)"), url: recordingUrl(score.id, id)
+    }));
+    const legacy = score.audioTracks?.[voice];
+    return !score.audioOptions && legacy ? [{ name: "TeachMe", url: legacy }, ...uploaded] : [...folder, ...uploaded];
   }
 
   function recordingUrl(scoreId: string, id: string) {
     return "/api/scores/" + scoreId + "/recordings?audio=" + id;
   }
 
-  function recordedUrl(track: model.Track, choices = audioChoices, score = selected, personal = uploads) {
-    const choice = choices[track.index];
-    const uploaded = personal.find(({ part }) => part === track.index);
-    if (choice && recordingOptions(track, score, personal).some(({ url }) => url === choice)) return choice;
-    if (choice !== "" && uploaded && score) return recordingUrl(score.id, uploaded.id);
-    return score?.audioTracks?.[trackKey(track)];
+  function recordedUrl(track: model.Track, choices = audioChoices, score = selected, personal = uploads, assignments = midiVoiceAssignments) {
+    const options = recordingOptions(track, score, personal, assignments);
+    const preferred = score?.audioTracks?.[trackKey(track)];
+    return options.find(({ url }) => url === choices[track.index])?.url ??
+      options.find(({ url }) => url === preferred)?.url ?? (options.length === 1 ? options[0].url : undefined);
   }
 
-  function applyMidiLyrics() {
-    for (const { track, beats } of midiLyricParts) {
-      const replacement = midiLyricsEdits[track.index];
-      beats.forEach(({ beat, lines }, index) => {
-        if (!showMidiLyrics) beat.lyrics = null;
-        else if (replacement) {
-          const first = replacement[index]?.trim() ?? "";
-          const others = lines?.slice(1) ?? [];
-          beat.lyrics = first || others.length ? [first, ...others] : null;
-        } else beat.lyrics = lines;
-      });
+  async function changeTrackSource(track: model.Track, value: string) {
+    if (value === "upload") {
+      recordingPart = track.index;
+      shareRecording = false;
+    } else if (value.startsWith("/")) {
+      await chooseRecording(track, value);
+    } else {
+      const key = preference(track);
+      if (value === "default") delete settings.voiceMixes[key];
+      else if (value === "virtual" || value === "muted") settings.voiceMixes[key] = value;
+      settings = { ...settings };
+      await updateSource();
     }
-  }
-
-  function toggleMidiLyrics() {
-    if (!selected || !renderer) return;
-    showMidiLyrics = !showMidiLyrics;
-    localStorage.setItem("sheetplayer-midi-lyrics:" + selected.id, showMidiLyrics ? "show" : "hide");
-    applyMidiLyrics();
-    renderer.render();
-  }
-
-  function saveMidiLyrics(part: number, lines: string[] | null) {
-    if (!selected || !renderer) return;
-    if (lines === null) delete midiLyricsEdits[part];
-    else midiLyricsEdits[part] = lines;
-    midiLyricsEdits = { ...midiLyricsEdits };
-    localStorage.setItem("sheetplayer-midi-lyric-edits:" + selected.id, JSON.stringify(midiLyricsEdits));
-    applyMidiLyrics();
-    renderer.render();
   }
 
   function readScoreSettings(kind: string, id: string) {
@@ -1943,12 +1929,13 @@
     audioWorking = true;
     alignmentMessage = "";
     try {
-      const params = new URLSearchParams({ name: file.name, part: String(track.index) });
+      const params = new URLSearchParams({ name: file.name, part: String(track.index), shared: String(shareRecording) });
       const response = await fetch("/api/scores/" + score.id + "/recordings?" + params, { method: "PUT", body: file });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? "The recording could not be uploaded.");
       if (selected === score) {
-        uploads = [...uploads.filter(({ part }) => part !== track.index), result];
+        uploads = [...uploads.filter(({ part, owned }) => part !== track.index || !owned), result];
+        recordingPart = null;
         await chooseRecording(track, recordingUrl(score.id, result.id));
       }
     } catch (error) {
@@ -2573,6 +2560,10 @@
           <label><input type="checkbox" checked={backgroundListening} on:change={(event) => setBackgroundListening(event.currentTarget.checked)} /> Background listening</label>
           {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
         </section>
+        <ChoirConcerts bind:groups bind:concerts {scores} {openScore} {title} updateCatalog={async () => {
+          uploadGroups = uploadGroups.filter((id) => groups.some((group) => group.id === id));
+          await loadCatalog(true);
+        }} />
         <section class="settings-group pairing" aria-labelledby="settings-sync">
           <h3 id="settings-sync">Sync settings</h3>
           <button type="button" data-command="pair" disabled={pairingBusy} on:click={() => pair("issue")}>Generate pairing code <ShortcutBadge binding={shortcutFor("pair", overrides)} /></button>
@@ -2742,6 +2733,16 @@
         <input id="filter" type="search" bind:this={filter} bind:value={query} placeholder="Filter scores" />
         <ShortcutBadge binding={shortcutFor("scores", overrides)} />
       </div>
+      {#if concerts.length}
+        <label>Concert
+          <select bind:value={concertFilter}>
+            <option value="">All concerts</option>
+            {#each concerts as concert (concert.id)}
+              <option value={concert.id}>{concert.name}{concert.date ? " · " + concert.date : ""} · {groups.find(({ id }) => id === concert.groupId)?.name ?? ""}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
       <button type="button" aria-expanded={uploadOpen} on:click={() => { uploadOpen = !uploadOpen; uploadMessage = ""; }}>
         {uploadOpen ? "Close upload" : "Upload scores"}
       </button>
@@ -2762,10 +2763,6 @@
           {#if uploadMessage}<p class="muted" role="status">{uploadMessage}</p>{/if}
         </form>
       {/if}
-      <ChoirConcerts bind:groups bind:concerts {scores} {openScore} {title} updateCatalog={async () => {
-        uploadGroups = uploadGroups.filter((id) => groups.some((group) => group.id === id));
-        await loadCatalog(true);
-      }} />
       {#if catalogError}
         <p class="feedback" role="alert">{catalogError}</p>
         <button type="button" data-command="retry-catalog" on:click={() => loadCatalog()}>Retry catalog <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button>
@@ -2917,13 +2914,6 @@
 
         {#if tracks.length}
           <section class="mixer" id="voice-mixer-controls" aria-label="Voice mixer" bind:this={mixerPanel} hidden={!mixerOpen}>
-            {#if selected.format === "midi"}
-              <MidiLyrics visible={showMidiLyrics} toggle={toggleMidiLyrics} save={saveMidiLyrics}
-                parts={midiLyricParts.filter(({ beats }) => beats.length).map(({ track, beats }) => ({
-                  index: track.index, name: displayTrackName(track, midiVoiceAssignments), count: beats.length,
-                  text: (midiLyricsEdits[track.index] ?? beats.map(({ lines }) => lines?.[0] ?? "")).join("\n")
-                }))} />
-            {/if}
             <div class="toolbar voice-shortcut-actions">
               {#each Object.keys(voiceActionLabels) as action}
                 <button type="button" aria-haspopup="dialog" aria-label={voiceActionLabels[action as VoiceAction]} on:click={() => chooseVoices(action as VoiceAction)}>
@@ -2945,35 +2935,26 @@
             {/if}
             {#if transpose !== 0 && hasStems}<p class="muted">Transposing switches TeachMe parts to synthesized sound.</p>{/if}
             {#if alignmentMessage}<p role="status">{alignmentMessage}</p>{/if}
-            <details class="teachme-timing recording-controls">
-              <summary>Recordings by part</summary>
-              <p class="muted">Track advance adds to the score advance and is saved on this device. Positive values play the recording earlier. Use a short loop to check the timing.</p>
-              {#each tracks as track (track.index)}
-                {@const url = recordedUrl(track, audioChoices, selected, uploads)}
-                <fieldset>
-                  <legend>{displayTrackName(track, midiVoiceAssignments)}</legend>
-                  <label>Recording <select value={url === selected.audioTracks?.[trackKey(track)] ? "" : url ?? ""} disabled={audioWorking}
-                    on:change={(event) => chooseRecording(track, event.currentTarget.value)}>
-                    <option value="">{selected.audioTracks?.[trackKey(track)] ? "Automatic recording" : "No recording selected"}</option>
-                    {#each recordingOptions(track, selected, uploads) as option (option.url)}
-                      <option value={option.url}>{option.name}</option>
-                    {/each}
-                  </select></label>
-                  <label>Upload audio <input type="file" accept=".mp3,.wav,.ogg,.m4a,.flac" disabled={audioWorking}
-                    on:change={(event) => uploadRecording(track, event)} /></label>
-                  {#if url}
-                    <label>Track advance (ms) <input type="number" min="-10000" max="10000" step="5"
-                      value={trackOffset(track, audioOffsets, url)} on:change={(event) => setTrackOffset(track, event.currentTarget.valueAsNumber)} /></label>
-                    <button type="button" disabled={!ready || playing || preparing || audioWorking || transpose !== 0}
-                      on:click={() => suggestTrackOffset(track)}>Suggest timing</button>
-                  {/if}
+            {#if recordingPart !== null}
+              {@const part = tracks.find((track) => track.index === recordingPart)}
+              {#if part}
+                <fieldset class="recording-upload">
+                  <legend>Upload audio for {displayTrackName(part, midiVoiceAssignments)}</legend>
+                  <label><input type="checkbox" bind:checked={shareRecording} disabled={audioWorking} /> Share with everyone who can access this score</label>
+                  <label>Audio file <input type="file" accept=".mp3,.wav,.ogg,.m4a,.flac" disabled={audioWorking}
+                    on:change={(event) => uploadRecording(part, event)} /></label>
+                  <button type="button" disabled={audioWorking} on:click={() => recordingPart = null}>Cancel</button>
                 </fieldset>
-              {/each}
-            </details>
+              {/if}
+            {/if}
             <div class="voice-strips" role="group" aria-label="Track controls">
               {#each tracks as track (track.index)}
                 {@const name = displayTrackName(track, midiVoiceAssignments)}
                 {@const key = preference(track)}
+                {@const options = recordingOptions(track, selected, uploads, midiVoiceAssignments)}
+                {@const url = recordedUrl(track, audioChoices, selected, uploads, midiVoiceAssignments)}
+                {@const sourceChoice = settings.voiceMixes[key] === "recorded"
+                  ? (url && transpose === 0 ? url : "virtual") : settings.voiceMixes[key] ?? "default"}
                 <div class="voice-strip">
                   {#if selected.format === "midi"}
                     {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
@@ -2992,11 +2973,33 @@
                     <button type="button" aria-label={`Mute ${name}`} title={`Mute ${name}`} aria-pressed={flagEnabled(track, "mutedVoices", settings)} on:click={() => toggleFlag(track, "mutedVoices")}>M</button>
                     <button type="button" aria-label={`Focus ${name}`} title={`Focus ${name}`} aria-pressed={flagEnabled(track, "emphasizedVoices", settings)} on:click={() => toggleFlag(track, "emphasizedVoices")}>F</button>
                   </div>
-                  <label class="voice-source"><span class="sr-only">{name} audio source</span><select bind:value={settings.voiceMixes[key]} on:change={() => updateSource()}>
-                    <option value={undefined}>Default</option>
-                    <option value="virtual">Synthesized</option>
-                    {#if recordedUrl(track, audioChoices, selected, uploads) && transpose === 0}<option value="recorded">TeachMe</option>{/if}
-                  </select></label>
+                  <label class="voice-source"><span class="sr-only">{name} audio source</span>
+                    <select value={sourceChoice}
+                      disabled={audioWorking} on:change={(event) => {
+                        const value = event.currentTarget.value;
+                        if (value === "upload") event.currentTarget.value = sourceChoice;
+                        void changeTrackSource(track, value);
+                      }}>
+                      <option value="default">Default</option>
+                      <option value="virtual">Synthesized</option>
+                      {#if settings.voiceMixes[key] === "muted"}<option value="muted">Muted</option>{/if}
+                      {#if transpose === 0}
+                        {#each options as option (option.url)}
+                          <option value={option.url}>{option.name}</option>
+                        {/each}
+                      {/if}
+                      <option value="upload">Upload audio…</option>
+                    </select>
+                  </label>
+                  {#if url && transpose === 0}
+                    <details class="voice-timing">
+                      <summary>Timing</summary>
+                      <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5"
+                        value={trackOffset(track, audioOffsets, url)} on:change={(event) => setTrackOffset(track, event.currentTarget.valueAsNumber)} /></label>
+                      <button type="button" disabled={!ready || playing || preparing || audioWorking}
+                        on:click={() => suggestTrackOffset(track)}>Suggest timing</button>
+                    </details>
+                  {/if}
                 </div>
               {/each}
               <div class="voice-strip output-strip">

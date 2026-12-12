@@ -14,7 +14,7 @@ const formats: Record<string, ScoreFormat> = {
 
 export const audioOptionId = (path: string) => createHash("sha256").update(path).digest("hex").slice(0, 24);
 
-const audioExtension = /\.(?:mp3|wav|ogg|m4a|flac)$/i;
+export const audioExtension = /\.(?:mp3|wav|ogg|m4a|flac)$/i;
 const voiceNames: Record<string, string> = {
   sopran: "soprano", soprano: "soprano", mezzo: "mezzo",
   alt: "alto", alto: "alto", tenor: "tenor", bass: "bass"
@@ -185,8 +185,9 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
       }
     }
     const directory = score.path.slice(0, score.path.lastIndexOf("/") + 1);
-    const audioOptions = audioFiles.filter((path) => path.startsWith(directory)).map((path) => ({
-      name: path.slice(directory.length), url: path
+    const paths = new Set([...audioFiles.filter((path) => path.startsWith(directory)), ...Object.values(audioTracks)]);
+    const audioOptions = [...paths].map((path) => ({
+      name: path.startsWith(directory) ? path.slice(directory.length) : path.split("/").at(-1) ?? "", url: path
     }));
     return { ...score, audioTracks, audioOptions };
   }));

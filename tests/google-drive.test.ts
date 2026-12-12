@@ -37,6 +37,8 @@ describe("Google Drive shares", () => {
       { url: "https://drive.google.com/uc?id=first", path: "Chorus.MID" },
       { url: "https://drive.google.com/uc?id=second", path: "Chorus.MID" },
       { url: "https://drive.google.com/uc?id=third", path: "Choir/Chorus.MID" },
+      { url: "https://drive.google.com/uc?id=alto", path: "Choir/Rehearsal/Alto.wav" },
+      { url: "https://drive.google.com/uc?id=unrelated", path: "Other/Tenor.wav" },
       { url: "https://drive.google.com/uc?id=pdf", path: "Notes.pdf" },
       { url: "https://unrelated.example/uc?id=external", path: "External.mid" }
     ];
@@ -51,6 +53,7 @@ describe("Google Drive shares", () => {
     ]);
     expect(new Set(scores.map(({ id }) => id)).size).toBe(3);
     expect(scores[0].driveFile).toEqual({ id: "third" });
+    expect(scores[0].audioOptions).toEqual([{ name: "Rehearsal/Alto.wav", url: "alto" }]);
   });
 
   it("downloads a file to stdout with an enforced byte limit", async () => {
