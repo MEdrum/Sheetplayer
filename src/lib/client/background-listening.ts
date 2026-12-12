@@ -1,5 +1,7 @@
 import type { AlphaTabApi, synth } from "@coderline/alphatab";
 
+import { recordingGain } from "./audio-alignment";
+
 const sampleRate = 22050;
 export const maxListeningSeconds = 600;
 
@@ -111,16 +113,7 @@ export async function renderListeningMix(
       signal.throwIfAborted();
       const left = audio.getChannelData(0);
       const right = audio.numberOfChannels > 1 ? audio.getChannelData(1) : left;
-      let energy = 0;
-      let measured = 0;
-      for (let i = Math.max(0, start); i < Math.min(left.length, start + length); i += 16) {
-        const sample = (left[i] + right[i]) / 2;
-        if (Math.abs(sample) < 0.025) continue;
-        energy += sample * sample;
-        measured++;
-      }
-      const rms = Math.sqrt(energy / Math.max(1, measured));
-      const normalization = Math.min(1.5, 0.14 / Math.max(0.025, rms));
+      const normalization = recordingGain(audio);
       const gain = stem.level * normalization * 0.48 / (1.5 * mix.stems.length);
       for (let i = Math.max(0, -start); i < Math.min(length, left.length - start); i++) {
         samples[i] += (left[i + start] + right[i + start]) / 2 * gain;

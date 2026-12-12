@@ -11,6 +11,7 @@
   let busy = false;
   let message = "";
   let leaving = "";
+  let selectedConcerts: Record<string, string> = {};
   let scoreChoices: Record<string, string> = {};
 
   async function change(change: Record<string, string>) {
@@ -50,15 +51,24 @@
 </script>
 
 {#if groups.length}
-  <details class="score-group">
-    <summary>Choirs and concerts</summary>
+  <section class="settings-group" aria-labelledby="settings-choirs">
+    <h3 id="settings-choirs">Choirs and concerts</h3>
     {#each groups as group (group.id)}
       {@const choirScores = scores.filter((score) => score.groups?.some(({ id }) => id === group.id))}
+      {@const choirConcerts = concerts.filter((concert) => concert.groupId === group.id)}
+      {@const concert = choirConcerts.find(({ id }) => id === selectedConcerts[group.id]) ?? choirConcerts[0]}
       <section class="score-group">
-        <h2>{group.name}</h2>
-        {#each concerts.filter((concert) => concert.groupId === group.id) as concert (concert.id)}
-          <details>
-            <summary>{concert.name}{concert.date ? " · " + concert.date : ""}</summary>
+        <h4>{group.name}</h4>
+        {#if choirConcerts.length > 1}
+          <label>Concert <select value={concert.id} on:change={(event) => selectedConcerts[group.id] = event.currentTarget.value}>
+            {#each choirConcerts as option (option.id)}
+              <option value={option.id}>{option.name}{option.date ? " · " + option.date : ""}</option>
+            {/each}
+          </select></label>
+        {/if}
+        {#if concert}
+          <div class="score-group">
+            <h5>{concert.name}{concert.date ? " · " + concert.date : ""}</h5>
             {#each concert.scoreIds as scoreId (scoreId)}
               {@const score = choirScores.find(({ id }) => id === scoreId)}
               <div class="toolbar">
@@ -74,8 +84,8 @@
               {/each}
             </select></label>
             <button type="button" disabled={busy || !scoreChoices[concert.id]} on:click={() => addScore(concert.id)}>Add to concert</button>
-          </details>
-        {/each}
+          </div>
+        {/if}
         <form class="upload-form" on:submit|preventDefault={(event) => addConcert(event, group.id)}>
           <label>Concert name <input name="name" required maxlength="120" /></label>
           <label>Date (optional) <input name="date" type="date" /></label>
@@ -90,6 +100,6 @@
         {/if}
       </section>
     {/each}
-  </details>
+  </section>
 {/if}
 {#if message}<p role="alert">{message}</p>{/if}

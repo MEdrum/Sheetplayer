@@ -509,9 +509,6 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
   .loop-fields button { font-size: .8rem; }
   .loop-point { font-size: .85rem; flex-wrap: wrap; }
 }
-.teachme-timing { padding: .2rem .25rem .55rem; }
-.teachme-timing label { display: flex; align-items: center; gap: .45rem; }
-.teachme-timing input { width: 5rem; }
 /* AlphaTab's rendered notation fragments are positioned at z-index 1. */
 .singing-part-highlights { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .singing-part-highlight {
@@ -573,7 +570,28 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .dimmed-staff { position: absolute; background: rgb(255 251 241 / .42); }
 .inverted-score .dimmed-staff { background: rgb(0 0 0 / .34); }
 
-.voice-timing input { width: 100%; }
-.voice-timing button { width: 100%; }
 .recording-upload { min-width: 0; display: grid; gap: .4rem; }
 .recording-upload input[type="file"] { max-width: 100%; }
+
+.score-audio-dialog {
+  width: min(44rem, calc(100vw - 1.5rem));
+  max-height: min(88dvh, 48rem);
+  margin: auto;
+  padding: clamp(.85rem, 3vw, 1.4rem);
+  border: 1px solid var(--line);
+  border-radius: .8rem;
+  background: var(--surface);
+  color: var(--text);
+  overflow: auto;
+}
+.score-audio-dialog::backdrop { background: #0008; }
+.score-audio-heading { justify-content: space-between; margin-block: .1rem .7rem; }
+.score-audio-heading h2, .score-audio-heading h3, .score-recording h4 { margin: 0; }
+.score-recordings { display: grid; gap: .65rem; margin-top: .75rem; }
+.score-recording { display: grid; min-width: 0; gap: .55rem; padding: .8rem; border: 1px solid var(--line); border-radius: .55rem; }
+.score-recording h4 { overflow-wrap: anywhere; }
+.score-recording fieldset { border: 0; padding: 0; margin: 0; }
+.score-recording-voices { display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
+.score-recording-voices label { display: flex; align-items: center; gap: .35rem; min-height: 2.25rem; }
+.score-recording .muted { margin: 0; }
+.score-audio-advance input, .score-recording input[type="number"] { width: 6rem; }

@@ -24,6 +24,12 @@ export class RecordedVoiceEngine {
   private abort = new AbortController();
   private active = false;
   private lastTick = 0;
+  private gains: Record<string, number> = {};
+
+  setGains(gains: Record<string, number>) {
+    this.gains = gains;
+  }
+
   private offsets: Record<string, number> = {};
 
   setOffsets(offsets: Record<string, number>) {
@@ -187,7 +193,7 @@ export class RecordedVoiceEngine {
     // Reserve peak headroom for the recorded bus and for synthesized parts.
     const headroom = output * 0.48 / (1.5 * count);
     for (const [voice, stem] of this.tracks) {
-      const correction = Math.min(1.5, 0.14 / stem.loudness);
+      const correction = this.gains[stem.url] ?? Math.min(1.5, 0.14 / stem.loudness);
       const level = (levels[voice] ?? 0) * correction * headroom;
       if (stem.level === level) continue;
       stem.gain.gain.setTargetAtTime(level, context.currentTime, 0.015);

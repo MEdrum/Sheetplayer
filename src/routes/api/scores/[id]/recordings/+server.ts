@@ -69,7 +69,7 @@ export const PUT: RequestHandler = async ({ locals, params, url, request }) => {
   try {
     await writeFile(audioPath(id), bytes, { mode: 0o600, flag: "wx" });
     if (!accessibleScore(locals.sessionId, params.id)) throw error(404, "Score not found.");
-    previous = accessStore().savePersonalAudio(profile, params.id, part, { id, name, mime: mimeTypes[extension], shared });
+    previous = accessStore().savePersonalAudio(profile, params.id, part, { id, name, mime: mimeTypes[extension], shared }, url.searchParams.get("append") === "true");
   } catch (cause) {
     await rm(audioPath(id), { force: true });
     throw cause;
@@ -94,4 +94,12 @@ export const GET: RequestHandler = async ({ locals, params, url, request, setHea
   const { start, end, status } = range;
   const body = Readable.toWeb(createReadStream(path, { start, end })) as ReadableStream<Uint8Array>;
   return new Response(body, { status, headers });
+};
+
+export const DELETE: RequestHandler = async ({ locals, params, url }) => {
+  const profile = await requireScore(locals.sessionId, params.id);
+  const id = url.searchParams.get("audio");
+  if (!id || !accessStore().removePersonalAudio(profile, params.id, id)) throw error(404, "Recording not found.");
+  await rm(audioPath(id), { force: true }).catch(console.error);
+  return new Response(null, { status: 204 });
 };

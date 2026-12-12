@@ -18,14 +18,35 @@ function attacks(audio: AudioBuffer) {
   return envelope;
 }
 
+export function recordingGain(audio: Pick<AudioBuffer, "sampleRate" | "numberOfChannels" | "getChannelData">): number {
+  // Sample the whole recording, omitting quiet passages and measuring all channels.
+  let peak = 0;
+  let energy = 0;
+  let count = 0;
+  const stride = Math.max(1, Math.floor(audio.sampleRate / 8000));
+  for (let channel = 0; channel < audio.numberOfChannels; channel++) {
+    const samples = audio.getChannelData(channel);
+    for (let i = 0; i < samples.length; i++) {
+      const amplitude = Math.abs(samples[i]);
+      peak = Math.max(peak, amplitude);
+      if (i % stride || amplitude < 0.015) continue;
+      energy += amplitude ** 2;
+      count++;
+    }
+  }
+  if (!count) return 1;
+  return Math.min(3, 0.14 / Math.sqrt(energy / count), 1.5 / peak);
+}
+
+export async function inspectRecording(recording: ArrayBuffer) {
+  const audio = await new OfflineAudioContext(1, 1, 11025).decodeAudioData(recording);
+  return { gain: recordingGain(audio), envelope: attacks(audio) };
+}
+
 /** Estimate a constant lead or lag by correlating changes in the two amplitude envelopes. */
-export async function estimateRecordingAdvance(synthWave: Blob, recording: ArrayBuffer) {
-  const decoder = new OfflineAudioContext(1, 1, 11025);
-  const [reference, original] = await Promise.all([
-    decoder.decodeAudioData(await synthWave.arrayBuffer()),
-    decoder.decodeAudioData(recording)
-  ]);
-  return correlateAttacks(attacks(reference), attacks(original));
+export async function estimateRecordingAdvance(synthWave: Blob, envelope: Float32Array) {
+  const reference = await new OfflineAudioContext(1, 1, 11025).decodeAudioData(await synthWave.arrayBuffer());
+  return correlateAttacks(attacks(reference), envelope);
 }
 
 export function correlateAttacks(synth: Float32Array, audio: Float32Array) {

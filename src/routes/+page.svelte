@@ -6,7 +6,7 @@
   import type { AudioSource, Concert, Score, Settings } from "$lib/types";
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { playCountIn } from "$lib/client/count-in";
-  import { alignmentSeconds, estimateRecordingAdvance } from "$lib/client/audio-alignment";
+  import { alignmentSeconds, estimateRecordingAdvance, inspectRecording } from "$lib/client/audio-alignment";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
   import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
@@ -88,7 +88,12 @@
   let audioWorking = false;
   let alignmentMessage = "";
   let concertFilter = "";
-  let recordingPart: number | null = null;
+  let audioDialog: HTMLDialogElement;
+  let recordingPart = 0;
+  let recordingAssignments: Record<string, number[]> = {};
+  let recordingAnalysis: Record<string, { gain: number; advance?: number; timingChecked: boolean }> = {};
+  let analysisBusy: Record<string, boolean> = {};
+  let analysisJobs = new Map<string, Promise<void>>();
   let shareRecording = false;
   let scoreHost: HTMLDivElement;
   let player: HTMLElement;
@@ -216,7 +221,8 @@
     }
     return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
   })();
-  $: hasStems = tracks.some((track) => recordingOptions(track, selected, uploads, midiVoiceAssignments).length > 0);
+  $: managedRecordings = scoreRecordings(selected, uploads);
+  $: hasStems = tracks.some((track) => recordingOptions(track, selected, uploads, midiVoiceAssignments, recordingAssignments).length > 0);
 
   const title = (score: Score) => score.name.replace(/\.[^.]+$/, "");
   const trackKey = (track: model.Track) => voiceId(track.name, track.index, voiceGroups);
@@ -330,6 +336,7 @@
       if (mode === "recorded") recordedLevels[track.index] = volume;
     }
     if (renderer && ready) renderer.masterVolume = outputVolume * 0.45;
+    engine?.setGains(Object.fromEntries(Object.entries(recordingAnalysis).map(([url, analysis]) => [url, analysis.gain])));
     engine?.setOffsets(Object.fromEntries(tracks.map((track) => [track.index, trackOffset(track)])));
     engine?.mix(recordedLevels, outputVolume);
     if (renderer) paintStaffHighlights(renderer);
@@ -404,6 +411,7 @@
 
   function closeScorePanels() {
     midiTrackDialog?.close();
+    audioDialog?.close();
     editingMidiTrack = null;
     voiceAction = null;
     capturing = null;
@@ -438,6 +446,7 @@
 
   function releaseScore() {
     midiTrackDialog?.close();
+    audioDialog?.close();
     editingMidiTrack = null;
     request?.abort();
     cancelCountIn();
@@ -469,7 +478,11 @@
     uploads = [];
     audioWorking = false;
     alignmentMessage = "";
-    recordingPart = null;
+    recordingPart = 0;
+    recordingAssignments = readScoreSettings("recording-assignments", score.id);
+    recordingAnalysis = readScoreSettings("recording-analysis", score.id);
+    analysisBusy = {};
+    analysisJobs = new Map();
     shareRecording = false;
     void loadRecordings(score, controller.signal);
     personalMidiVoices = sharedMidiVoices = midiVoiceAssignments = {};
@@ -831,6 +844,11 @@
   }
 
   async function playListening(api: AlphaTabApi, position: number) {
+    const attempt = ++playAttempt;
+    preparing = true;
+    audioError = "";
+    await analyzeActiveRecordings();
+    if (attempt !== playAttempt || api !== renderer) return;
     applyMix();
     const range = api.playbackRange ?? undefined;
     const scoreEnd = Math.round(api.endTime * speed) / 1000;
@@ -849,9 +867,7 @@
     };
     const leadIn = Boolean(loopLeadIn);
     const key = JSON.stringify({ ...mix, leadIn, speed: mix.advance ? speed : 1, tracks: [...mix.tracks] });
-    const attempt = ++playAttempt;
     audioError = "";
-    preparing = true;
     try {
       if (listening?.key !== key) {
         clearListening();
@@ -987,6 +1003,7 @@
       const interval = (secondsAtTick(api, position + beatTicks) - secondsAtTick(api, position)) / speed;
       await Promise.all([
         prepare,
+        analyzeActiveRecordings(),
         count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal)
       ]);
       if (attempt !== playAttempt || api !== renderer) return;
@@ -1844,25 +1861,35 @@
     if (faderDrag?.pointerId === event.pointerId) faderDrag = null;
   }
 
-  function recordingOptions(track: model.Track, score = selected, personal = uploads, assignments = midiVoiceAssignments) {
+  function scoreRecordings(score = selected, personal = uploads) {
+    if (!score) return [];
+    const folder = score.audioOptions ?? Object.values(score.audioTracks ?? {}).map((url) => ({ name: "TeachMe", url }));
+    const uploaded = personal.map(({ name, id, shared, owned, part }) => ({
+      name: name + (shared ? " (shared)" : " (private)"), url: recordingUrl(score.id, id), part,
+      ownedId: owned ? id : undefined
+    }));
+    return [...new Map([...folder.map((option) => ({ ...option, part: undefined, ownedId: undefined })), ...uploaded]
+      .map((option) => [option.url, option])).values()];
+  }
+
+  function recordingOptions(track: model.Track, score = selected, personal = uploads, assignments = midiVoiceAssignments, overrides = recordingAssignments) {
     if (!score) return [];
     const assignment = score.format === "midi" ? midiTrackAssignment(track, assignments) : undefined;
     const voice = isMidiVocalAssignment(assignment) && assignment.register
       ? assignment.register + (assignment.division ? "-" + assignment.division : "") : trackKey(track);
-    const folder = (score.audioOptions ?? []).filter(({ name }) => recordingMatchesVoice(name, voice, voiceGroups));
-    const uploaded = personal.filter(({ part }) => part === track.index).map(({ name, id, shared }) => ({
-      name: name + (shared ? " (shared)" : " (private)"), url: recordingUrl(score.id, id)
-    }));
-    const legacy = score.audioTracks?.[voice];
-    return !score.audioOptions && legacy ? [{ name: "TeachMe", url: legacy }, ...uploaded] : [...folder, ...uploaded];
+    return scoreRecordings(score, personal).filter(({ name, url, part }) => {
+      if (Object.hasOwn(overrides, url)) return overrides[url].includes(track.index);
+      if (part !== undefined) return part === track.index;
+      return recordingMatchesVoice(name, voice, voiceGroups) || (!score.audioOptions && score.audioTracks?.[voice] === url);
+    });
   }
 
   function recordingUrl(scoreId: string, id: string) {
     return "/api/scores/" + scoreId + "/recordings?audio=" + id;
   }
 
-  function recordedUrl(track: model.Track, choices = audioChoices, score = selected, personal = uploads, assignments = midiVoiceAssignments) {
-    const options = recordingOptions(track, score, personal, assignments);
+  function recordedUrl(track: model.Track, choices = audioChoices, score = selected, personal = uploads, assignments = midiVoiceAssignments, overrides = recordingAssignments) {
+    const options = recordingOptions(track, score, personal, assignments, overrides);
     const preferred = score?.audioTracks?.[trackKey(track)];
     return options.find(({ url }) => url === choices[track.index])?.url ??
       options.find(({ url }) => url === preferred)?.url ?? (options.length === 1 ? options[0].url : undefined);
@@ -1870,8 +1897,7 @@
 
   async function changeTrackSource(track: model.Track, value: string) {
     if (value === "upload") {
-      recordingPart = track.index;
-      shareRecording = false;
+      openAudioManager(track.index);
     } else if (value.startsWith("/")) {
       await chooseRecording(track, value);
     } else {
@@ -1901,14 +1927,39 @@
     } catch { /* Folder audio remains available if personal recordings cannot be fetched. */ }
   }
 
-  function trackOffset(track: model.Track, offsets = audioOffsets, url = recordedUrl(track)) {
-    const value = offsets[track.index + ":" + url];
-    return Number.isFinite(value) ? value : 0;
+  function openAudioManager(part?: number) {
+    if (!selected || !tracks.length) return;
+    recordingPart = part ?? tracks[0].index;
+    shareRecording = false;
+    alignmentMessage = "";
+    if (!audioDialog.open) audioDialog.showModal();
+    void analyzeScoreRecordings(false);
   }
 
-  function setTrackOffset(track: model.Track, value: number) {
+  function recordingParts(url: string, all = tracks, overrides = recordingAssignments, score = selected, personal = uploads, assignments = midiVoiceAssignments) {
+    return overrides[url] ?? all.filter((track) => recordingOptions(track, score, personal, assignments, {}).some((option) => option.url === url))
+      .map(({ index }) => index);
+  }
+
+  function assignRecording(url: string, track: model.Track, enabled: boolean) {
+    if (!selected) return;
+    const parts = new Set(recordingParts(url));
+    if (enabled) parts.add(track.index);
+    else parts.delete(track.index);
+    recordingAssignments = { ...recordingAssignments, [url]: [...parts] };
+    localStorage.setItem("sheetplayer-recording-assignments:" + selected.id, JSON.stringify(recordingAssignments));
+    if (enabled) void analyzeRecording(url, track);
+    void updateSource(false);
+  }
+
+  function trackOffset(track: model.Track, url = recordedUrl(track), offsets = audioOffsets, analysis = recordingAnalysis) {
+    if (!url) return 0;
+    return offsets[url] ?? offsets[track.index + ":" + url] ?? analysis[url]?.advance ?? 0;
+  }
+
+  function setRecordingOffset(url: string, value: number) {
     if (!selected || !Number.isFinite(value)) return;
-    audioOffsets = { ...audioOffsets, [track.index + ":" + recordedUrl(track)]: Math.max(-10000, Math.min(10000, value)) };
+    audioOffsets = { ...audioOffsets, [url]: Math.max(-10000, Math.min(10000, value)) };
     localStorage.setItem("sheetplayer-recording-offsets:" + selected.id, JSON.stringify(audioOffsets));
     applyMix();
   }
@@ -1918,25 +1969,27 @@
     audioChoices = { ...audioChoices, [track.index]: url };
     localStorage.setItem("sheetplayer-recordings:" + selected.id, JSON.stringify(audioChoices));
     settings.voiceMixes[preference(track)] = "recorded";
+    settings = { ...settings };
+    if (ready && !preparing) void analyzeRecording(url, track);
     await updateSource();
   }
 
-  async function uploadRecording(track: model.Track, event: Event) {
+  async function uploadRecording(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     const score = selected;
-    if (!score || !file || audioWorking) return;
+    const track = tracks.find(({ index }) => index === recordingPart);
+    if (!score || !file || !track || audioWorking) return;
     audioWorking = true;
     alignmentMessage = "";
     try {
-      const params = new URLSearchParams({ name: file.name, part: String(track.index), shared: String(shareRecording) });
+      const params = new URLSearchParams({ name: file.name, part: String(track.index), shared: String(shareRecording), append: "true" });
       const response = await fetch("/api/scores/" + score.id + "/recordings?" + params, { method: "PUT", body: file });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? "The recording could not be uploaded.");
       if (selected === score) {
-        uploads = [...uploads.filter(({ part, owned }) => part !== track.index || !owned), result];
-        recordingPart = null;
-        await chooseRecording(track, recordingUrl(score.id, result.id));
+        uploads = [...uploads, result];
+        void chooseRecording(track, recordingUrl(score.id, result.id));
       }
     } catch (error) {
       if (selected === score) alignmentMessage = error instanceof Error ? error.message : "The recording could not be uploaded.";
@@ -1946,33 +1999,91 @@
     }
   }
 
-  async function suggestTrackOffset(track: model.Track) {
-    const api = renderer;
-    const url = recordedUrl(track);
-    const signal = request?.signal;
-    if (!api || !url || !signal || audioWorking || playing || preparing) return;
+  async function removeRecording(id: string) {
+    const score = selected;
+    if (!score || audioWorking) return;
     audioWorking = true;
-    alignmentMessage = "Comparing the recording with synthesized playback…";
+    alignmentMessage = "";
     try {
-      const [alphaTab, response] = await Promise.all([loadNotationEngine(), fetch(url, { signal })]);
-      if (!response.ok) throw new Error("The recording could not be loaded.");
-      const trackVolumes = new Map(tracks.map((part) => [part.index, part === track ? 1 : 0]));
-      const [wave, recording] = await Promise.all([
-        renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), {
-          start: 0, end: Math.min(alignmentSeconds, api.endTime * speed / 1000), speed: 1, advance: 0,
-          output: 1, metronome: false, tracks: trackVolumes, transpose: 0, stems: [],
-          playbackRange: { startTick: 0, endTick: api.endTick }
-        }, signal),
-        response.arrayBuffer()
-      ]);
-      const advance = await estimateRecordingAdvance(wave, recording);
-      if (api !== renderer || recordedUrl(track) !== url) return;
-      setTrackOffset(track, advance - teachMeAdvance * speed);
-      alignmentMessage = "Suggested advance applied. Listen to a short loop to check the timing.";
+      const response = await fetch(recordingUrl(score.id, id), { method: "DELETE" });
+      if (!response.ok) throw new Error("The recording could not be removed.");
+      if (selected === score) {
+        uploads = uploads.filter((recording) => recording.id !== id);
+        await updateSource(false);
+      }
     } catch (error) {
-      if (api === renderer) alignmentMessage = error instanceof Error ? error.message : "No timing suggestion is available.";
+      if (selected === score) alignmentMessage = error instanceof Error ? error.message : "The recording could not be removed.";
     } finally {
-      if (api === renderer) audioWorking = false;
+      if (selected === score) audioWorking = false;
+    }
+  }
+
+  function analyzeRecording(url: string, track?: model.Track, force = false): Promise<void> {
+    const api = renderer;
+    const score = selected;
+    const signal = request?.signal;
+    const known = recordingAnalysis[url];
+    if (!api || !score || !signal || !ready || (!force && known && (!track || known.timingChecked))) return Promise.resolve();
+    const existing = analysisJobs.get(url);
+    if (existing) return existing.then(() => {
+      if (track && !recordingAnalysis[url]?.timingChecked && !signal.aborted) {
+        return analyzeRecording(url, track);
+      }
+    });
+    analysisBusy = { ...analysisBusy, [url]: true };
+    const job = (async () => {
+      try {
+        const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) });
+        if (!response.ok) throw new Error("The recording could not be analyzed.");
+        const { gain, envelope } = await inspectRecording(await response.arrayBuffer());
+        signal.throwIfAborted();
+        let advance = known?.advance;
+        if (track) {
+          try {
+            const alphaTab = await loadNotationEngine();
+            const wave = await renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), {
+              start: 0, end: Math.min(alignmentSeconds, api.endTime * speed / 1000), speed: 1, advance: 0,
+              output: 1, metronome: false, tracks: new Map(tracks.map((part) => [part.index, part === track ? 1 : 0])),
+              transpose: 0, stems: [], playbackRange: { startTick: 0, endTick: api.endTick }
+            }, signal);
+            advance = await estimateRecordingAdvance(wave, envelope) - teachMeAdvance * speed;
+          } catch {
+            // Keep the existing timing when the recording and score have no clear match.
+          }
+        }
+        signal.throwIfAborted();
+        recordingAnalysis = { ...recordingAnalysis, [url]: { gain, advance, timingChecked: Boolean(track) || known?.timingChecked === true } };
+        localStorage.setItem("sheetplayer-recording-analysis:" + score.id, JSON.stringify(recordingAnalysis));
+        applyMix();
+      } catch {
+        if (force && !signal.aborted) alignmentMessage = "The recording could not be analyzed.";
+      }
+    })().finally(() => {
+      if (!signal.aborted) {
+        analysisJobs.delete(url);
+        analysisBusy = { ...analysisBusy, [url]: false };
+      }
+    });
+    analysisJobs.set(url, job);
+    return job;
+  }
+
+  async function analyzeActiveRecordings() {
+    const signal = request?.signal;
+    const selectedTracks = Object.keys(selectedStems());
+    for (const track of tracks) {
+      if (signal?.aborted) break;
+      const url = recordedUrl(track);
+      if (url && selectedTracks.includes(String(track.index))) await analyzeRecording(url, track);
+    }
+  }
+
+  async function analyzeScoreRecordings(force = true) {
+    const signal = request?.signal;
+    for (const { url } of managedRecordings) {
+      if (signal?.aborted) break;
+      const [part] = recordingParts(url);
+      await analyzeRecording(url, tracks.find(({ index }) => index === part), force);
     }
   }
 
@@ -2404,7 +2515,7 @@
   }
 
   function keyboard(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || voiceAction || midiTrackDialog?.open) return;
+    if (event.defaultPrevented || event.isComposing || voiceAction || midiTrackDialog?.open || audioDialog?.open) return;
     if (event.key === "Escape") {
       if (capturing) { capturing = null; captureKey = shortcutError = ""; }
       else if (shortcutsOpen) toggleShortcutSettings();
@@ -2592,6 +2703,81 @@
       <p class="feedback" role="alert">{settingsError}</p>
     {/if}
   </div>
+
+  <dialog class="score-audio-dialog" bind:this={audioDialog} aria-labelledby="score-audio-title">
+    <div class="toolbar score-audio-heading">
+      <h2 id="score-audio-title">Score audio</h2>
+      <button type="button" class="primary" on:click={() => audioDialog.close()}>Done</button>
+    </div>
+    {#if selected}
+      <fieldset class="recording-upload">
+        <legend>Upload recording</legend>
+        <label>Voice <select bind:value={recordingPart} disabled={audioWorking}>
+          {#each tracks as track (track.index)}
+            <option value={track.index}>{displayTrackName(track, midiVoiceAssignments)}</option>
+          {/each}
+        </select></label>
+        <label><input type="checkbox" bind:checked={shareRecording} disabled={audioWorking} />
+          Share with everyone who can access this score
+        </label>
+        <label>Audio file <input type="file" accept=".mp3,.wav,.ogg,.m4a,.flac" disabled={audioWorking}
+          on:change={uploadRecording} /></label>
+      </fieldset>
+      {#if alignmentMessage}<p role="status">{alignmentMessage}</p>{/if}
+      {#if managedRecordings.length}
+        <div class="toolbar score-audio-heading">
+          <h3>Recordings</h3>
+          <button type="button" disabled={!ready || Object.values(analysisBusy).some(Boolean)} on:click={() => analyzeScoreRecordings()}>Analyze all</button>
+        </div>
+        <p class="muted">Volume is balanced automatically. Positive advance plays a recording earlier. Voice assignments control which mixer dropdowns show each recording. Assignments and timing are saved on this device.</p>
+        <label class="score-audio-advance">Score advance (ms)
+          <input type="number" min="-250" max="250" step="5" value={teachMeAdvance}
+            on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} />
+        </label>
+        <div class="score-recordings">
+          {#each managedRecordings as recording (recording.url)}
+            {@const parts = recordingParts(recording.url, tracks, recordingAssignments, selected, uploads, midiVoiceAssignments)}
+            {@const reference = tracks.find(({ index }) => index === parts[0])}
+            {@const recordingOffset = reference ? trackOffset(reference, recording.url, audioOffsets, recordingAnalysis) : audioOffsets[recording.url] ?? recordingAnalysis[recording.url]?.advance ?? 0}
+            {@const analysis = recordingAnalysis[recording.url]}
+            <section class="score-recording" aria-label={recording.name}>
+              <h4>{recording.name}</h4>
+              <fieldset>
+                <legend>Voices</legend>
+                <div class="score-recording-voices">
+                  {#each tracks as track (track.index)}
+                    <label><input type="checkbox" checked={parts.includes(track.index)}
+                      on:change={(event) => assignRecording(recording.url, track, event.currentTarget.checked)} />
+                      {displayTrackName(track, midiVoiceAssignments)}
+                    </label>
+                  {/each}
+                </div>
+              </fieldset>
+              <div class="toolbar">
+                <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" value={audioOffsets[recording.url] ?? recordingOffset}
+                  on:change={(event) => setRecordingOffset(recording.url, event.currentTarget.valueAsNumber)} /></label>
+                <button type="button" disabled={!ready || analysisBusy[recording.url]}
+                  on:click={() => analyzeRecording(recording.url, reference, true)}>Analyze</button>
+                {#if recording.ownedId}
+                  <button type="button" disabled={audioWorking}
+                    on:click={() => { if (recording.ownedId && confirm("Remove " + recording.name + "?")) void removeRecording(recording.ownedId); }}>Remove upload</button>
+                {/if}
+              </div>
+              {#if analysisBusy[recording.url]}
+                <p class="muted" role="status">Analyzing recording…</p>
+              {:else if analysis}
+                <p class="muted">Volume adjusted {Math.round(20 * Math.log10(analysis.gain))} dB.
+                  {#if analysis.advance !== undefined}Estimated advance {analysis.advance} ms.
+                  {:else if analysis.timingChecked}No clear timing match.
+                  {:else if !reference}Assign a voice to estimate timing.{/if}
+                </p>
+              {/if}
+            </section>
+          {/each}
+        </div>
+      {/if}
+    {/if}
+  </dialog>
 
   <dialog class="midi-track-editor" bind:this={midiTrackDialog} aria-labelledby="midi-track-title"
     on:close={() => { if (!midiTrackDialog.open) editingMidiTrack = null; }}>
@@ -2801,6 +2987,7 @@
       <div class="player-head">
         <h2 tabindex="-1" bind:this={playerHeading}>{title(selected)}</h2>
         <div class="toolbar">
+          <button type="button" aria-haspopup="dialog" disabled={!tracks.length} on:click={() => openAudioManager()}>Score audio</button>
           <button class="icon-button" type="button" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"} data-command="fullscreen" on:click={toggleFullscreen}><Icon name={fullscreen ? "exitFullscreen" : "fullscreen"} /><ShortcutBadge binding={shortcutFor("fullscreen", overrides)} /></button>
         </div>
       </div>
@@ -2926,33 +3113,12 @@
                 <label>Default sound <select bind:value={settings.globalAudioSource} on:change={() => updateSource()}><option value="virtual">Synthesized</option><option value="recorded">TeachMe</option></select></label>
               </div>
             {/if}
-            {#if hasStems}
-              <details class="teachme-timing">
-                <summary>TeachMe timing</summary>
-                <label>Advance (ms) <input type="number" min="-250" max="250" step="5" value={teachMeAdvance} on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} /></label>
-                <p class="muted">Positive values play TeachMe earlier. This setting applies to this score on this device.</p>
-              </details>
-            {/if}
-            {#if transpose !== 0 && hasStems}<p class="muted">Transposing switches TeachMe parts to synthesized sound.</p>{/if}
-            {#if alignmentMessage}<p role="status">{alignmentMessage}</p>{/if}
-            {#if recordingPart !== null}
-              {@const part = tracks.find((track) => track.index === recordingPart)}
-              {#if part}
-                <fieldset class="recording-upload">
-                  <legend>Upload audio for {displayTrackName(part, midiVoiceAssignments)}</legend>
-                  <label><input type="checkbox" bind:checked={shareRecording} disabled={audioWorking} /> Share with everyone who can access this score</label>
-                  <label>Audio file <input type="file" accept=".mp3,.wav,.ogg,.m4a,.flac" disabled={audioWorking}
-                    on:change={(event) => uploadRecording(part, event)} /></label>
-                  <button type="button" disabled={audioWorking} on:click={() => recordingPart = null}>Cancel</button>
-                </fieldset>
-              {/if}
-            {/if}
             <div class="voice-strips" role="group" aria-label="Track controls">
               {#each tracks as track (track.index)}
                 {@const name = displayTrackName(track, midiVoiceAssignments)}
                 {@const key = preference(track)}
-                {@const options = recordingOptions(track, selected, uploads, midiVoiceAssignments)}
-                {@const url = recordedUrl(track, audioChoices, selected, uploads, midiVoiceAssignments)}
+                {@const options = recordingOptions(track, selected, uploads, midiVoiceAssignments, recordingAssignments)}
+                {@const url = recordedUrl(track, audioChoices, selected, uploads, midiVoiceAssignments, recordingAssignments)}
                 {@const sourceChoice = settings.voiceMixes[key] === "recorded"
                   ? (url && transpose === 0 ? url : "virtual") : settings.voiceMixes[key] ?? "default"}
                 <div class="voice-strip">
@@ -2991,15 +3157,6 @@
                       <option value="upload">Upload audio…</option>
                     </select>
                   </label>
-                  {#if url && transpose === 0}
-                    <details class="voice-timing">
-                      <summary>Timing</summary>
-                      <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5"
-                        value={trackOffset(track, audioOffsets, url)} on:change={(event) => setTrackOffset(track, event.currentTarget.valueAsNumber)} /></label>
-                      <button type="button" disabled={!ready || playing || preparing || audioWorking}
-                        on:click={() => suggestTrackOffset(track)}>Suggest timing</button>
-                    </details>
-                  {/if}
                 </div>
               {/each}
               <div class="voice-strip output-strip">

@@ -87,8 +87,7 @@ export class AccessStore {
       );
       CREATE TABLE IF NOT EXISTS personal_audio (
         profile TEXT NOT NULL, score_id TEXT NOT NULL, part INTEGER NOT NULL,
-        id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, mime TEXT NOT NULL,
-        PRIMARY KEY (profile, score_id, part)
+        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS shares (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -122,9 +121,21 @@ export class AccessStore {
       );
     `);
     const audioColumns = this.db.prepare("PRAGMA table_info(personal_audio)").all();
-    if (!audioColumns.some(({ name }) => name === "shared")) {
-      this.db.exec("ALTER TABLE personal_audio ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
+    if (audioColumns.some(({ name, pk }) => name === "part" && pk)) {
+      const shared = audioColumns.some(({ name }) => name === "shared") ? "shared" : "0";
+      this.db.exec(`
+        BEGIN IMMEDIATE;
+        ALTER TABLE personal_audio RENAME TO previous_personal_audio;
+        CREATE TABLE personal_audio (
+          profile TEXT NOT NULL, score_id TEXT NOT NULL, part INTEGER NOT NULL,
+          id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, shared INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO personal_audio SELECT profile, score_id, part, id, name, mime, ${shared} FROM previous_personal_audio;
+        DROP TABLE previous_personal_audio;
+        COMMIT;
+      `);
     }
+    this.db.exec("CREATE INDEX IF NOT EXISTS personal_audio_by_score ON personal_audio(score_id)");
     const adminColumns = this.db.prepare("PRAGMA table_info(admin_config)").all() as { name: string }[];
     if (!adminColumns.some(({ name }) => name === "voice_groups")) {
       this.db.exec(`ALTER TABLE admin_config ADD COLUMN voice_groups TEXT NOT NULL DEFAULT '${JSON.stringify(defaultVoiceGroupConfig)}'`);
@@ -485,7 +496,7 @@ export class AccessStore {
   }
 
   personalAudio(profile: string, scoreId: string) {
-    return this.db.prepare("SELECT part, id, name, mime FROM personal_audio WHERE profile = ? AND score_id = ?")
+    return this.db.prepare("SELECT part, id, name, mime FROM personal_audio WHERE profile = ? AND score_id = ? ORDER BY part, rowid")
       .all(profile, scoreId) as { part: number; id: string; name: string; mime: string }[];
   }
 
@@ -496,11 +507,17 @@ export class AccessStore {
     `).all(profile, scoreId, profile) as { part: number; id: string; name: string; mime: string; shared: number; owned: number }[];
   }
 
-  savePersonalAudio(profile: string, scoreId: string, part: number, audio: { id: string; name: string; mime: string; shared?: boolean }) {
-    const previous = this.personalAudio(profile, scoreId).find((track) => track.part === part);
-    this.db.prepare("INSERT OR REPLACE INTO personal_audio (profile, score_id, part, id, name, mime, shared) VALUES (?, ?, ?, ?, ?, ?, ?)")
+  savePersonalAudio(profile: string, scoreId: string, part: number, audio: { id: string; name: string; mime: string; shared?: boolean }, append = false) {
+    const previous = append ? undefined : this.personalAudio(profile, scoreId).find((track) => track.part === part);
+    this.db.prepare("INSERT INTO personal_audio (profile, score_id, part, id, name, mime, shared) VALUES (?, ?, ?, ?, ?, ?, ?)")
       .run(profile, scoreId, part, audio.id, audio.name, audio.mime, audio.shared ? 1 : 0);
+    if (previous) this.removePersonalAudio(profile, scoreId, previous.id);
     return previous?.id;
+  }
+
+  removePersonalAudio(profile: string, scoreId: string, id: string) {
+    return this.db.prepare("DELETE FROM personal_audio WHERE profile = ? AND score_id = ? AND id = ?")
+      .run(profile, scoreId, id).changes > 0;
   }
 
   groupsForProfile(profile: string): Group[] {

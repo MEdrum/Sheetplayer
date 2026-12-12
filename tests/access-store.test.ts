@@ -202,3 +202,13 @@ it("exposes only the owner's private recordings and explicitly shared score reco
   expect(access.accessibleAudio("alice", "score").map(({ id }) => id)).toEqual(["private", "shared"]);
   expect(access.accessibleAudio("bob", "other")).toEqual([]);
 });
+
+it("retains multiple uploads for one voice and restricts removal to the uploader", () => {
+  const { access } = open();
+  access.savePersonalAudio("alice", "score", 1, { id: "first", name: "Alto.wav", mime: "audio/wav" }, true);
+  access.savePersonalAudio("alice", "score", 1, { id: "second", name: "Alto alternate.wav", mime: "audio/wav", shared: true }, true);
+  expect(access.personalAudio("alice", "score")).toHaveLength(2);
+  expect(access.removePersonalAudio("bob", "score", "second")).toBe(false);
+  expect(access.removePersonalAudio("alice", "score", "second")).toBe(true);
+  expect(access.accessibleAudio("bob", "score")).toEqual([]);
+});
