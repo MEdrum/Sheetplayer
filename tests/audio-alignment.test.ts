@@ -40,3 +40,16 @@ it("uses the note contour to resolve two equally plausible attack matches", () =
   expect(() => correlateAttacks(synth, recording)).toThrow(/No clear timing match/);
   expect(correlateAttacks(synth, recording, notes, recordingNotes)).toBe(40);
 });
+
+it("aligns a sung contour with detuned and octave-shifted frames when attacks are weak", () => {
+  const synth = new Float32Array(170);
+  const audio = new Float32Array(370);
+  const notes = new Uint8Array(synth.length);
+  const sung = new Uint8Array(audio.length);
+  for (const [index, note, deviation] of [[5, 65, 1], [41, 69, 0], [79, 67, 12], [118, 72, -1]]) {
+    notes.fill(note, index, index + 18);
+    sung.fill(note + deviation, index + 12, index + 30);
+    synth[index] = 1;
+  }
+  expect(correlateAttacks(synth, audio, notes, sung)).toBe(240);
+});

@@ -37,7 +37,7 @@ export class RecordedVoiceEngine {
   }
   private nextMeterAt = 0;
 
-  constructor(private reportError: (message: string) => void) {}
+  constructor(private reportError: (voice: string, url: string, reason: string) => void) {}
 
   async prepare(tracks: Record<string, string>, unlock = false): Promise<void> {
     if (!Object.keys(tracks).length || this.abort.signal.aborted) return;
@@ -54,7 +54,11 @@ export class RecordedVoiceEngine {
       const prime = unlock && stem.media.paused
         ? stem.media.play().then(() => { if (!this.active) stem.media.pause(); })
         : undefined;
-      await Promise.all([stem.ready, prime]);
+      try {
+        await Promise.all([stem.ready, prime]);
+      } catch (error) {
+        this.failStem(voice, stem, error instanceof Error ? error.message : "The recording could not be loaded.");
+      }
     });
     await Promise.all([resume, ...loaded]);
   }
@@ -72,23 +76,17 @@ export class RecordedVoiceEngine {
     const stem: Stem = {
       media, url, advance: NaN, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
       lastSeek: -Infinity, driftSince: null, starting: false,
-      ready: this.waitForMedia(media, voice).catch((error) => {
-        if (this.tracks.get(voice) === stem) {
-          this.tracks.delete(voice);
-          this.disposeStem(stem);
-        }
-        throw error;
-      })
+      ready: this.waitForMedia(media)
     };
     this.tracks.set(voice, stem);
     media.addEventListener("error", () => {
-      if (this.active && this.tracks.get(voice) === stem) this.reportError(`The TeachMe track for ${voice} was interrupted. Try again or choose synthesized playback.`);
+      if (this.active) this.failStem(voice, stem, "The recording was interrupted.");
     });
     media.src = url;
     return stem;
   }
 
-  private waitForMedia(media: HTMLAudioElement, voice: string): Promise<void> {
+  private waitForMedia(media: HTMLAudioElement): Promise<void> {
     const signal = this.abort.signal;
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -98,9 +96,16 @@ export class RecordedVoiceEngine {
         signal.removeEventListener("abort", cancel);
       };
       const ready = () => { cleanup(); resolve(); };
-      const failed = () => { cleanup(); reject(new Error(`The TeachMe track for ${voice} could not be loaded.`)); };
+      const failed = () => {
+        cleanup();
+        const code = media.error?.code;
+        const reason = code === 2 ? "A network error interrupted the download." :
+          code === 3 ? "The browser could not decode the audio." :
+          "The file is unavailable or the browser does not support its audio format.";
+        reject(new Error(reason));
+      };
       const cancel = () => { cleanup(); reject(signal.reason); };
-      const timeout = setTimeout(failed, 15000);
+      const timeout = setTimeout(() => { cleanup(); reject(new Error("Loading timed out.")); }, 20000);
       media.addEventListener("canplay", ready, { once: true });
       media.addEventListener("error", failed, { once: true });
       signal.addEventListener("abort", cancel, { once: true });
@@ -179,7 +184,7 @@ export class RecordedVoiceEngine {
         stem.starting = true;
         void media.play().catch((error: unknown) => {
           if (this.active && (error as DOMException)?.name !== "AbortError") {
-            this.reportError(`The TeachMe track for ${voice} could not start. Try synthesized playback or reopen the score.`);
+            this.failStem(voice, stem, "The browser could not start the recording.");
           }
         }).finally(() => { stem.starting = false; });
       }
@@ -212,6 +217,13 @@ export class RecordedVoiceEngine {
       stem.level = 0;
       stem.driftSince = null;
     }
+  }
+
+  private failStem(voice: string, stem: Stem, reason: string): void {
+    if (this.abort.signal.aborted || this.tracks.get(voice) !== stem) return;
+    this.tracks.delete(voice);
+    this.disposeStem(stem);
+    this.reportError(voice, stem.url, reason);
   }
 
   private disposeStem(stem: Stem): void {

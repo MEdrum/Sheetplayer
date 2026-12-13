@@ -1408,3 +1408,19 @@ test("dismisses a successful invitation notice after five seconds", async ({ pag
   await page.clock.fastForward(5000);
   await expect(notice).toBeHidden();
 });
+
+test("uses synthesized playback when a selected recording cannot load", async ({ page }) => {
+  await catalog(page, true);
+  await page.route("**/api/scores/warmup/audio/alto", (route) => route.fulfill({ status: 404 }));
+  await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  const source = page.getByLabel("Alt audio source");
+  await source.selectOption({ label: "TeachMe" });
+  await expect(page.getByRole("alert")).toContainText("Using synthesized audio for Alt");
+  await expect(source).toHaveValue("virtual");
+  await play.click();
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(page.locator(".position")).not.toHaveText(/^0:00\s*\//);
+});

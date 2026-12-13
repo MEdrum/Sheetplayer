@@ -120,10 +120,17 @@ export function correlateAttacks(synth: Float32Array, audio: Float32Array, synth
       let matching = 0;
       for (let i = 0; i < synthPitches.length; i++) {
         const note = synthPitches[i];
-        if (note && note === audioPitches[i + shift]) matching++;
+        const sung = audioPitches[i + shift];
+        if (!note || !sung) continue;
+        const distance = Math.abs(note - sung);
+        // Sung notes can drift across a semitone boundary. Weaker octave
+        // matches also tolerate a fundamental detector favoring a harmonic.
+        if (distance === 0) matching++;
+        else if (distance === 1) matching += 0.65;
+        else if (distance === 12) matching += 0.6;
       }
       const agreement = matching / voicedFrames;
-      if (agreement >= 0.45) {
+      if (agreement >= 0.5) {
         musicalMatches.push({ shift, score: 0.75 * agreement + 0.25 * (Number.isFinite(score) ? score : 0) });
       }
     }

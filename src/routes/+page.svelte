@@ -82,6 +82,7 @@
     onValue: (value: number) => void;
   } | null = null;
   let teachMeAdvance = 0;
+  let unavailableRecordings = new Set<string>();
   let audioChoices: Record<number, string> = {};
   let audioOffsets: Record<string, number> = {};
   let uploads: { part: number; id: string; name: string; shared: boolean; owned: boolean }[] = [];
@@ -262,7 +263,8 @@
 
   function sourceFor(track: model.Track): AudioSource {
     const source = settings.voiceMixes[preference(track)] ?? settings.voiceMixes[trackKey(track)] ?? settings.globalAudioSource;
-    return source === "recorded" && (transpose !== 0 || !recordedUrl(track)) ? "virtual" : source;
+    const url = source === "recorded" ? recordedUrl(track) : undefined;
+    return source === "recorded" && (transpose !== 0 || !url || unavailableRecordings.has(track.index + ":" + url)) ? "virtual" : source;
   }
 
   async function uploadScores(event: SubmitEvent) {
@@ -467,8 +469,16 @@
 
   async function loadScore(score: Score, reveal = false) {
     releaseScore();
-    const nextEngine = new RecordedVoiceEngine((message) => {
-      if (engine === nextEngine) audioError = message;
+    unavailableRecordings = new Set();
+    const nextEngine = new RecordedVoiceEngine((voice, url, reason) => {
+      if (engine !== nextEngine) return;
+      const track = tracks.find(({ index }) => String(index) === voice);
+      if (!track || recordedUrl(track) !== url) return;
+      unavailableRecordings = new Set([...unavailableRecordings, voice + ":" + url]);
+      const name = displayTrackName(track, midiVoiceAssignments);
+      const recording = recordingOptions(track).find((option) => option.url === url);
+      audioError = `Using synthesized audio for ${name}. ${recording?.name ?? "The recording"} could not play. ${reason}`;
+      applyMix();
     });
     engine = nextEngine;
     const controller = new AbortController();
@@ -481,7 +491,7 @@
     alignmentMessage = "";
     recordingPart = 0;
     recordingAssignments = readScoreSettings("recording-assignments", score.id);
-    recordingAnalysis = readScoreSettings("recording-analysis-v2", score.id);
+    recordingAnalysis = readScoreSettings("recording-analysis-v3", score.id);
     analysisBusy = {};
     analysisJobs = new Map();
     shareRecording = false;
@@ -984,7 +994,7 @@
       api.pause();
       return;
     }
-    audioError = "";
+    if (!unavailableRecordings.size) audioError = "";
     preparing = true;
     const attempt = ++playAttempt;
     const active = engine;
@@ -1972,6 +1982,7 @@
 
   async function chooseRecording(track: model.Track, url: string) {
     if (!selected) return;
+    unavailableRecordings = new Set([...unavailableRecordings].filter((key) => !key.startsWith(track.index + ":")));
     audioChoices = { ...audioChoices, [track.index]: url };
     localStorage.setItem("sheetplayer-recordings:" + selected.id, JSON.stringify(audioChoices));
     settings.voiceMixes[preference(track)] = "recorded";
@@ -2059,7 +2070,7 @@
         }
         signal.throwIfAborted();
         recordingAnalysis = { ...recordingAnalysis, [url]: { gain, advance, timingChecked: Boolean(track) || known?.timingChecked === true } };
-        localStorage.setItem("sheetplayer-recording-analysis-v2:" + score.id, JSON.stringify(recordingAnalysis));
+        localStorage.setItem("sheetplayer-recording-analysis-v3:" + score.id, JSON.stringify(recordingAnalysis));
         applyMix();
       } catch {
         if (force && !signal.aborted) alignmentMessage = "The recording could not be analyzed.";
@@ -2101,13 +2112,13 @@
 
   async function updateSource(persist = true) {
     const active = engine;
-    audioError = "";
+    if (!unavailableRecordings.size) audioError = "";
     if (persist) saveSettings();
     if (active && !backgroundListening) {
       try {
         await active.prepare(selectedStems(), playing);
       } catch {
-        if (engine === active) audioError = "A TeachMe track could not be loaded. Select Synthesized or try again.";
+        if (engine === active) audioError = "The audio engine could not start. Try playing again.";
         return;
       }
     }
@@ -3129,7 +3140,7 @@
                 {@const options = recordingOptions(track, selected, uploads, midiVoiceAssignments, recordingAssignments)}
                 {@const url = recordedUrl(track, audioChoices, selected, uploads, midiVoiceAssignments, recordingAssignments)}
                 {@const sourceChoice = settings.voiceMixes[key] === "recorded"
-                  ? (url && transpose === 0 ? url : "virtual") : settings.voiceMixes[key] ?? "default"}
+                  ? (url && transpose === 0 && !unavailableRecordings.has(track.index + ":" + url) ? url : "virtual") : settings.voiceMixes[key] ?? "default"}
                 <div class="voice-strip">
                   {#if selected.format === "midi"}
                     {@const classification = midiTrackAssignment(track, midiVoiceAssignments)}
