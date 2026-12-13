@@ -3159,11 +3159,13 @@
           <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={toggleMetronome}>Metronome <ShortcutBadge binding={shortcutFor("metronome", overrides)} /></button>
           <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={toggleCountIn}>Count-in <ShortcutBadge binding={shortcutFor("countIn", overrides)} /></button>
         <label class="count-in-pitch">
-          <input type="checkbox" checked={countInPitch} disabled={!ready || !countIn || backgroundListening} on:change={(event) => {
+          <input type="checkbox" checked={countInPitch} on:change={(event) => {
             countInPitch = event.currentTarget.checked;
+            if (countInPitch) countIn = true;
             localStorage.setItem("sheetplayer-count-in-pitch", countInPitch ? "on" : "off");
           }} /> Play my starting pitch during count-in
         </label>
+        {#if backgroundListening}<span class="muted">Turn off Background listening to hear count-in and starting pitch.</span>{/if}
         <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
           {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
         </select></label>

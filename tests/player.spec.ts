@@ -1306,10 +1306,12 @@ test("plays the selected singer’s next note and fades it before count-in ends"
   await page.getByRole("button", { name: "Go", exact: true }).click();
   const practice = page.getByRole("button", { name: "Practice tools", exact: true });
   await practice.click();
+  const countIn = page.getByRole("button", { name: "Count-in", exact: true });
   const pitch = page.getByRole("checkbox", { name: "Play my starting pitch during count-in" });
-  await expect(pitch).toBeDisabled();
-  await page.getByRole("button", { name: "Count-in", exact: true }).click();
-  await pitch.check();
+  await expect(countIn).toHaveAttribute("aria-pressed", "false");
+  await pitch.click();
+  await expect(pitch).toBeChecked();
+  await expect(countIn).toHaveAttribute("aria-pressed", "true");
   await practice.click();
   await play.click();
   const tones = () => page.evaluate(() => (window as Window & { countInTones?: { pitch: number; on: number; off: number }[] }).countInTones ?? []);
@@ -1318,6 +1320,15 @@ test("plays the selected singer’s next note and fades it before count-in ends"
   expect(tone.off - tone.on).toBeCloseTo(1.8);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(play).toBeEnabled();
+
+  await settings.click();
+  await page.getByRole("checkbox", { name: "Background listening" }).check();
+  await settings.click();
+  await practice.click();
+  await expect(countIn).toBeDisabled();
+  await expect(page.getByText("Turn off Background listening to hear count-in and starting pitch.")).toBeVisible();
+  await pitch.uncheck();
+  await pitch.check();
 });
 
 test("manages all score recordings in a separate dialog and uploads from the mixer", async ({ page }) => {
