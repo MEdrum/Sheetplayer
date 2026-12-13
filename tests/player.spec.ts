@@ -600,8 +600,11 @@ test("auditions notes and starting pitches with synthesis and dims silenced stav
   const dimmed = page.locator(".dimmed-staff");
   await mute.click();
   await expect(dimmed).toHaveCount(1);
+  const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
+  await mixer.click();
   await starting.click();
   await expect.poll(async () => (await references()).slice(4).map(({ pitch }) => pitch)).toEqual([64, 64]);
+  await mixer.click();
   await mute.click();
   await expect(dimmed).toHaveCount(0);
   await solo.click();
