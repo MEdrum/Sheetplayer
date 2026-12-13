@@ -1519,3 +1519,50 @@ test("estimates and displays a score recording offset using note timing", async 
   expect(Math.abs(result - 237)).toBeLessThan(20);
   await expect(dialog.getByText(/Match confidence/)).toBeVisible();
 });
+
+test("uses the chosen instrument and metronome sound during playback", async ({ page }) => {
+  await catalog(page);
+  await page.addInitScript(() => {
+    const sound = { programs: [] as number[], clicks: 0 };
+    Object.assign(window, { rehearsalSound: sound });
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message.cmd === "alphaSynth.loadMidi" && message.midi instanceof Float64Array) {
+        const midi = message.midi;
+        sound.programs = [];
+        for (let i = 3 + midi[2]; i < midi.length; i += 7) {
+          if (midi[i] === 192) sound.programs.push(midi[i + 4]);
+        }
+      }
+      post.call(this, message, transfer);
+    };
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (when, offset, duration) {
+      if (Math.abs((this.buffer?.duration ?? 0) - 0.045) < 0.001) sound.clicks++;
+      start.call(this, when, offset, duration);
+    };
+  });
+
+  await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await settings.click();
+  await page.getByLabel("Metronome sound").selectOption("wood");
+  await page.getByLabel("Synthesized sound").selectOption("73");
+  await settings.click();
+  await page.getByRole("button", { name: "Practice tools", exact: true }).click();
+  await page.getByRole("button", { name: "Metronome", exact: true }).click();
+  await play.click();
+
+  const sound = () => page.evaluate(() => (window as Window & {
+    rehearsalSound: { programs: number[]; clicks: number };
+  }).rehearsalSound);
+  await expect.poll(async () => (await sound()).programs).toContain(73);
+  await expect.poll(async () => (await sound()).clicks).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await page.reload();
+  await settings.click();
+  await expect(page.getByLabel("Metronome sound")).toHaveValue("wood");
+  await expect(page.getByLabel("Synthesized sound")).toHaveValue("73");
+});

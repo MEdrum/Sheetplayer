@@ -5,6 +5,7 @@
   import type { PageData } from "./$types";
   import type { AudioSource, Concert, Score, Settings } from "$lib/types";
   import { BrowserSettings } from "$lib/client/settings-sync";
+  import { clickSamples, metronomeSounds, scheduleClick, synthSounds, type MetronomeSound } from "$lib/client/playback-sounds";
   import { playCountIn } from "$lib/client/count-in";
   import { inspectRecording } from "$lib/client/audio-alignment";
   import { emptyScoreTiming, type SharedScoreTiming } from "$lib/score-timing";
@@ -150,6 +151,12 @@
   let loopToggle: HTMLButtonElement;
   let mixerToggle: HTMLButtonElement;
   let metronome = false;
+  let metronomeSound: MetronomeSound = "default";
+  let synthProgram = -1;
+  let liveSynthProgram = -1;
+  let originalInstruments = new Map<number, { program: number; bank: number }>();
+  let clickContext: AudioContext | undefined;
+  let metronomeTicks: { tick: number; accent: boolean }[] = [];
   let countIn = false;
   let countInPitch = false;
   let countInAbort: AbortController | null = null;
@@ -657,12 +664,25 @@
           paintLoop(api, visibleLoopRange, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
         }
       });
+      const metronomeEvent = alphaTab.midi.MidiEventType.AlphaTabMetronome;
+      api.midiEventsPlayedFilter = [metronomeEvent];
+      api.midiLoad.on((file) => {
+        metronomeTicks = file.events.flatMap((event) => event.type === metronomeEvent
+          ? [{ tick: event.tick - file.tickShift, accent: (event as import("@coderline/alphatab").midi.AlphaTabMetronomeEvent).metronomeNumerator === 0 }]
+          : []);
+      });
+      api.midiEventsPlayed.on(({ events }) => {
+        if (controller.signal.aborted || backgroundListening || !playing || !metronome ||
+            metronomeSound === "default" || clickContext?.state !== "running" || !outputVolume) return;
+        const event = events.find((event) => event.type === metronomeEvent) as import("@coderline/alphatab").midi.AlphaTabMetronomeEvent | undefined;
+        if (event) scheduleClick(clickContext, clickSamples(metronomeSound, event.metronomeNumerator === 0, clickContext.sampleRate), outputVolume);
+      });
       api.playerReady.on(() => {
         if (controller.signal.aborted) return;
         ready = true;
         synthLevels.clear();
         api.playbackSpeed = speed;
-        api.metronomeVolume = metronome ? 1 : 0;
+        applyMetronome(api);
         nextEngine.preload(selectedStems());
         applyMix();
       });
@@ -749,6 +769,10 @@
         }
       });
       tracks = parsed.tracks;
+      originalInstruments = new Map(tracks.map(({ index, playbackInfo }) =>
+        [index, { program: playbackInfo.program, bank: playbackInfo.bank }]));
+      setScoreInstruments();
+      liveSynthProgram = synthProgram;
       if (score.format === "midi") {
         for (const track of tracks) for (const staff of track.staves) for (const bar of staff.bars) {
           for (const voice of bar.voices) for (const beat of voice.beats) {
@@ -892,8 +916,11 @@
     const exportRange = fullScoreMix ? undefined : range;
     const start = exportRange ? secondsAtTick(api, exportRange.startTick) : 0;
     const end = exportRange ? secondsAtTick(api, exportRange.endTick) : scoreEnd;
+    setScoreInstruments();
     const mix = {
-      start, end, advance: teachMeAdvance, output: outputVolume, metronome,
+      start, end, advance: teachMeAdvance, output: outputVolume, metronome, metronomeSound, synthProgram,
+      clicks: metronome && metronomeSound !== "default"
+        ? metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })) : [],
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
       stems: tracks.flatMap((track) => {
         const url = recordedUrl(track);
@@ -990,9 +1017,64 @@
     countInPending = false;
   }
 
+  function applyMetronome(api = renderer) {
+    if (api) api.metronomeVolume = metronome && metronomeSound === "default" ? 1 : 0;
+  }
+
+  function activateClick() {
+    if (!metronome || metronomeSound === "default" || backgroundListening) return;
+    clickContext ??= new AudioContext();
+    if (clickContext.state !== "running") void clickContext.resume().catch(() => undefined);
+  }
+
   function toggleMetronome() {
     metronome = !metronome;
-    if (renderer) renderer.metronomeVolume = metronome ? 1 : 0;
+    applyMetronome();
+    activateClick();
+  }
+
+  function setMetronomeSound(sound: MetronomeSound) {
+    metronomeSound = sound;
+    localStorage.setItem("sheetplayer-metronome-sound", sound);
+    applyMetronome();
+    activateClick();
+  }
+
+  function setScoreInstruments() {
+    for (const track of tracks) {
+      const original = originalInstruments.get(track.index);
+      if (!original || track.playbackInfo.primaryChannel === 9 || track.staves.some((staff) => staff.isPercussion)) continue;
+      track.playbackInfo.program = synthProgram < 0 ? original.program : synthProgram;
+      track.playbackInfo.bank = synthProgram < 0 ? original.bank : 0;
+    }
+  }
+
+  async function prepareSynthSound(api: AlphaTabApi) {
+    if (liveSynthProgram === synthProgram) return;
+    const program = synthProgram;
+    const position = api.tickPosition;
+    const range = api.playbackRange;
+    const signal = AbortSignal.any([request!.signal, AbortSignal.timeout(8000)]);
+    setScoreInstruments();
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        api.midiLoaded.off(loaded);
+        signal.removeEventListener("abort", aborted);
+      };
+      const loaded = () => { cleanup(); resolve(); };
+      const aborted = () => { cleanup(); reject(signal.reason); };
+      api.midiLoaded.on(loaded);
+      signal.addEventListener("abort", aborted, { once: true });
+      api.loadMidiForScore();
+    });
+    if (api !== renderer) return;
+    liveSynthProgram = program;
+    api.playbackRange = range;
+    api.tickPosition = position;
+    api.playbackSpeed = speed;
+    api.changeTrackTranspositionPitch(tracks, transpose);
+    synthLevels.clear();
+    applyMix();
   }
 
   function toggleCountIn() {
@@ -1031,7 +1113,10 @@
     countInAbort = count;
     countInPending = Boolean(count);
     try {
-      if (count) api.player?.output.activate();
+      activateClick();
+      if (count || liveSynthProgram !== synthProgram) api.player?.output.activate();
+      await prepareSynthSound(api);
+      if (attempt !== playAttempt || api !== renderer) return;
       const prepare = active?.prepare(selectedStems(), true);
       const bar = barAtTick(api, api.tickPosition)?.masterBar;
       const beatTicks = 960 * 4 / (bar?.timeSignatureDenominator || 4);
@@ -1043,7 +1128,7 @@
         : [];
       await Promise.all([
         prepare,
-        count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal, pitches)
+        count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal, pitches, metronomeSound)
       ]);
       if (attempt !== playAttempt || api !== renderer) return;
       if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
@@ -2708,6 +2793,10 @@
   }
 
   onMount(() => {
+    const savedClick = localStorage.getItem("sheetplayer-metronome-sound");
+    metronomeSound = metronomeSounds.find(({ id }) => id === savedClick)?.id ?? "default";
+    const savedProgram = localStorage.getItem("sheetplayer-synth-program");
+    synthProgram = synthSounds.find(({ program }) => String(program) === savedProgram)?.program ?? -1;
     countInPitch = localStorage.getItem("sheetplayer-count-in-pitch") === "on";
     showShortcutSymbols = localStorage.getItem("sheetplayer-shortcut-symbols") !== "off";
     try {
@@ -2759,6 +2848,7 @@
       renderer?.destroy();
       engine?.destroy();
       void pitchPreview.destroy();
+      void clickContext?.close();
       void sync?.dispose();
     };
   });
@@ -2810,6 +2900,16 @@
         </section>
         <section class="settings-group" aria-labelledby="settings-rehearsal">
           <h3 id="settings-rehearsal">Rehearsal</h3>
+          <label>Metronome sound
+            <select value={metronomeSound} on:change={(event) => setMetronomeSound(event.currentTarget.value as MetronomeSound)}>
+              {#each metronomeSounds as { id, label }}<option value={id}>{label}</option>{/each}
+            </select>
+          </label>
+          <label>Synthesized sound
+            <select bind:value={synthProgram} on:change={(event) => localStorage.setItem("sheetplayer-synth-program", event.currentTarget.value)}>
+              {#each synthSounds as { program, label }}<option value={program}>{label}</option>{/each}
+            </select>
+          </label>
           <SingingPreferences {groups} {voiceGroups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
             tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
             on:selectionchange={updateSingingSelection} />

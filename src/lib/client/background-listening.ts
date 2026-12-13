@@ -1,5 +1,6 @@
 import type { AlphaTabApi, synth } from "@coderline/alphatab";
 
+import { clickSamples, type MetronomeSound } from "./playback-sounds";
 import { recordingGain } from "./recording-gain";
 
 const sampleRate = 22050;
@@ -61,6 +62,8 @@ interface ListeningMix {
   advance: number;
   output: number;
   metronome: boolean;
+  metronomeSound?: MetronomeSound;
+  clicks?: { time: number; accent: boolean }[];
   tracks: Map<number, number>;
   transpose: number;
   stems: { url: string; level: number; advance?: number }[];
@@ -76,12 +79,13 @@ export async function renderListeningMix(
     throw new Error("Background listening supports up to 10 minutes per mix. Select a shorter loop for longer scores.");
   }
   const samples = new Float32Array(length);
-  if (mix.metronome || [...mix.tracks.values()].some((level) => level > 0)) {
+  const nativeClick = mix.metronome && (!mix.metronomeSound || mix.metronomeSound === "default");
+  if (nativeClick || [...mix.tracks.values()].some((level) => level > 0)) {
     // Render the soundfont at AlphaTab's default rate, then downmix and halve the rate for storage.
     options.sampleRate = sampleRate * 2;
     options.useSyncPoints = false;
     options.masterVolume = 0.45;
-    options.metronomeVolume = mix.metronome ? 1 : 0;
+    options.metronomeVolume = nativeClick ? 1 : 0;
     options.trackVolume = mix.tracks;
     options.trackTranspositionPitches = new Map([...mix.tracks.keys()].map((index) => [index, mix.transpose]));
     options.playbackRange = mix.playbackRange;
@@ -98,6 +102,17 @@ export async function renderListeningMix(
       }
     } finally {
       exporter.destroy();
+    }
+  }
+
+  if (mix.metronome && mix.metronomeSound && mix.metronomeSound !== "default") {
+    const normal = clickSamples(mix.metronomeSound, false, sampleRate);
+    const accented = clickSamples(mix.metronomeSound, true, sampleRate);
+    for (const { time, accent } of mix.clicks ?? []) {
+      const offset = Math.round((time - mix.start) * sampleRate);
+      if (offset < 0 || offset >= length) continue;
+      const click = accent ? accented : normal;
+      for (let i = 0; i < Math.min(click.length, length - offset); i++) samples[offset + i] += click[i];
     }
   }
 
