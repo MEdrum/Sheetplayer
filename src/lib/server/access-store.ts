@@ -116,6 +116,10 @@ export class AccessStore {
       CREATE TABLE IF NOT EXISTS admin_config (id INTEGER PRIMARY KEY CHECK (id = 1), password_hash TEXT);
       CREATE TABLE IF NOT EXISTS admin_devices (token_hash TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS admin_device_links (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS shared_score_timing (
+        score_id TEXT NOT NULL, recording TEXT NOT NULL, advance INTEGER NOT NULL,
+        PRIMARY KEY (score_id, recording)
+      );
       CREATE TABLE IF NOT EXISTS midi_voice_assignments (
         score_id TEXT PRIMARY KEY, track_names TEXT NOT NULL, assignments TEXT NOT NULL
       );
@@ -495,6 +499,30 @@ export class AccessStore {
       : "INSERT OR IGNORE INTO concert_scores VALUES (?, ?)").run(concertId, scoreId);
   }
 
+  sharedTiming(scoreId: string): { recording: string; advance: number }[] {
+    return this.db.prepare("SELECT recording, advance FROM shared_score_timing WHERE score_id = ?")
+      .all(scoreId) as { recording: string; advance: number }[];
+  }
+
+  saveSharedTiming(scoreId: string, recording: string, advance: number, automatic = false) {
+    if (automatic) {
+      // The estimator reports the total offset. Store the recording's part after the shared score advance.
+      this.db.prepare(`
+        INSERT OR IGNORE INTO shared_score_timing VALUES (?, ?, MAX(-10000, MIN(10000, ? - COALESCE(
+          (SELECT advance FROM shared_score_timing WHERE score_id = ? AND recording = ''), 0
+        ))))
+      `).run(scoreId, recording, advance, scoreId);
+    } else {
+      this.db.prepare(`
+        INSERT INTO shared_score_timing VALUES (?, ?, ?)
+        ON CONFLICT(score_id, recording) DO UPDATE SET advance = excluded.advance
+      `).run(scoreId, recording, advance);
+    }
+    const row = this.db.prepare("SELECT advance FROM shared_score_timing WHERE score_id = ? AND recording = ?")
+      .get(scoreId, recording) as { advance: number };
+    return row.advance;
+  }
+
   personalAudio(profile: string, scoreId: string) {
     return this.db.prepare("SELECT part, id, name, mime FROM personal_audio WHERE profile = ? AND score_id = ? ORDER BY part, rowid")
       .all(profile, scoreId) as { part: number; id: string; name: string; mime: string }[];
@@ -516,8 +544,11 @@ export class AccessStore {
   }
 
   removePersonalAudio(profile: string, scoreId: string, id: string) {
-    return this.db.prepare("DELETE FROM personal_audio WHERE profile = ? AND score_id = ? AND id = ?")
+    const removed = this.db.prepare("DELETE FROM personal_audio WHERE profile = ? AND score_id = ? AND id = ?")
       .run(profile, scoreId, id).changes > 0;
+    if (removed) this.db.prepare("DELETE FROM shared_score_timing WHERE score_id = ? AND recording = ?")
+      .run(scoreId, "/api/scores/" + scoreId + "/recordings?audio=" + id);
+    return removed;
   }
 
   groupsForProfile(profile: string): Group[] {

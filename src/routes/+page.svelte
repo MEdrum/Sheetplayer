@@ -7,6 +7,7 @@
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { playCountIn } from "$lib/client/count-in";
   import { inspectRecording } from "$lib/client/audio-alignment";
+  import { emptyScoreTiming, type SharedScoreTiming } from "$lib/score-timing";
   import { alignmentNotes } from "$lib/client/alignment-score";
   import type { AlignmentResult } from "$lib/client/alignment-match";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
@@ -84,6 +85,11 @@
     onValue: (value: number) => void;
   } | null = null;
   let teachMeAdvance = 0;
+  let localScoreAdvance = 0;
+  let sharedTiming = emptyScoreTiming();
+  let pendingSharedTiming: SharedScoreTiming | null = null;
+  let timingGeneration = 0;
+  let timingWrites = new Map<string, Promise<void>>();
   let unavailableRecordings = new Set<string>();
   let audioChoices: Record<number, string> = {};
   let audioOffsets: Record<string, number> = {};
@@ -516,7 +522,12 @@
       } catch { /* Use the imported track labels if saved assignments are unreadable. */ }
       updateMidiVoiceAssignments();
     }
-    teachMeAdvance = Number(localStorage.getItem("sheetplayer-teachme-timing:" + score.id)) || 0;
+    localScoreAdvance = Number(localStorage.getItem("sheetplayer-teachme-timing:" + score.id)) || 0;
+    teachMeAdvance = localScoreAdvance;
+    sharedTiming = emptyScoreTiming();
+    pendingSharedTiming = null;
+    timingWrites = new Map();
+    void loadSharedTiming(score, controller.signal);
     voiceAction = null;
     catalogOpen = mixerOpen = loopOpen = viewOpen = practiceOpen = false;
     mixerScrollClosedY = mixerScrollOpenY = 0;
@@ -666,6 +677,7 @@
         if (!playing) {
           nextEngine.stop();
           deferredAdvances.clear();
+          if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
         }
         if (!playing && restoreEnd) {
           restoreEnd = false;
@@ -872,7 +884,8 @@
     audioError = "";
     await analyzeActiveRecordings();
     if (attempt !== playAttempt || api !== renderer) return;
-    applyMix();
+    if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
+    else applyMix();
     const range = api.playbackRange ?? undefined;
     const scoreEnd = Math.round(api.endTime * speed) / 1000;
     const fullScoreMix = Boolean(range) && scoreEnd <= maxListeningSeconds;
@@ -1033,7 +1046,8 @@
         count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal, pitches)
       ]);
       if (attempt !== playAttempt || api !== renderer) return;
-      applyMix();
+      if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
+      else applyMix();
       await active?.cue(api.timePosition * speed / 1000, speed, teachMeAdvance);
       if (attempt === playAttempt && api === renderer) {
         if (!api.play()) audioError = "Playback could not start. Try again.";
@@ -1896,9 +1910,9 @@
     const folder = score.audioOptions ?? Object.values(score.audioTracks ?? {}).map((url) => ({ name: "TeachMe", url }));
     const uploaded = personal.map(({ name, id, shared, owned, part }) => ({
       name: name + (shared ? " (shared)" : " (private)"), url: recordingUrl(score.id, id), part,
-      ownedId: owned ? id : undefined
+      ownedId: owned ? id : undefined, shared
     }));
-    return [...new Map([...folder.map((option) => ({ ...option, part: undefined, ownedId: undefined })), ...uploaded]
+    return [...new Map([...folder.map((option) => ({ ...option, part: undefined, ownedId: undefined, shared: true })), ...uploaded]
       .map((option) => [option.url, option])).values()];
   }
 
@@ -1957,12 +1971,67 @@
     } catch { /* Folder audio remains available if personal recordings cannot be fetched. */ }
   }
 
+  function applySharedTiming(timing: SharedScoreTiming) {
+    sharedTiming = timing;
+    pendingSharedTiming = null;
+    teachMeAdvance = timing.scoreAdvance ?? localScoreAdvance;
+    applyMix();
+  }
+
+  function receiveSharedTiming(timing: SharedScoreTiming) {
+    if (playing || preparing) pendingSharedTiming = timing;
+    else applySharedTiming(timing);
+  }
+
+  async function loadSharedTiming(score = selected, signal = request?.signal) {
+    if (!score || !signal || timingWrites.size) return;
+    const generation = timingGeneration;
+    try {
+      const response = await fetch("/api/scores/" + score.id + "/timing", { signal });
+      if (!response.ok) return;
+      const timing: SharedScoreTiming = await response.json();
+      if (!signal.aborted && selected === score && generation === timingGeneration && !timingWrites.size) receiveSharedTiming(timing);
+    } catch { /* Saved local timing remains available while offline. */ }
+  }
+
+  function saveSharedTiming(recording: string, advance: number, automatic = false) {
+    const score = selected;
+    const signal = request?.signal;
+    if (!score || !signal) return;
+    const writes = timingWrites;
+    const previous = writes.get(recording);
+    timingGeneration++;
+    const save = async () => {
+      try {
+        const response = await fetch("/api/scores/" + score.id + "/timing", {
+          method: "PATCH", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ recording, advance, automatic }),
+          signal: automatic ? signal : undefined
+        });
+        if (!response.ok) throw new Error("Could not save shared timing. Try again.");
+        const saved = await response.json();
+        if (signal.aborted || selected !== score) return;
+        const timing = pendingSharedTiming ?? sharedTiming;
+        receiveSharedTiming(recording
+          ? { ...timing, recordings: { ...timing.recordings, [recording]: saved.advance } }
+          : { ...timing, scoreAdvance: saved.advance });
+      } catch {
+        if (!automatic && !signal.aborted) alignmentMessage = "Could not save shared timing. Try again.";
+      } finally {
+        if (writes.get(recording) === job) writes.delete(recording);
+      }
+    };
+    const job = Promise.resolve(previous).then(save);
+    writes.set(recording, job);
+  }
+
   function openAudioManager(part?: number) {
     if (!selected || !tracks.length) return;
     recordingPart = part ?? tracks[0].index;
     shareRecording = false;
     alignmentMessage = "";
     if (!audioDialog.open) audioDialog.showModal();
+    void loadSharedTiming();
     void analyzeScoreRecordings(false);
   }
 
@@ -1987,14 +2056,19 @@
     void updateSource(false);
   }
 
-  function trackOffset(track: model.Track, url = recordedUrl(track), offsets = audioOffsets, analysis = recordingAnalysis, automatic?: number) {
+  function trackOffset(track: model.Track, url = recordedUrl(track), offsets = audioOffsets, analysis = recordingAnalysis, automatic?: number, shared = sharedTiming.recordings) {
     if (!url) return 0;
-    return offsets[url] ?? offsets[track.index + ":" + url] ?? automatic ?? analysis[url]?.advance ?? 0;
+    return shared[url] ?? offsets[url] ?? offsets[track.index + ":" + url] ?? automatic ?? analysis[url]?.advance ?? 0;
   }
 
   function setRecordingOffset(url: string, value: number) {
     if (!selected || !Number.isFinite(value)) return;
-    audioOffsets = { ...audioOffsets, [url]: Math.max(-10000, Math.min(10000, value)) };
+    const advance = Math.round(Math.max(-10000, Math.min(10000, value)));
+    if (scoreRecordings().some((recording) => recording.url === url && recording.shared)) {
+      saveSharedTiming(url, advance);
+      return;
+    }
+    audioOffsets = { ...audioOffsets, [url]: advance };
     localStorage.setItem("sheetplayer-recording-offsets:" + selected.id, JSON.stringify(audioOffsets));
     applyMix();
   }
@@ -2058,6 +2132,15 @@
     return [...recordingParts(url)].sort((a, b) => a - b);
   }
 
+  function shareAutomaticOffset(url: string, references: number[], timing?: AlignmentResult) {
+    if (timing?.offsetMs == null || timing.reliability < 0.6 || Math.abs(timing.offsetMs) > 10250 ||
+        timingWrites.has(url) || Object.hasOwn((pendingSharedTiming ?? sharedTiming).recordings, url) ||
+        audioOffsets[url] !== undefined || references.some((part) => audioOffsets[part + ":" + url] !== undefined)) return;
+    if (scoreRecordings().some((recording) => recording.url === url && recording.shared)) {
+      saveSharedTiming(url, timing.offsetMs, true);
+    }
+  }
+
   function analyzeRecording(url: string, force = false): Promise<void> {
     const api = renderer;
     const score = selected;
@@ -2065,7 +2148,11 @@
     const references = recordingReference(url);
     const features = references.join(",");
     const known = recordingAnalysis[url];
-    if (!api?.score || !score || !signal || !ready || (!force && known && known.features === features)) return Promise.resolve();
+    if (!api?.score || !score || !signal || !ready) return Promise.resolve();
+    if (!force && known?.features === features) {
+      shareAutomaticOffset(url, references, known.timing);
+      return Promise.resolve();
+    }
     const existing = analysisJobs.get(url);
     if (existing) return existing.job.then(() => {
       if (existing.features !== features && !signal.aborted) {
@@ -2091,6 +2178,7 @@
           gain, advance, timingChecked: references.length > 0, features, timing: timing ?? undefined
         } };
         localStorage.setItem("sheetplayer-recording-analysis-v5:" + score.id, JSON.stringify(recordingAnalysis));
+        shareAutomaticOffset(url, references, timing ?? undefined);
         applyMix();
       } catch {
         if (force && !signal.aborted) alignmentMessage = "The recording could not be analyzed.";
@@ -2123,8 +2211,7 @@
 
   function setTeachMeTiming(milliseconds: number) {
     if (!selected || !Number.isFinite(milliseconds)) return;
-    teachMeAdvance = Math.max(-250, Math.min(250, milliseconds));
-    localStorage.setItem("sheetplayer-teachme-timing:" + selected.id, String(teachMeAdvance));
+    saveSharedTiming("", Math.round(Math.max(-250, Math.min(250, milliseconds))));
   }
 
   async function updateSource(persist = true) {
@@ -2638,6 +2725,9 @@
     updateSystemPalette();
     systemPalette.addEventListener("change", updateSystemPalette);
     startSync();
+    const timingPoll = setInterval(() => {
+      if (!document.hidden) void loadSharedTiming();
+    }, 15_000);
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     const warm = !connection?.saveData && typeof window.requestIdleCallback === "function"
       ? window.requestIdleCallback(prepareNotation) : undefined;
@@ -2646,6 +2736,7 @@
     return () => {
       request?.abort();
       clearTimeout(inviteTimer);
+      clearInterval(timingPoll);
       cancelCountIn();
       systemPalette.removeEventListener("change", updateSystemPalette);
       if (warm !== undefined) window.cancelIdleCallback(warm);
@@ -2772,7 +2863,7 @@
           <h3>Recordings</h3>
           <button type="button" disabled={!ready || Object.values(analysisBusy).some(Boolean)} on:click={() => analyzeScoreRecordings()}>Analyze all</button>
         </div>
-        <p class="muted">Volume is balanced automatically. Positive advance plays a recording earlier. Voice assignments control which mixer dropdowns show each recording. Assignments and timing are saved on this device.</p>
+        <p class="muted">Volume is balanced automatically. Positive advance plays a recording earlier. Score timing and timing for shared recordings are shared. Voice assignments and private recording timing are saved on this device. Shared changes take effect on the next play if a score is already playing.</p>
         <label class="score-audio-advance">Score advance (ms)
           <input type="number" min="-250" max="250" step="5" value={teachMeAdvance}
             on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} />
@@ -2781,7 +2872,7 @@
           {#each managedRecordings as recording (recording.url)}
             {@const parts = recordingParts(recording.url, tracks, recordingAssignments, selected, uploads, midiVoiceAssignments)}
             {@const reference = tracks.find(({ index }) => index === parts[0])}
-            {@const recordingOffset = reference ? trackOffset(reference, recording.url, audioOffsets, recordingAnalysis) : audioOffsets[recording.url] ?? recordingAnalysis[recording.url]?.advance ?? 0}
+            {@const recordingOffset = reference ? trackOffset(reference, recording.url, audioOffsets, recordingAnalysis, undefined, sharedTiming.recordings) : sharedTiming.recordings[recording.url] ?? audioOffsets[recording.url] ?? recordingAnalysis[recording.url]?.advance ?? 0}
             {@const analysis = recordingAnalysis[recording.url]}
             <section class="score-recording" aria-label={recording.name}>
               <h4>{recording.name}</h4>
@@ -2797,7 +2888,7 @@
                 </div>
               </fieldset>
               <div class="toolbar">
-                <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" value={audioOffsets[recording.url] ?? recordingOffset}
+                <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" value={recordingOffset}
                   on:change={(event) => setRecordingOffset(recording.url, event.currentTarget.valueAsNumber)} /></label>
                 <button type="button" disabled={!ready || analysisBusy[recording.url]}
                   on:click={() => analyzeRecording(recording.url, true)}>Analyze</button>

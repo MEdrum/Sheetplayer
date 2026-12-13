@@ -1337,6 +1337,13 @@ test("manages all score recordings in a separate dialog and uploads from the mix
     ? route.fulfill({ json: { part: 1, name: "Live.wav", id: "user-recording", shared: true, owned: true } })
     : route.fulfill({ json: [] }));
   await page.route("**/api/scores/warmup/audio/file-*", (route) => route.fulfill({ contentType: "audio/wav", body: toneWave(3) }));
+  const savedTiming = { scoreAdvance: 40, recordings: { "/api/scores/warmup/audio/file-1": 60 } as Record<string, number> };
+  await page.route("**/api/scores/warmup/timing", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: savedTiming });
+    const { recording, advance } = route.request().postDataJSON();
+    savedTiming.recordings[recording] = advance;
+    return route.fulfill({ json: { advance } });
+  });
   await page.goto("/?score=warmup");
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
@@ -1353,8 +1360,14 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   const alternate = dialog.getByRole("region", { name: "Rehearsal/Alt langsam.wav" });
   await expect(dialog.getByRole("region", { name: "Rehearsal/Sopran.wav" }).getByLabel("Advance (ms)")).toBeVisible();
   await expect(alto.getByText(/Volume adjusted/)).toBeVisible({ timeout: 10000 });
+  await expect(dialog.getByLabel("Score advance (ms)")).toHaveValue("40");
+  await expect(alto.getByLabel("Advance (ms)")).toHaveValue("60");
+  const timingSaved = page.waitForResponse((response) =>
+    response.url().endsWith("/timing") && response.request().method() === "PATCH" && response.ok());
   await alto.getByLabel("Advance (ms)").fill("125");
   await alto.getByLabel("Advance (ms)").blur();
+  await timingSaved;
+  expect(savedTiming.recordings["/api/scores/warmup/audio/file-1"]).toBe(125);
   await expect(alternate.getByLabel("Advance (ms)")).toHaveValue("0");
   await expect(alto.getByLabel("Advance (ms)")).toHaveValue("125");
   await dialog.getByRole("region", { name: "Rehearsal/Sopran.wav" }).getByRole("checkbox", { name: "Alto", exact: true }).check();

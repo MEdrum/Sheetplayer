@@ -23,6 +23,34 @@ afterEach(() => {
   }
 });
 
+describe("shared score timing", () => {
+  it("uses the shared score advance when saving an estimate and preserves a manual recording offset", () => {
+    const { access } = open();
+    const recording = "/api/scores/song/audio/file-alto";
+    access.saveSharedTiming("song", "", 40);
+    expect(access.saveSharedTiming("song", recording, 125, true)).toBe(85);
+    expect(access.saveSharedTiming("song", recording, 110, true)).toBe(85);
+    access.saveSharedTiming("song", recording, 0);
+    expect(access.saveSharedTiming("song", recording, 200, true)).toBe(0);
+    expect(access.sharedTiming("song")).toEqual(expect.arrayContaining([
+      { recording: "", advance: 40 },
+      { recording, advance: 0 }
+    ]));
+    expect(access.sharedTiming("another-song")).toEqual([]);
+  });
+
+  it("discards timing when the associated recording is deleted", () => {
+    const { access } = open();
+    const recording = "/api/scores/song/recordings?audio=take";
+    access.savePersonalAudio("singer", "song", 1, { id: "take", name: "Alto.wav", mime: "audio/wav", shared: true });
+    expect(access.saveSharedTiming("song", recording, 10250, true)).toBe(10000);
+    expect(access.removePersonalAudio("other-singer", "song", "take")).toBe(false);
+    expect(access.sharedTiming("song")).toEqual([{ recording, advance: 10000 }]);
+    expect(access.removePersonalAudio("singer", "song", "take")).toBe(true);
+    expect(access.sharedTiming("song")).toEqual([]);
+  });
+});
+
 describe("group invitations", () => {
   it("persists enabled and custom musical voice groups", () => {
     const { access } = open();
