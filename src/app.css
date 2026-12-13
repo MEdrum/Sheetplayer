@@ -17,6 +17,8 @@ button, select, input[type="number"], input[type="search"], :where(a.midi-downlo
 button { cursor: pointer; }
 button:hover:not(:disabled), a.midi-download:hover { background: var(--hover); }
 button:disabled, select:disabled { opacity: .48; cursor: default; }
+button.danger { background: #b42332; border-color: #b42332; color: #fff; }
+button.danger:hover:not(:disabled) { background: #941c2a; border-color: #941c2a; }
 .icon-button {
   display: inline-flex;
   min-width: 2.75rem;

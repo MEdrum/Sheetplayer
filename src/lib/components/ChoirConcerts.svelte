@@ -93,10 +93,10 @@
         </form>
         {#if leaving === group.id}
           <p>Leave {group.name} and lose access to its shared scores and concerts?</p>
-          <button type="button" disabled={busy} on:click={() => change({ action: "leave", groupId: group.id })}>Confirm leave</button>
+          <button class="danger" type="button" disabled={busy} on:click={() => change({ action: "leave", groupId: group.id })}>Confirm leave</button>
           <button type="button" on:click={() => leaving = ""}>Cancel</button>
         {:else}
-          <button type="button" on:click={() => leaving = group.id}>Leave choir</button>
+          <button class="danger" type="button" on:click={() => leaving = group.id}>Leave choir</button>
         {/if}
       </section>
     {/each}
