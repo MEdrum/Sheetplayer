@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        SHEETPLAYER_REVISION: ${SHEETPLAYER_REVISION:-}
     image: sheetplayer:local
     ports:
       - "${PORT:-3000}:3000"

@@ -82,6 +82,8 @@ docker compose up -d --build
 
 Docker Compose uses a pinned MuseScore Studio converter on ARM64 and x86-64, a headless X display, and a named data volume. Set `ORIGIN=http://localhost:3000` for direct local access, or set the exact public HTTPS origin when using a reverse proxy. The health check covers application readiness.
 
+The bottom of Settings shows the revision baked into the running build. It is the number of commits reachable from the build's Git HEAD, so it increases as new commits land on the deployment branch. Build from a full checkout, or set the numeric `SHEETPLAYER_REVISION` build argument or environment variable when building from an archive or shallow checkout. Without either input, the build shows revision `0`.
+
 For a host installation, run `npm ci && npm run build` and start `node build` with the environment below. Set `HOST` and `PORT` to the desired bind address and port. Set up TLS at the reverse proxy and persist `DATA_DIR`.
 
 | Variable | Default | Purpose |

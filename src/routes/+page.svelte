@@ -2723,6 +2723,7 @@
           <button type="button" on:click={clearData}>Clear data</button>
         </section>
         {#if settingsError}<p class="feedback" role="alert">{settingsError}</p>{/if}
+        <p class="muted settings-revision">Revision {__SHEETPLAYER_REVISION__}</p>
       </section>
     {#if !settingsOpen && settingsError}
       <p class="feedback" role="alert">{settingsError}</p>

@@ -1,4 +1,9 @@
-.git
+.git/*
+!.git/HEAD
+!.git/refs
+!.git/objects
+!.git/packed-refs
+!.git/shallow
 .gitignore
 .env
 agent_files

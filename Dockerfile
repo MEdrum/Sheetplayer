@@ -3,8 +3,14 @@ WORKDIR /app
 
 COPY package*.json ./
 RUN npm ci
-COPY . .
-RUN npm run build
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends git \
+  && rm -rf /var/lib/apt/lists/*
+COPY src ./src
+COPY static ./static
+COPY jsconfig.json svelte.config.js vite.config.ts ./
+ARG SHEETPLAYER_REVISION
+RUN --mount=type=bind,source=.,target=/source SHEETPLAYER_GIT_ROOT=/source npm run build
 
 FROM node:24-trixie-slim AS runtime
 ARG TARGETARCH

@@ -543,6 +543,7 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 }
 
 .preferences[hidden] { display: none; }
+.settings-revision { margin: 0; font-size: .8rem; text-align: end; }
 .loop-marker-end span { top: 1.35rem; right: 3px; }
 .picked-measure { background: color-mix(in srgb, var(--secondary) 34%, transparent); box-shadow: inset 0 0 0 2px var(--secondary); }
 .voice-chooser, .midi-track-editor {
