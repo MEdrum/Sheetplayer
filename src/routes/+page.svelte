@@ -491,7 +491,7 @@
     alignmentMessage = "";
     recordingPart = 0;
     recordingAssignments = readScoreSettings("recording-assignments", score.id);
-    recordingAnalysis = readScoreSettings("recording-analysis-v3", score.id);
+    recordingAnalysis = readScoreSettings("recording-analysis-v4", score.id);
     analysisBusy = {};
     analysisJobs = new Map();
     shareRecording = false;
@@ -645,6 +645,7 @@
         synthLevels.clear();
         api.playbackSpeed = speed;
         api.metronomeVolume = metronome ? 1 : 0;
+        nextEngine.preload(selectedStems());
         applyMix();
       });
       api.beatMouseUp.on((beat) => {
@@ -737,6 +738,7 @@
       measureCount = parsed.masterBars.length;
       loopStart = jumpMeasure = 1;
       loopEnd = Math.min(4, measureCount);
+      nextEngine.preload(selectedStems());
       api.renderScore(parsed, tracks.map((track) => track.index));
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -868,7 +870,7 @@
     const start = exportRange ? secondsAtTick(api, exportRange.startTick) : 0;
     const end = exportRange ? secondsAtTick(api, exportRange.endTick) : scoreEnd;
     const mix = {
-      start, end, speed, advance: teachMeAdvance, output: outputVolume, metronome,
+      start, end, advance: teachMeAdvance, output: outputVolume, metronome,
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
       stems: tracks.flatMap((track) => {
         const url = recordedUrl(track);
@@ -877,7 +879,7 @@
       })
     };
     const leadIn = Boolean(loopLeadIn);
-    const key = JSON.stringify({ ...mix, leadIn, speed: mix.advance ? speed : 1, tracks: [...mix.tracks] });
+    const key = JSON.stringify({ ...mix, leadIn, tracks: [...mix.tracks] });
     audioError = "";
     try {
       if (listening?.key !== key) {
@@ -1018,7 +1020,6 @@
         : [];
       await Promise.all([
         prepare,
-        analyzeActiveRecordings(),
         count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal, pitches)
       ]);
       if (attempt !== playAttempt || api !== renderer) return;
@@ -1026,7 +1027,10 @@
       if (attempt === playAttempt && api === renderer) {
         applyMix();
         if (!api.play()) audioError = "Playback could not start. Try again.";
-        else active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, outputVolume, true, teachMeAdvance);
+        else {
+          active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, outputVolume, true, teachMeAdvance);
+          void analyzeActiveRecordings();
+        }
       }
     } catch (error) {
       if (attempt === playAttempt && api === renderer) audioError = error instanceof Error ? error.message : "Playback could not start.";
@@ -1987,8 +1991,8 @@
     localStorage.setItem("sheetplayer-recordings:" + selected.id, JSON.stringify(audioChoices));
     settings.voiceMixes[preference(track)] = "recorded";
     settings = { ...settings };
-    if (ready && !preparing) void analyzeRecording(url, track);
     await updateSource();
+    if (playing && !preparing) void analyzeRecording(url, track);
   }
 
   async function uploadRecording(event: Event) {
@@ -2059,18 +2063,18 @@
           try {
             const alphaTab = await loadNotationEngine();
             const wave = await renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), {
-              start: 0, end: Math.min(alignmentSeconds, api.endTime * speed / 1000), speed: 1, advance: 0,
+              start: 0, end: Math.min(alignmentSeconds, api.endTime * speed / 1000), advance: 0,
               output: 1, metronome: false, tracks: new Map(tracks.map((part) => [part.index, part === track ? 1 : 0])),
               transpose: 0, stems: [], playbackRange: { startTick: 0, endTick: api.endTick }
             }, signal);
-            advance = await estimateRecordingAdvance(wave, timing) - teachMeAdvance * speed;
+            advance = await estimateRecordingAdvance(wave, timing) - teachMeAdvance;
           } catch {
             // Keep the existing timing when the recording and score have no clear match.
           }
         }
         signal.throwIfAborted();
         recordingAnalysis = { ...recordingAnalysis, [url]: { gain, advance, timingChecked: Boolean(track) || known?.timingChecked === true } };
-        localStorage.setItem("sheetplayer-recording-analysis-v3:" + score.id, JSON.stringify(recordingAnalysis));
+        localStorage.setItem("sheetplayer-recording-analysis-v4:" + score.id, JSON.stringify(recordingAnalysis));
         applyMix();
       } catch {
         if (force && !signal.aborted) alignmentMessage = "The recording could not be analyzed.";

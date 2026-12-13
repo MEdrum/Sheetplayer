@@ -58,7 +58,6 @@ function encodeWave(samples: Float32Array, output: number): Blob {
 interface ListeningMix {
   start: number;
   end: number;
-  speed: number;
   advance: number;
   output: number;
   metronome: boolean;
@@ -105,7 +104,7 @@ export async function renderListeningMix(
   if (mix.stems.length) {
     const decoder = new OfflineAudioContext(1, 1, sampleRate);
     for (const stem of mix.stems) {
-      const start = Math.round((mix.start + (mix.advance * mix.speed + (stem.advance ?? 0)) / 1000) * sampleRate);
+      const start = Math.round((mix.start + (mix.advance + (stem.advance ?? 0)) / 1000) * sampleRate);
       signal.throwIfAborted();
       const response = await fetch(stem.url, { signal });
       if (!response.ok) throw new Error("A TeachMe track could not be loaded for background listening.");

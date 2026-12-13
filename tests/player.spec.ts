@@ -876,6 +876,7 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   expect(event.offset).toBeGreaterThanOrEqual(1.95);
   expect(event.offset).toBeLessThan(2.35);
   const gain = () => page.evaluate(() => (globalThis as unknown as { teachMeGain: () => number }).teachMeGain());
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("sheetplayer-recording-analysis-v4:warmup"))).toContain("/audio/alto");
   await expect.poll(gain).toBeGreaterThan(0.1);
   const level = await gain();
   await page.getByRole("slider", { name: "Alt volume" }).fill("0.5");
@@ -883,7 +884,8 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   await page.getByRole("slider", { name: "Output volume" }).fill("0");
   await expect.poll(gain).toBeLessThan(0.005);
   const rates = await page.evaluate(() => (globalThis as unknown as { recordedRates: number[] }).recordedRates);
-  expect(rates).toEqual([0.75]);
+  expect(rates[0]).toBe(0.75);
+  expect(rates.every((rate) => Math.abs(rate - 0.75) <= 0.016)).toBe(true);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(play).toBeVisible();
 });
@@ -1418,9 +1420,38 @@ test("uses synthesized playback when a selected recording cannot load", async ({
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   const source = page.getByLabel("Alt audio source");
   await source.selectOption({ label: "TeachMe" });
+  await play.click();
   await expect(page.getByRole("alert")).toContainText("Using synthesized audio for Alt");
   await expect(source).toHaveValue("virtual");
-  await play.click();
   await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
   await expect(page.locator(".position")).not.toHaveText(/^0:00\s*\//);
+});
+
+test("preloads selected audio when the score opens and starts without waiting for analysis", async ({ page }) => {
+  await catalog(page, true);
+  await page.addInitScript(() => {
+    localStorage.setItem("sheetplayer-pending-settings", JSON.stringify({ globalAudioSource: "recorded" }));
+  });
+  let releaseAnalysis!: () => void;
+  const analysisAllowed = new Promise<void>((resolve) => { releaseAnalysis = resolve; });
+  const wave = toneWave(6);
+  await page.route("**/api/scores/warmup/audio/alto", async (route) => {
+    if (route.request().resourceType() === "fetch") await analysisAllowed;
+    await route.fulfill({ contentType: "audio/wav", body: wave });
+  });
+  const preloaded = page.waitForRequest((request) =>
+    request.url().endsWith("/audio/alto") && request.resourceType() === "media");
+  try {
+    await page.goto("/?score=warmup");
+    await preloaded;
+    const play = page.getByRole("button", { name: "Play", exact: true });
+    await expect(play).toBeEnabled({ timeout: 16000 });
+    const analysis = page.waitForRequest((request) =>
+      request.url().endsWith("/audio/alto") && request.resourceType() === "fetch");
+    await play.click();
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 3000 });
+    await analysis;
+  } finally {
+    releaseAnalysis();
+  }
 });

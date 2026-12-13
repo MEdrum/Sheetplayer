@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { env } from "$env/dynamic/private";
 import { error, json } from "@sveltejs/kit";
+import { recordingCacheControl } from "$lib/server/recording-cache";
 import { audioRange } from "$lib/server/audio-range";
 import { accessStore } from "$lib/server/access-instance";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
@@ -79,17 +80,26 @@ export const PUT: RequestHandler = async ({ locals, params, url, request }) => {
 };
 
 export const GET: RequestHandler = async ({ locals, params, url, request, setHeaders }) => {
-  setHeaders({ "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
   const profile = await requireScore(locals.sessionId, params.id);
   const recordings = accessStore().accessibleAudio(profile, params.id);
   const id = url.searchParams.get("audio");
-  if (id === null) return json(recordings.map(({ part, id, name, shared, owned }) => ({ part, id, name, shared: Boolean(shared), owned: Boolean(owned) })));
+  if (id === null) {
+    setHeaders({ "cache-control": "private, no-store" });
+    return json(recordings.map(({ part, id, name, shared, owned }) => ({ part, id, name, shared: Boolean(shared), owned: Boolean(owned) })));
+  }
   const recording = recordings.find((item) => item.id === id);
   if (!recording) throw error(404, "Recording not found.");
   const path = audioPath(recording.id);
   const { size } = await stat(path).catch(() => { throw error(404, "Recording not found."); });
-  const headers = new Headers({ "content-type": recording.mime });
-  const range = audioRange(request.headers.get("range"), size, headers);
+  const tag = '"' + recording.id + '"';
+  const headers = new Headers({
+    "content-type": recording.mime, "cache-control": recordingCacheControl,
+    "x-content-type-options": "nosniff", "etag": tag
+  });
+  const ifRange = request.headers.get("if-range");
+  const requested = !ifRange || ifRange === tag ? request.headers.get("range") : null;
+  if (!requested && request.headers.get("if-none-match") === tag) return new Response(null, { status: 304, headers });
+  const range = audioRange(requested, size, headers);
   if (!range) return new Response(null, { status: 416, headers });
   const { start, end, status } = range;
   const body = Readable.toWeb(createReadStream(path, { start, end })) as ReadableStream<Uint8Array>;

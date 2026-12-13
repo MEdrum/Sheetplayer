@@ -7,15 +7,20 @@ interface Stem {
   meter: AnalyserNode;
   samples: Float32Array<ArrayBuffer>;
   loudness: number;
-  ready: Promise<void>;
+  filteredDrift: number;
   level: number;
   lastSeek: number;
   driftSince: number | null;
   starting: boolean;
 }
 
-const recoveryThreshold = 0.25;
-const recoveryHold = 1;
+const recoveryThreshold = 0.16;
+const recoveryHold = 0.4;
+
+export function correctedRecordingRate(speed: number, drift: number) {
+  if (Math.abs(drift) < 0.035) return speed;
+  return speed * (1 + Math.max(-0.02, Math.min(0.02, drift * 0.15)));
+}
 
 /** Aligns pitch-preserving native audio streams to the score transport. */
 export class RecordedVoiceEngine {
@@ -39,23 +44,34 @@ export class RecordedVoiceEngine {
 
   constructor(private reportError: (voice: string, url: string, reason: string) => void) {}
 
-  async prepare(tracks: Record<string, string>, unlock = false): Promise<void> {
+  preload(tracks: Record<string, string>): void {
     if (!Object.keys(tracks).length || this.abort.signal.aborted) return;
     const context = this.context ??= new AudioContext();
-    const resume = context.resume();
-    const loaded = Object.entries(tracks).map(async ([voice, url]) => {
+    for (const [voice, url] of Object.entries(tracks)) {
       const existing = this.tracks.get(voice);
-      if (existing && existing.url !== url) {
+      if (existing?.url === url) continue;
+      if (existing) {
         this.tracks.delete(voice);
         this.disposeStem(existing);
       }
-      const stem = this.tracks.get(voice) ?? this.load(voice, url, context);
-      // Start on the user gesture to authorize later starts driven by score events.
-      const prime = unlock && stem.media.paused
-        ? stem.media.play().then(() => { if (!this.active) stem.media.pause(); })
-        : undefined;
+      this.load(voice, url, context);
+    }
+  }
+
+  async prepare(tracks: Record<string, string>, unlock = false): Promise<void> {
+    this.preload(tracks);
+    const context = this.context;
+    if (!unlock || !context || !Object.keys(tracks).length || this.abort.signal.aborted) return;
+    const resume = context.resume();
+    const loaded = Object.keys(tracks).map(async (voice) => {
+      const stem = this.tracks.get(voice);
+      if (!stem) return;
+      // Prime on the user gesture, but a delayed play promise must not hold up the score.
+      if (stem.media.paused) void stem.media.play().then(() => {
+        if (!this.active) stem.media.pause();
+      }).catch(() => undefined);
       try {
-        await Promise.all([stem.ready, prime]);
+        await this.waitForMedia(stem.media);
       } catch (error) {
         this.failStem(voice, stem, error instanceof Error ? error.message : "The recording could not be loaded.");
       }
@@ -75,8 +91,7 @@ export class RecordedVoiceEngine {
     source.connect(meter).connect(gain).connect(context.destination);
     const stem: Stem = {
       media, url, advance: NaN, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
-      lastSeek: -Infinity, driftSince: null, starting: false,
-      ready: this.waitForMedia(media)
+      lastSeek: -Infinity, driftSince: null, filteredDrift: 0, starting: false
     };
     this.tracks.set(voice, stem);
     media.addEventListener("error", () => {
@@ -88,6 +103,7 @@ export class RecordedVoiceEngine {
 
   private waitForMedia(media: HTMLAudioElement): Promise<void> {
     const signal = this.abort.signal;
+    if (media.readyState >= 3 && !media.error) return Promise.resolve();
     return new Promise((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timeout);
@@ -105,17 +121,19 @@ export class RecordedVoiceEngine {
         reject(new Error(reason));
       };
       const cancel = () => { cleanup(); reject(signal.reason); };
-      const timeout = setTimeout(() => { cleanup(); reject(new Error("Loading timed out.")); }, 20000);
+      const timeout = setTimeout(() => { cleanup(); reject(new Error("Loading timed out.")); }, 6500);
       media.addEventListener("canplay", ready, { once: true });
       media.addEventListener("error", failed, { once: true });
       signal.addEventListener("abort", cancel, { once: true });
+      if (media.error) failed();
     });
   }
 
   async cue(seconds: number, speed: number, advance: number): Promise<void> {
     await Promise.all([...this.tracks].map(([voice, { media }]) => {
-      const position = Math.max(0, seconds + (advance * speed + (this.offsets[voice] ?? 0)) / 1000);
-      if (media.readyState === 0 || !media.paused) return;
+      const position = Math.max(0, seconds + (advance + (this.offsets[voice] ?? 0)) / 1000);
+      if (media.readyState === 0) return;
+      if (!media.paused) media.pause();
       media.playbackRate = speed;
       if (Math.abs(media.currentTime - position) < 0.012) return;
       media.currentTime = Math.min(position, media.duration);
@@ -155,7 +173,7 @@ export class RecordedVoiceEngine {
     }
     this.mix(levels, output);
     for (const [voice, stem] of this.tracks) {
-      const combinedAdvance = advance * speed + (this.offsets[voice] ?? 0);
+      const combinedAdvance = advance + (this.offsets[voice] ?? 0);
       const target = seconds + combinedAdvance / 1000;
       const advanceChanged = combinedAdvance !== stem.advance;
       stem.advance = combinedAdvance;
@@ -166,20 +184,21 @@ export class RecordedVoiceEngine {
       }
       if (media.readyState === 0) continue;
       const error = target - media.currentTime;
-      // Keep native time stretching at a stable rate. Recover only from sustained divergence.
-      if (media.playbackRate !== speed) media.playbackRate = speed;
-      if (forced || media.seeking || media.paused || Math.abs(error) < recoveryThreshold) {
-        stem.driftSince = null;
-      } else {
-        stem.driftSince ??= now;
-      }
+      // Average clock jitter, gently correct smaller drift, and seek only on larger sustained errors.
+      const steady = !forced && !advanceChanged && !media.seeking && !media.paused && now - stem.lastSeek > 0.25;
+      stem.filteredDrift = steady ? stem.filteredDrift * 0.72 + error * 0.28 : 0;
+      if (!steady || Math.abs(stem.filteredDrift) < recoveryThreshold) stem.driftSince = null;
+      else stem.driftSince ??= now;
       const recover = stem.driftSince !== null && now - stem.driftSince >= recoveryHold;
       const starting = media.paused && !media.seeking && !stem.starting && now - stem.lastSeek > 0.2;
       if (recover || ((forced || advanceChanged || starting) && Math.abs(error) > (advanceChanged ? 0.004 : 0.025))) {
         media.currentTime = target;
         stem.lastSeek = now;
         stem.driftSince = null;
+        stem.filteredDrift = 0;
       }
+      const rate = correctedRecordingRate(speed, stem.filteredDrift);
+      if (Math.abs(media.playbackRate - rate) >= 0.002 || (!steady && media.playbackRate !== speed)) media.playbackRate = rate;
       if (media.paused && !media.seeking && !stem.starting) {
         stem.starting = true;
         void media.play().catch((error: unknown) => {
@@ -215,6 +234,7 @@ export class RecordedVoiceEngine {
       stem.gain.gain.cancelScheduledValues(now);
       stem.gain.gain.value = 0;
       stem.level = 0;
+      stem.filteredDrift = 0;
       stem.driftSince = null;
     }
   }
