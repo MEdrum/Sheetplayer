@@ -876,7 +876,7 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   expect(event.offset).toBeGreaterThanOrEqual(1.95);
   expect(event.offset).toBeLessThan(2.35);
   const gain = () => page.evaluate(() => (globalThis as unknown as { teachMeGain: () => number }).teachMeGain());
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("sheetplayer-recording-analysis-v4:warmup"))).toContain("/audio/alto");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("sheetplayer-recording-analysis-v5:warmup"))).toContain("/audio/alto");
   await expect.poll(gain).toBeGreaterThan(0.1);
   const level = await gain();
   await page.getByRole("slider", { name: "Alt volume" }).fill("0.5");
@@ -1454,4 +1454,30 @@ test("preloads selected audio when the score opens and starts without waiting fo
   } finally {
     releaseAnalysis();
   }
+});
+
+test("estimates and displays a score recording offset using note timing", async ({ page }) => {
+  await catalog(page, true);
+  const audio = toneWave(8);
+  audio.fill(0, 44);
+  const rate = audio.readUInt32LE(24);
+  for (const [index, pitch] of [64, 65, 67].entries()) {
+    const start = 2 * index + 0.237;
+    const hz = 440 * 2 ** ((pitch - 69) / 12);
+    for (let i = Math.ceil(start * rate); i < (start + 2) * rate; i++) {
+      const elapsed = i / rate - start;
+      const envelope = Math.min(1, elapsed / 0.015, (2 - elapsed) / 0.02);
+      audio.writeInt16LE(Math.round(6000 * envelope * Math.sin(2 * Math.PI * hz * elapsed)), 44 + i * 2);
+    }
+  }
+  await page.route("**/api/scores/warmup/audio/alto", (route) =>
+    route.fulfill({ contentType: "audio/wav", body: audio }));
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Score audio" });
+  await expect(dialog.getByText(/Estimated offset/)).toBeVisible({ timeout: 12000 });
+  const result = Number(await dialog.getByLabel("Advance (ms)", { exact: true }).inputValue());
+  expect(Math.abs(result - 237)).toBeLessThan(20);
+  await expect(dialog.getByText(/Match confidence/)).toBeVisible();
 });

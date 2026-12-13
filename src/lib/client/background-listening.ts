@@ -1,6 +1,6 @@
 import type { AlphaTabApi, synth } from "@coderline/alphatab";
 
-import { recordingGain } from "./audio-alignment";
+import { recordingGain } from "./recording-gain";
 
 const sampleRate = 22050;
 export const maxListeningSeconds = 600;

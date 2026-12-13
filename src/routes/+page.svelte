@@ -6,7 +6,9 @@
   import type { AudioSource, Concert, Score, Settings } from "$lib/types";
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { playCountIn } from "$lib/client/count-in";
-  import { alignmentSeconds, estimateRecordingAdvance, inspectRecording } from "$lib/client/audio-alignment";
+  import { inspectRecording } from "$lib/client/audio-alignment";
+  import { alignmentNotes } from "$lib/client/alignment-score";
+  import type { AlignmentResult } from "$lib/client/alignment-match";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
   import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
@@ -92,9 +94,9 @@
   let audioDialog: HTMLDialogElement;
   let recordingPart = 0;
   let recordingAssignments: Record<string, number[]> = {};
-  let recordingAnalysis: Record<string, { gain: number; advance?: number; timingChecked: boolean }> = {};
+  let recordingAnalysis: Record<string, { gain: number; advance?: number; timingChecked: boolean; features?: string; timing?: AlignmentResult }> = {};
   let analysisBusy: Record<string, boolean> = {};
-  let analysisJobs = new Map<string, Promise<void>>();
+  let analysisJobs = new Map<string, { features: string; job: Promise<void> }>();
   let shareRecording = false;
   let scoreHost: HTMLDivElement;
   let player: HTMLElement;
@@ -491,7 +493,7 @@
     alignmentMessage = "";
     recordingPart = 0;
     recordingAssignments = readScoreSettings("recording-assignments", score.id);
-    recordingAnalysis = readScoreSettings("recording-analysis-v4", score.id);
+    recordingAnalysis = readScoreSettings("recording-analysis-v5", score.id);
     analysisBusy = {};
     analysisJobs = new Map();
     shareRecording = false;
@@ -1968,7 +1970,12 @@
     else parts.delete(track.index);
     recordingAssignments = { ...recordingAssignments, [url]: [...parts] };
     localStorage.setItem("sheetplayer-recording-assignments:" + selected.id, JSON.stringify(recordingAssignments));
-    if (enabled) void analyzeRecording(url, track);
+    const analysis = recordingAnalysis[url];
+    if (analysis) {
+      recordingAnalysis = { ...recordingAnalysis, [url]: { gain: analysis.gain, timingChecked: false } };
+      localStorage.setItem("sheetplayer-recording-analysis-v5:" + selected.id, JSON.stringify(recordingAnalysis));
+    }
+    void analyzeRecording(url);
     void updateSource(false);
   }
 
@@ -1992,7 +1999,7 @@
     settings.voiceMixes[preference(track)] = "recorded";
     settings = { ...settings };
     await updateSource();
-    if (playing && !preparing) void analyzeRecording(url, track);
+    if (playing && !preparing) void analyzeRecording(url);
   }
 
   async function uploadRecording(event: Event) {
@@ -2039,16 +2046,22 @@
     }
   }
 
-  function analyzeRecording(url: string, track?: model.Track, force = false): Promise<void> {
+  function recordingReference(url: string) {
+    return [...recordingParts(url)].sort((a, b) => a - b);
+  }
+
+  function analyzeRecording(url: string, force = false): Promise<void> {
     const api = renderer;
     const score = selected;
     const signal = request?.signal;
+    const references = recordingReference(url);
+    const features = references.join(",");
     const known = recordingAnalysis[url];
-    if (!api || !score || !signal || !ready || (!force && known && (!track || known.timingChecked))) return Promise.resolve();
+    if (!api?.score || !score || !signal || !ready || (!force && known && known.features === features)) return Promise.resolve();
     const existing = analysisJobs.get(url);
-    if (existing) return existing.then(() => {
-      if (track && !recordingAnalysis[url]?.timingChecked && !signal.aborted) {
-        return analyzeRecording(url, track);
+    if (existing) return existing.job.then(() => {
+      if (existing.features !== features && !signal.aborted) {
+        return analyzeRecording(url);
       }
     });
     analysisBusy = { ...analysisBusy, [url]: true };
@@ -2056,25 +2069,17 @@
       try {
         const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) });
         if (!response.ok) throw new Error("The recording could not be analyzed.");
-        const { gain, timing } = await inspectRecording(await response.arrayBuffer());
+        const alphaTab = await loadNotationEngine();
         signal.throwIfAborted();
-        let advance = known?.advance;
-        if (track) {
-          try {
-            const alphaTab = await loadNotationEngine();
-            const wave = await renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), {
-              start: 0, end: Math.min(alignmentSeconds, api.endTime * speed / 1000), advance: 0,
-              output: 1, metronome: false, tracks: new Map(tracks.map((part) => [part.index, part === track ? 1 : 0])),
-              transpose: 0, stems: [], playbackRange: { startTick: 0, endTick: api.endTick }
-            }, signal);
-            advance = await estimateRecordingAdvance(wave, timing) - teachMeAdvance;
-          } catch {
-            // Keep the existing timing when the recording and score have no clear match.
-          }
-        }
+        const notes = references.length && api.score ? alignmentNotes(alphaTab.midi.MidiFileGenerator, api.score, references) : [];
+        const { gain, timing } = await inspectRecording(await response.arrayBuffer(), notes, signal);
         signal.throwIfAborted();
-        recordingAnalysis = { ...recordingAnalysis, [url]: { gain, advance, timingChecked: Boolean(track) || known?.timingChecked === true } };
-        localStorage.setItem("sheetplayer-recording-analysis-v4:" + score.id, JSON.stringify(recordingAnalysis));
+        if (recordingReference(url).join(",") !== features) return;
+        const advance = timing?.offsetMs == null ? undefined : timing.offsetMs - teachMeAdvance;
+        recordingAnalysis = { ...recordingAnalysis, [url]: {
+          gain, advance, timingChecked: references.length > 0, features, timing: timing ?? undefined
+        } };
+        localStorage.setItem("sheetplayer-recording-analysis-v5:" + score.id, JSON.stringify(recordingAnalysis));
         applyMix();
       } catch {
         if (force && !signal.aborted) alignmentMessage = "The recording could not be analyzed.";
@@ -2085,17 +2090,15 @@
         analysisBusy = { ...analysisBusy, [url]: false };
       }
     });
-    analysisJobs.set(url, job);
+    analysisJobs.set(url, { features, job });
     return job;
   }
 
   async function analyzeActiveRecordings() {
     const signal = request?.signal;
-    const selectedTracks = Object.keys(selectedStems());
-    for (const track of tracks) {
+    for (const url of new Set(Object.values(selectedStems()))) {
       if (signal?.aborted) break;
-      const url = recordedUrl(track);
-      if (url && selectedTracks.includes(String(track.index))) await analyzeRecording(url, track);
+      await analyzeRecording(url);
     }
   }
 
@@ -2103,8 +2106,7 @@
     const signal = request?.signal;
     for (const { url } of managedRecordings) {
       if (signal?.aborted) break;
-      const [part] = recordingParts(url);
-      await analyzeRecording(url, tracks.find(({ index }) => index === part), force);
+      await analyzeRecording(url, force);
     }
   }
 
@@ -2787,7 +2789,7 @@
                 <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" value={audioOffsets[recording.url] ?? recordingOffset}
                   on:change={(event) => setRecordingOffset(recording.url, event.currentTarget.valueAsNumber)} /></label>
                 <button type="button" disabled={!ready || analysisBusy[recording.url]}
-                  on:click={() => analyzeRecording(recording.url, reference, true)}>Analyze</button>
+                  on:click={() => analyzeRecording(recording.url, true)}>Analyze</button>
                 {#if recording.ownedId}
                   <button type="button" disabled={audioWorking}
                     on:click={() => { if (recording.ownedId && confirm("Remove " + recording.name + "?")) void removeRecording(recording.ownedId); }}>Remove upload</button>
@@ -2797,9 +2799,17 @@
                 <p class="muted" role="status">Analyzing recording…</p>
               {:else if analysis}
                 <p class="muted">Volume adjusted {Math.round(20 * Math.log10(analysis.gain))} dB.
-                  {#if analysis.advance !== undefined}Estimated advance {analysis.advance} ms.
+                  {#if analysis.advance !== undefined}Estimated offset {(analysis.timing?.offsetMs ?? analysis.advance) > 0 ? "+" : ""}{analysis.timing?.offsetMs ?? analysis.advance} ms.
+                  {:else if analysis.timing?.status === "drift"}Timing varies across this recording.
                   {:else if analysis.timingChecked}No clear timing match.
                   {:else if !reference}Assign a voice to estimate timing.{/if}
+                  {#if analysis.timing}
+                    Match confidence {Math.round(analysis.timing.reliability * 100)}%.
+                    {#if analysis.timing.deviationMs !== null}Segment deviation {analysis.timing.deviationMs} ms.{/if}
+                    {#if analysis.timing.status === "drift" && analysis.timing.driftMs !== null}
+                      Offset changed by about {Math.abs(analysis.timing.driftMs)} ms across the checked segments.
+                    {/if}
+                  {/if}
                 </p>
               {/if}
             </section>
