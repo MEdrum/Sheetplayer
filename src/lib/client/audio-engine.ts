@@ -1,3 +1,5 @@
+import { RecordingSync, recordingFadeSeconds } from "./recording-sync";
+
 interface Stem {
   media: HTMLAudioElement;
   url: string;
@@ -7,19 +9,9 @@ interface Stem {
   meter: AnalyserNode;
   samples: Float32Array<ArrayBuffer>;
   loudness: number;
-  filteredDrift: number;
+  sync: RecordingSync;
   level: number;
-  lastSeek: number;
-  driftSince: number | null;
   starting: boolean;
-}
-
-const recoveryThreshold = 0.16;
-const recoveryHold = 0.4;
-
-export function correctedRecordingRate(speed: number, drift: number) {
-  if (Math.abs(drift) < 0.035) return speed;
-  return speed * (1 + Math.max(-0.02, Math.min(0.02, drift * 0.15)));
 }
 
 /** Aligns pitch-preserving native audio streams to the score transport. */
@@ -91,7 +83,7 @@ export class RecordedVoiceEngine {
     source.connect(meter).connect(gain).connect(context.destination);
     const stem: Stem = {
       media, url, advance: NaN, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
-      lastSeek: -Infinity, driftSince: null, filteredDrift: 0, starting: false
+      sync: new RecordingSync(), starting: false
     };
     this.tracks.set(voice, stem);
     media.addEventListener("error", () => {
@@ -171,7 +163,6 @@ export class RecordedVoiceEngine {
         if (rms > 0.025) stem.loudness += (rms - stem.loudness) * (rms > stem.loudness ? 0.32 : 0.05);
       }
     }
-    this.mix(levels, output);
     for (const [voice, stem] of this.tracks) {
       const combinedAdvance = advance + (this.offsets[voice] ?? 0);
       const target = seconds + combinedAdvance / 1000;
@@ -180,26 +171,24 @@ export class RecordedVoiceEngine {
       const { media } = stem;
       if (!(levels[voice] > 0) || target < 0 || target >= media.duration) {
         if (!media.paused) media.pause();
+        stem.sync.reset();
         continue;
       }
       if (media.readyState === 0) continue;
-      const error = target - media.currentTime;
-      // Average clock jitter, gently correct smaller drift, and seek only on larger sustained errors.
-      const steady = !forced && !advanceChanged && !media.seeking && !media.paused && now - stem.lastSeek > 0.25;
-      stem.filteredDrift = steady ? stem.filteredDrift * 0.72 + error * 0.28 : 0;
-      if (!steady || Math.abs(stem.filteredDrift) < recoveryThreshold) stem.driftSince = null;
-      else stem.driftSince ??= now;
-      const recover = stem.driftSince !== null && now - stem.driftSince >= recoveryHold;
-      const starting = media.paused && !media.seeking && !stem.starting && now - stem.lastSeek > 0.2;
-      if (recover || ((forced || advanceChanged || starting) && Math.abs(error) > (advanceChanged ? 0.004 : 0.025))) {
+      // Changing playbackRate repeatedly resets some browsers' pitch stretchers.
+      if (media.playbackRate !== speed) media.playbackRate = speed;
+      const action = stem.sync.update(now, target - media.currentTime, !media.seeking && media.readyState >= 3,
+        !media.paused && stem.level > 0, forced || advanceChanged || (media.paused && !stem.sync.quiet && !stem.starting));
+      if (action === "fade") {
+        const gain = stem.gain.gain;
+        gain.cancelScheduledValues(now);
+        gain.setValueAtTime(gain.value, now);
+        gain.linearRampToValueAtTime(0, now + recordingFadeSeconds);
+        stem.level = 0;
+      } else if (action === "seek") {
         media.currentTime = target;
-        stem.lastSeek = now;
-        stem.driftSince = null;
-        stem.filteredDrift = 0;
       }
-      const rate = correctedRecordingRate(speed, stem.filteredDrift);
-      if (Math.abs(media.playbackRate - rate) >= 0.002 || (!steady && media.playbackRate !== speed)) media.playbackRate = rate;
-      if (media.paused && !media.seeking && !stem.starting) {
+      if (media.paused && !media.seeking && !stem.sync.quiet && !stem.starting) {
         stem.starting = true;
         void media.play().catch((error: unknown) => {
           if (this.active && (error as DOMException)?.name !== "AbortError") {
@@ -208,6 +197,7 @@ export class RecordedVoiceEngine {
         }).finally(() => { stem.starting = false; });
       }
     }
+    this.mix(levels, output);
   }
 
   mix(levels: Record<string, number>, output: number): void {
@@ -217,6 +207,7 @@ export class RecordedVoiceEngine {
     // Reserve peak headroom for the recorded bus and for synthesized parts.
     const headroom = output * 0.48 / (1.5 * count);
     for (const [voice, stem] of this.tracks) {
+      if (stem.sync.quiet) continue;
       const correction = this.gains[stem.url] ?? Math.min(1.5, 0.14 / stem.loudness);
       const level = (levels[voice] ?? 0) * correction * headroom;
       if (stem.level === level) continue;
@@ -234,8 +225,7 @@ export class RecordedVoiceEngine {
       stem.gain.gain.cancelScheduledValues(now);
       stem.gain.gain.value = 0;
       stem.level = 0;
-      stem.filteredDrift = 0;
-      stem.driftSince = null;
+      stem.sync.reset();
     }
   }
 

@@ -884,8 +884,7 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   await page.getByRole("slider", { name: "Output volume" }).fill("0");
   await expect.poll(gain).toBeLessThan(0.005);
   const rates = await page.evaluate(() => (globalThis as unknown as { recordedRates: number[] }).recordedRates);
-  expect(rates[0]).toBe(0.75);
-  expect(rates.every((rate) => Math.abs(rate - 0.75) <= 0.016)).toBe(true);
+  expect(rates).toEqual([0.75]);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(play).toBeVisible();
 });

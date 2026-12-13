@@ -94,6 +94,7 @@
   let audioDialog: HTMLDialogElement;
   let recordingPart = 0;
   let recordingAssignments: Record<string, number[]> = {};
+  let deferredAdvances = new Map<string, number>();
   let recordingAnalysis: Record<string, { gain: number; advance?: number; timingChecked: boolean; features?: string; timing?: AlignmentResult }> = {};
   let analysisBusy: Record<string, boolean> = {};
   let analysisJobs = new Map<string, { features: string; job: Promise<void> }>();
@@ -342,7 +343,10 @@
     }
     if (renderer && ready) renderer.masterVolume = outputVolume * 0.45;
     engine?.setGains(Object.fromEntries(Object.entries(recordingAnalysis).map(([url, analysis]) => [url, analysis.gain])));
-    engine?.setOffsets(Object.fromEntries(tracks.map((track) => [track.index, trackOffset(track)])));
+    engine?.setOffsets(Object.fromEntries(tracks.map((track) => {
+      const url = recordedUrl(track);
+      return [track.index, trackOffset(track, url, audioOffsets, recordingAnalysis, url ? deferredAdvances.get(url) : undefined)];
+    })));
     engine?.mix(recordedLevels, outputVolume);
     if (renderer) paintStaffHighlights(renderer);
   }
@@ -494,6 +498,7 @@
     recordingPart = 0;
     recordingAssignments = readScoreSettings("recording-assignments", score.id);
     recordingAnalysis = readScoreSettings("recording-analysis-v5", score.id);
+    deferredAdvances.clear();
     analysisBusy = {};
     analysisJobs = new Map();
     shareRecording = false;
@@ -658,7 +663,10 @@
       api.playerStateChanged.on((event) => {
         if (controller.signal.aborted || backgroundListening) return;
         playing = event.state === 1;
-        if (!playing) nextEngine.stop();
+        if (!playing) {
+          nextEngine.stop();
+          deferredAdvances.clear();
+        }
         if (!playing && restoreEnd) {
           restoreEnd = false;
           reachedEnd = true;
@@ -1025,9 +1033,9 @@
         count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal, pitches)
       ]);
       if (attempt !== playAttempt || api !== renderer) return;
+      applyMix();
       await active?.cue(api.timePosition * speed / 1000, speed, teachMeAdvance);
       if (attempt === playAttempt && api === renderer) {
-        applyMix();
         if (!api.play()) audioError = "Playback could not start. Try again.";
         else {
           active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, outputVolume, true, teachMeAdvance);
@@ -1979,9 +1987,9 @@
     void updateSource(false);
   }
 
-  function trackOffset(track: model.Track, url = recordedUrl(track), offsets = audioOffsets, analysis = recordingAnalysis) {
+  function trackOffset(track: model.Track, url = recordedUrl(track), offsets = audioOffsets, analysis = recordingAnalysis, automatic?: number) {
     if (!url) return 0;
-    return offsets[url] ?? offsets[track.index + ":" + url] ?? analysis[url]?.advance ?? 0;
+    return offsets[url] ?? offsets[track.index + ":" + url] ?? automatic ?? analysis[url]?.advance ?? 0;
   }
 
   function setRecordingOffset(url: string, value: number) {
@@ -2076,6 +2084,9 @@
         signal.throwIfAborted();
         if (recordingReference(url).join(",") !== features) return;
         const advance = timing?.offsetMs == null ? undefined : timing.offsetMs - teachMeAdvance;
+        if (playing && !backgroundListening && !deferredAdvances.has(url)) {
+          deferredAdvances.set(url, recordingAnalysis[url]?.advance ?? 0);
+        }
         recordingAnalysis = { ...recordingAnalysis, [url]: {
           gain, advance, timingChecked: references.length > 0, features, timing: timing ?? undefined
         } };

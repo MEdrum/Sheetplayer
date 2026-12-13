@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { cachedRecording, cacheCompleteStream, rememberRecording, serveRecording } from "../src/lib/server/recording-cache";
-import { correctedRecordingRate } from "../src/lib/client/audio-engine";
 
 it("reuses complete upstream audio and serves authenticated callers byte ranges and validators", async () => {
   const request = new Request("https://sheetplayer.example/audio");
@@ -32,11 +31,4 @@ it("does not mistake a partial upstream range for a whole recording", async () =
   });
   expect(await new Response(cacheCompleteStream("partial", source, "audio/mpeg")).text()).toBe("abc");
   expect(cachedRecording("partial")).toBeUndefined();
-});
-
-it("gently corrects drift in either direction and ignores small clock jitter", () => {
-  expect(correctedRecordingRate(1, 0.025)).toBe(1);
-  expect(correctedRecordingRate(1, 0.06)).toBeCloseTo(1.009);
-  expect(correctedRecordingRate(1, -0.06)).toBeCloseTo(0.991);
-  expect(correctedRecordingRate(0.75, 0.5)).toBeCloseTo(0.765);
 });
