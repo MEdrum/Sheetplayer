@@ -8,7 +8,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 COPY src ./src
 COPY static ./static
-COPY jsconfig.json svelte.config.js vite.config.ts ./
+COPY REVISION jsconfig.json svelte.config.js vite.config.ts ./
 ARG SHEETPLAYER_REVISION
 RUN --mount=type=bind,source=.,target=/source SHEETPLAYER_GIT_ROOT=/source npm run build
 
