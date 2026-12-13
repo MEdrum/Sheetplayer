@@ -1,8 +1,9 @@
 import { error } from "@sveltejs/kit";
 import { env } from "$env/dynamic/private";
 import { audioOptionId, davFileUrl } from "$lib/server/catalog";
-import { cachedRecording, cacheCompleteStream, recordingCacheControl, recordingLimit, rememberRecording, serveRecording } from "$lib/server/recording-cache";
-import { fetchDriveFile } from "$lib/server/google-drive";
+import { cachedRecording, cacheCompleteStream, recordingCacheControl, serveRecording } from "$lib/server/recording-cache";
+import { driveCache } from "$lib/server/drive-cache-instance";
+import { serveAudioFile } from "$lib/server/audio-range";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { canAccessScore } from "$lib/server/score-access";
 import type { RequestHandler } from "./$types";
@@ -10,27 +11,6 @@ import type { RequestHandler } from "./$types";
 const audioMime: Record<string, string> = {
   mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", ogg: "audio/ogg", flac: "audio/flac"
 };
-const driveDownloads = new Map<string, ReturnType<typeof loadDriveAudio>>();
-
-async function loadDriveAudio(key: string, id: string, type: string) {
-  try {
-    const bytes = await fetchDriveFile(id, env.GDOWN_BIN || "gdown", Number(env.GOOGLE_DRIVE_TIMEOUT_MS || 60_000), recordingLimit);
-    return rememberRecording(key, bytes, type);
-  } catch {
-    throw error(502, "Google Drive could not load this recording.");
-  } finally {
-    driveDownloads.delete(key);
-  }
-}
-
-function downloadDriveAudio(key: string, id: string, type: string) {
-  const existing = driveDownloads.get(key);
-  if (existing) return existing;
-  const job = loadDriveAudio(key, id, type);
-  driveDownloads.set(key, job);
-  return job;
-}
-
 export const GET: RequestHandler = async ({ params, fetch, request, locals }) => {
   if (!/^[a-z0-9-]+$/.test(params.voice)) throw error(400, "Invalid voice name.");
   if (!getCatalogSnapshot().refreshedAt) await refreshCatalog();
@@ -39,9 +19,11 @@ export const GET: RequestHandler = async ({ params, fetch, request, locals }) =>
   const option = score.audioOptions?.find(({ url }) => "file-" + audioOptionId(url) === params.voice);
   const range = request.headers.get("range");
   if (score.driveFile && option) {
-    const key = "drive:" + option.url;
     const type = audioMime[option.name.split(".").at(-1)?.toLowerCase() ?? ""] ?? "application/octet-stream";
-    return serveRecording(cachedRecording(key) ?? await downloadDriveAudio(key, option.url, type), request);
+    const path = await driveCache().file(option.url).catch((cause) => {
+      throw error(502, cause instanceof Error ? cause.message : "Google Drive recording unavailable.");
+    });
+    return serveAudioFile(path, type, request);
   }
   const tracks = score.audioTracks ?? {};
   const path = Object.hasOwn(tracks, params.voice) ? tracks[params.voice] :

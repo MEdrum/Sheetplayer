@@ -2,7 +2,8 @@ import { env } from "$env/dynamic/private";
 import { catalogSources, fetchCatalog } from "./catalog";
 import { cleanupScoreCache } from "./score-cache";
 import { accessStore } from "./access-instance";
-import { fetchDriveCatalog, googleDriveLink } from "./google-drive";
+import { googleDriveLink } from "./google-drive";
+import { driveCache } from "./drive-cache-instance";
 import type { Score } from "$lib/types";
 
 let snapshot: { scores: Score[]; error: string | null; refreshedAt: number | null } = {
@@ -30,25 +31,25 @@ export async function refreshCatalog(): Promise<void> {
         try {
           const driveLink = googleDriveLink(new URL(source.url));
           const timeout = Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000);
-          const scores = driveLink
-            ? await fetchDriveCatalog(driveLink, env.GDOWN_BIN || "gdown", Number(env.GOOGLE_DRIVE_TIMEOUT_MS || 60_000), source.id)
+          const drive = driveLink ? await driveCache().catalog(driveLink, source.id) : undefined;
+          const scores = drive ? drive.scores
             : await fetchCatalog(source.url, timeout, source.mapping, source.id === "legacy-public" ? undefined : source.id);
           return {
             id: source.id,
-            scores: scores.map((score) => ({ ...score, groups: source.groups })),
-            error: null
+            scores: scores?.map((score) => ({ ...score, groups: source.groups })) ?? null,
+            error: drive?.stale ?? false
           };
         } catch (error) {
           console.error("Catalog refresh failed", { source: source.name, error });
           return { id: source.id, scores: null, error: true };
         }
       }));
-      const failedIds = new Set(results.filter((result) => result.error).map((result) => result.id));
+      const missingIds = new Set(results.filter((result) => result.scores === null).map((result) => result.id));
       const refreshedScores = results.flatMap((result) => result.scores ?? []);
-      const staleScores = snapshot.scores.filter((score) => failedIds.has(score.sourceId ?? ""));
+      const staleScores = snapshot.scores.filter((score) => missingIds.has(score.sourceId ?? ""));
       snapshot = {
         scores: [...refreshedScores, ...staleScores],
-        error: failedIds.size ? "One or more score shares could not be refreshed." : null,
+        error: results.some((result) => result.error) ? "One or more score shares could not be refreshed." : null,
         refreshedAt: Date.now()
       };
       void cleanupScoreCache().catch((error) => console.error("Score cache cleanup failed", error));

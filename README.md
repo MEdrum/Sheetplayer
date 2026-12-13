@@ -84,6 +84,8 @@ Docker Compose uses a pinned MuseScore Studio converter on ARM64 and x86-64, a h
 
 The bottom of Settings shows the revision baked into the running build. It is the number of commits reachable from the build's Git HEAD, so it increases as new commits land on the deployment branch. Build from a full checkout, or set the numeric `SHEETPLAYER_REVISION` build argument or environment variable when building from an archive or shallow checkout. Without either input, the build shows revision `0`.
 
+Google Drive listings, scores, and recordings are cached under `DATA_DIR/google-drive`. The app checks Drive about once a day and keeps serving existing local copies if a refresh fails. Newly discovered files download in the background. Opening a file before that download finishes can trigger its first download on demand.
+
 For a host installation, run `npm ci && npm run build` and start `node build` with the environment below. Set `HOST` and `PORT` to the desired bind address and port. Set up TLS at the reverse proxy and persist `DATA_DIR`.
 
 | Variable | Default | Purpose |
@@ -91,6 +93,7 @@ For a host installation, run `npm ci && npm run build` and start `node build` wi
 | `NEXTCLOUD_SHARE_URL` | Unset | Read-only Nextcloud share and optional folder |
 | `GDOWN_BIN` | `gdown` | gdown executable for public Google Drive shares |
 | `GOOGLE_DRIVE_TIMEOUT_MS` | `60000` | Time limit per Google Drive listing or download |
+| `GOOGLE_DRIVE_REFRESH_MS` | `86400000` | Time between Google Drive refresh attempts |
 | `NEXTCLOUD_AUDIO_MAP` | Empty | JSON overrides for TeachMe stems |
 | `NEXTCLOUD_POLL_MS` | `300000` | Catalog refresh interval |
 | `NEXTCLOUD_TIMEOUT_MS` | `15000` | Time limit on upstream requests |

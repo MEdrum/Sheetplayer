@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { unzipSync, strFromU8 } from "fflate";
 import { env } from "$env/dynamic/private";
 import { davFileUrl } from "./catalog";
-import { fetchDriveFile } from "./google-drive";
+import { driveCache } from "./drive-cache-instance";
 import { validateUploadBytes } from "./upload-validation";
 import type { Score } from "$lib/types";
 
@@ -37,7 +37,7 @@ export async function downloadSource(score: Score): Promise<Buffer> {
   const share = score.shareUrl ?? env.NEXTCLOUD_SHARE_URL;
   if ((score.size ?? 0) > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
   if (score.driveFile) {
-    return fetchDriveFile(score.driveFile.id, env.GDOWN_BIN || "gdown", Number(env.GOOGLE_DRIVE_TIMEOUT_MS || 60_000), inputLimit);
+    return readFile(await driveCache().file(score.driveFile.id));
   }
   if (!share) throw new Error("The Nextcloud share is not configured.");
   const response = await fetch(davFileUrl(share, score.path), {
