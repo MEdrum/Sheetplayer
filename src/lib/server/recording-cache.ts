@@ -39,7 +39,7 @@ export function cachedRecording(key: string) {
   return recording;
 }
 
-export function cacheCompleteStream(key: string, response: Response, type: string) {
+export function cacheCompleteStream(key: string, response: Response, type: string, onCached?: () => void) {
   const length = Number(response.headers.get("content-length"));
   const range = response.headers.get("content-range");
   if (!response.body || response.headers.get("content-encoding") || !Number.isSafeInteger(length) || length <= 0 ||
@@ -64,7 +64,10 @@ export function cacheCompleteStream(key: string, response: Response, type: strin
         bytes.set(value, read);
         read += value.length;
       }
-      if (read === length) rememberRecording(key, bytes, type);
+      if (read === length) {
+        rememberRecording(key, bytes, type);
+        onCached?.();
+      }
     } catch { /* An interrupted stream is never cached. */ }
     finally { buffering -= length; }
   })();

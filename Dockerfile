@@ -20,7 +20,7 @@ WORKDIR /app
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    ca-certificates curl fonts-dejavu-core libasound2t64 libdbus-1-3 libegl1 libfontconfig1 \
+    ca-certificates curl ffmpeg fonts-dejavu-core libasound2t64 libdbus-1-3 libegl1 libfontconfig1 \
     libfreetype6 libgl1 libglib2.0-0t64 libnss3 libsm6 libx11-xcb1 libxcb-cursor0 \
     libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 \
     libxkbcommon-x11-0 python3-venv xvfb \

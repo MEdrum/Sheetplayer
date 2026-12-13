@@ -503,7 +503,7 @@
     alignmentMessage = "";
     recordingPart = 0;
     recordingAssignments = readScoreSettings("recording-assignments", score.id);
-    recordingAnalysis = readScoreSettings("recording-analysis-v5", score.id);
+    recordingAnalysis = readScoreSettings("recording-analysis-v6", score.id);
     deferredAdvances.clear();
     analysisBusy = {};
     analysisJobs = new Map();
@@ -622,7 +622,7 @@
         const y = event.clientY - bounds.top;
         if (!pickLoop) {
           const note = noteAtPoint(api, x, y);
-          if (note) playPitchReferences([note.realValue + transpose]);
+          if (note) playPitchReferences([note.realValue + transpose], 0, 0.58);
           return;
         }
         const bar = api.boundsLookup?.staffSystems.flatMap((system) => system.bars).find(({ realBounds: box }) =>
@@ -1916,11 +1916,15 @@
       .map((option) => [option.url, option])).values()];
   }
 
+  function recordingVoice(track: model.Track, assignments: MidiTrackAssignments, score = selected) {
+    const assignment = score?.format === "midi" ? midiTrackAssignment(track, assignments) : undefined;
+    return isMidiVocalAssignment(assignment) && assignment.register
+      ? assignment.register + (assignment.division ? "-" + assignment.division : "") : trackKey(track);
+  }
+
   function recordingOptions(track: model.Track, score = selected, personal = uploads, assignments = midiVoiceAssignments, overrides = recordingAssignments) {
     if (!score) return [];
-    const assignment = score.format === "midi" ? midiTrackAssignment(track, assignments) : undefined;
-    const voice = isMidiVocalAssignment(assignment) && assignment.register
-      ? assignment.register + (assignment.division ? "-" + assignment.division : "") : trackKey(track);
+    const voice = recordingVoice(track, assignments, score);
     return scoreRecordings(score, personal).filter(({ name, url, part }) => {
       if (Object.hasOwn(overrides, url)) return overrides[url].includes(track.index);
       if (part !== undefined) return part === track.index;
@@ -2050,7 +2054,7 @@
     const analysis = recordingAnalysis[url];
     if (analysis) {
       recordingAnalysis = { ...recordingAnalysis, [url]: { gain: analysis.gain, timingChecked: false } };
-      localStorage.setItem("sheetplayer-recording-analysis-v5:" + selected.id, JSON.stringify(recordingAnalysis));
+      localStorage.setItem("sheetplayer-recording-analysis-v6:" + selected.id, JSON.stringify(recordingAnalysis));
     }
     void analyzeRecording(url);
     void updateSource(false);
@@ -2128,8 +2132,12 @@
     }
   }
 
-  function recordingReference(url: string) {
-    return [...recordingParts(url)].sort((a, b) => a - b);
+  function recordingReference(url: string, manual: boolean) {
+    if (manual) return [...recordingParts(url)].sort((a, b) => a - b);
+    const recording = scoreRecordings().find((item) => item.url === url);
+    if (!recording) return [];
+    return tracks.filter((track) => recordingMatchesVoice(recording.name, recordingVoice(track, sharedMidiVoices), voiceGroups))
+      .map(({ index }) => index).sort((a, b) => a - b);
   }
 
   function shareAutomaticOffset(url: string, references: number[], timing?: AlignmentResult) {
@@ -2145,10 +2153,10 @@
     const api = renderer;
     const score = selected;
     const signal = request?.signal;
-    const references = recordingReference(url);
+    const references = recordingReference(url, force);
     const features = references.join(",");
     const known = recordingAnalysis[url];
-    if (!api?.score || !score || !signal || !ready) return Promise.resolve();
+    if (!api?.score || !score || !signal || !ready || (!force && !references.length)) return Promise.resolve();
     if (!force && known?.features === features) {
       shareAutomaticOffset(url, references, known.timing);
       return Promise.resolve();
@@ -2166,19 +2174,23 @@
         if (!response.ok) throw new Error("The recording could not be analyzed.");
         const alphaTab = await loadNotationEngine();
         signal.throwIfAborted();
-        const notes = references.length && api.score ? alignmentNotes(alphaTab.midi.MidiFileGenerator, api.score, references) : [];
+        const alreadyShared = Object.hasOwn((pendingSharedTiming ?? sharedTiming).recordings, url);
+        const notes = (force || !alreadyShared) && references.length && api.score
+          ? alignmentNotes(alphaTab.midi.MidiFileGenerator, api.score, references) : [];
         const { gain, timing } = await inspectRecording(await response.arrayBuffer(), notes, signal);
         signal.throwIfAborted();
-        if (recordingReference(url).join(",") !== features) return;
+        if (recordingReference(url, force).join(",") !== features) return;
         const advance = timing?.offsetMs == null ? undefined : timing.offsetMs - teachMeAdvance;
         if (playing && !backgroundListening && !deferredAdvances.has(url)) {
           deferredAdvances.set(url, recordingAnalysis[url]?.advance ?? 0);
         }
         recordingAnalysis = { ...recordingAnalysis, [url]: {
-          gain, advance, timingChecked: references.length > 0, features, timing: timing ?? undefined
+          gain, advance, timingChecked: notes.length > 0, features, timing: timing ?? undefined
         } };
-        localStorage.setItem("sheetplayer-recording-analysis-v5:" + score.id, JSON.stringify(recordingAnalysis));
-        shareAutomaticOffset(url, references, timing ?? undefined);
+        localStorage.setItem("sheetplayer-recording-analysis-v6:" + score.id, JSON.stringify(recordingAnalysis));
+        if (!force || references.join(",") === recordingReference(url, false).join(",")) {
+          shareAutomaticOffset(url, references, timing ?? undefined);
+        }
         applyMix();
       } catch {
         if (force && !signal.aborted) alignmentMessage = "The recording could not be analyzed.";

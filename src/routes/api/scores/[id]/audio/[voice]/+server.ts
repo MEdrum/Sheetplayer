@@ -6,6 +6,7 @@ import { driveCache } from "$lib/server/drive-cache-instance";
 import { serveAudioFile } from "$lib/server/audio-range";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { canAccessScore } from "$lib/server/score-access";
+import { queueRecordingTiming } from "$lib/server/recording-timing";
 import type { RequestHandler } from "./$types";
 
 const audioMime: Record<string, string> = {
@@ -23,6 +24,7 @@ export const GET: RequestHandler = async ({ params, fetch, request, locals }) =>
     const path = await driveCache().file(option.url).catch((cause) => {
       throw error(502, cause instanceof Error ? cause.message : "Google Drive recording unavailable.");
     });
+    void queueRecordingTiming(score, option.name, option.url, { path });
     return serveAudioFile(path, type, request);
   }
   const tracks = score.audioTracks ?? {};
@@ -34,7 +36,11 @@ export const GET: RequestHandler = async ({ params, fetch, request, locals }) =>
   const source = davFileUrl(share, path);
   const key = "nextcloud:" + source.href;
   const cached = cachedRecording(key);
-  if (cached) return serveRecording(cached, request);
+  const analyze = () => { void queueRecordingTiming(score, option?.name ?? path, path, { key }); };
+  if (cached) {
+    analyze();
+    return serveRecording(cached, request);
+  }
   const upstreamHeaders = new Headers({ "accept-encoding": "identity" });
   for (const name of ["range", "if-range", "if-none-match"]) {
     const value = request.headers.get(name);
@@ -59,5 +65,5 @@ export const GET: RequestHandler = async ({ params, fetch, request, locals }) =>
   }
   const length = response.headers.get("content-length");
   if (length && !response.headers.get("content-encoding")) headers.set("content-length", length);
-  return new Response(cacheCompleteStream(key, response, headers.get("content-type")!), { status: response.status, headers });
+  return new Response(cacheCompleteStream(key, response, headers.get("content-type")!, analyze), { status: response.status, headers });
 };

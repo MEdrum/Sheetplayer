@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 
 const xml = readFileSync(new URL("./fixtures/warmup.musicxml", import.meta.url), "utf8");
 
-async function catalog(page: Page, stems = false) {
+async function catalog(page: Page, stems = false, recordingName?: string) {
   await page.route("**/api/catalog", (route) => route.fulfill({
     json: { scores: [{ id: "warmup", name: "Evening Warmup.musicxml", path: "Warmups/Evening Warmup.musicxml",
       format: "musicxml", ready: true, modifiedAt: null, size: null,
-      audioTracks: stems ? { alto: "/api/scores/warmup/audio/alto" } : {} }], error: null }
+      audioTracks: stems ? { alto: "/api/scores/warmup/audio/alto" } : {},
+      audioOptions: recordingName ? [{ name: recordingName, url: "/api/scores/warmup/audio/alto" }] : undefined }], error: null }
   }));
   await page.route("**/api/scores/warmup/musicxml", (route) => route.fulfill({ contentType: "application/xml", body: xml }));
 }
@@ -561,16 +562,25 @@ test("auditions notes and starting pitches with synthesis and dims silenced stav
   await page.route("**/api/scores/warmup/audio/alto", (route) =>
     route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
   await page.addInitScript(() => {
-    const notes: { pitch: number; onset: number }[] = [];
+    const notes: { pitch: number; onset: number; end?: number }[] = [];
     Object.assign(window, { pitchReferences: notes });
+    const events = new WeakMap<OscillatorNode, typeof notes[number]>();
     const start = OscillatorNode.prototype.start;
+    const stop = OscillatorNode.prototype.stop;
     OscillatorNode.prototype.start = function (onset = 0) {
-      notes.push({ pitch: Math.round(69 + 12 * Math.log2(this.frequency.value / 440)), onset });
+      const event = { pitch: Math.round(69 + 12 * Math.log2(this.frequency.value / 440)), onset };
+      notes.push(event);
+      events.set(this, event);
       start.call(this, onset);
+    };
+    OscillatorNode.prototype.stop = function (end = 0) {
+      const event = events.get(this);
+      if (event && event.end === undefined) event.end = end;
+      stop.call(this, end);
     };
   });
   const references = () => page.evaluate(() =>
-    (window as Window & { pitchReferences?: { pitch: number; onset: number }[] }).pitchReferences ?? []);
+    (window as Window & { pitchReferences?: { pitch: number; onset: number; end?: number }[] }).pitchReferences ?? []);
   await page.goto("/?score=warmup");
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
@@ -614,6 +624,8 @@ test("auditions notes and starting pitches with synthesis and dims silenced stav
   if (testInfo.project.name === "mobile") await page.touchscreen.tap(x, y);
   else await page.mouse.click(x, y);
   await expect.poll(async () => (await references()).slice(6).map(({ pitch }) => pitch)).toEqual([64]);
+  const clicked = (await references())[6];
+  expect((clicked.end ?? 0) - clicked.onset).toBeCloseTo(0.58);
 
   await page.getByRole("button", { name: "Score view", exact: true }).click();
   await page.getByLabel("Show").selectOption({ label: "All parts" });
@@ -1451,7 +1463,7 @@ test("uses synthesized playback when a selected recording cannot load", async ({
 });
 
 test("preloads selected audio when the score opens and starts without waiting for analysis", async ({ page }) => {
-  await catalog(page, true);
+  await catalog(page, true, "Alto.wav");
   await page.addInitScript(() => {
     localStorage.setItem("sheetplayer-pending-settings", JSON.stringify({ globalAudioSource: "recorded" }));
   });
@@ -1480,7 +1492,7 @@ test("preloads selected audio when the score opens and starts without waiting fo
 });
 
 test("estimates and displays a score recording offset using note timing", async ({ page }) => {
-  await catalog(page, true);
+  await catalog(page, true, "Alto.wav");
   const audio = toneWave(8);
   audio.fill(0, 44);
   const rate = audio.readUInt32LE(24);

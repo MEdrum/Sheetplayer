@@ -10,6 +10,10 @@ export function driveCache() {
     join(env.DATA_DIR ?? "./data", "google-drive"),
     env.GDOWN_BIN || "gdown",
     Number(env.GOOGLE_DRIVE_TIMEOUT_MS || 60_000),
-    interval > 0 && Number.isFinite(interval) ? interval : dailyDriveRefresh
+    interval > 0 && Number.isFinite(interval) ? interval : dailyDriveRefresh,
+    async (score, option, path) => {
+      const { queueRecordingTiming } = await import("./recording-timing");
+      await queueRecordingTiming(score, option.name, option.url, { path });
+    }
   );
 }

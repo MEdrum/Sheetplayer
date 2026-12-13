@@ -22,12 +22,14 @@ export class DriveCache {
   private downloads = new Map<string, Promise<string>>();
   private warmed = new Map<string, number>();
   private queue = Promise.resolve();
+  private analysisQueue = Promise.resolve();
 
   constructor(
     private directory: string,
     private binary: string,
     private timeout: number,
-    private interval = dailyDriveRefresh
+    private interval = dailyDriveRefresh,
+    private onCached?: (score: Score, option: { name: string; url: string }, path: string) => Promise<void>
   ) {}
 
   async catalog(link: URL, sourceId: string): Promise<Listing> {
@@ -82,6 +84,16 @@ export class DriveCache {
           }
         }
       });
+      if (this.onCached) {
+        this.analysisQueue = Promise.all([this.queue, this.analysisQueue]).then(async () => {
+          for (const score of scores) {
+            for (const option of score.audioOptions ?? []) {
+              const path = join(this.directory, "file-" + option.url);
+              if (await exists(path)) await this.onCached?.(score, option, path);
+            }
+          }
+        }).catch((error) => console.error("Could not analyze cached Google Drive recordings", { sourceId, error }));
+      }
     }
   }
 

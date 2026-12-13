@@ -45,7 +45,7 @@ In **Admin → Score shares**, paste an “Anyone with the link” Google Drive 
 
 ## Architecture
 
-SvelteKit serves the catalog, scores, and browser settings. AlphaTab parses and lays out notation in the browser, with a Web Worker for rendering and a locally served instrument soundfont. TeachMe streams preserve pitch when speed changes and follow the score transport through seeking and loop wraps. Rehearsal recordings can differ in timing and are outside automatic stem discovery.
+SvelteKit serves the catalog, scores, and browser settings. AlphaTab parses and lays out notation in the browser, with a Web Worker for rendering and a locally served instrument soundfont. TeachMe streams preserve pitch when speed changes and follow the score transport through seeking and loop wraps. Rehearsal recordings with a voice name in the filename can be matched against the corresponding score parts for a constant timing offset.
 
 | Format | Processing |
 | --- | --- |
@@ -84,13 +84,16 @@ Docker Compose uses a pinned MuseScore Studio converter on ARM64 and x86-64, a h
 
 The bottom of Settings shows the revision baked into the running build. Full Git checkouts use the commit count on the deployment branch. Shallow checkouts and source archives use the tracked `REVISION` file. Update that file in each commit intended for source-only deployment, or have the deployment pipeline supply the full commit count as the numeric `SHEETPLAYER_REVISION` build argument or environment variable.
 
-Google Drive listings, scores, and recordings are cached under `DATA_DIR/google-drive`. The app checks Drive about once a day and keeps serving existing local copies if a refresh fails. Newly discovered files download in the background. Opening a file before that download finishes can trigger its first download on demand.
+Google Drive listings, scores, and recordings are cached under `DATA_DIR/google-drive`. The app checks Drive about once a day and keeps serving existing local copies if a refresh fails. Newly discovered files download in the background. Opening a file before that download finishes can trigger its first download on demand. Nextcloud refreshes its catalog every five minutes by default and caches complete recording responses in memory for up to 15 minutes.
+
+The server estimates shared timing in the background when a named voice recording is cached. Existing shared offsets take precedence. Docker includes FFmpeg for this step. For a native install, put FFmpeg on `PATH` or set `FFMPEG_BIN`.
 
 For a host installation, run `npm ci && npm run build` and start `node build` with the environment below. Set `HOST` and `PORT` to the desired bind address and port. Set up TLS at the reverse proxy and persist `DATA_DIR`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXTCLOUD_SHARE_URL` | Unset | Read-only Nextcloud share and optional folder |
+| `FFMPEG_BIN` | `ffmpeg` | Decoder for server-side recording timing |
 | `GDOWN_BIN` | `gdown` | gdown executable for public Google Drive shares |
 | `GOOGLE_DRIVE_TIMEOUT_MS` | `60000` | Time limit per Google Drive listing or download |
 | `GOOGLE_DRIVE_REFRESH_MS` | `86400000` | Time between Google Drive refresh attempts |
