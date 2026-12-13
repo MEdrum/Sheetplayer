@@ -211,7 +211,7 @@ test("pinches to zoom only the score on mobile", async ({ page }, testInfo) => {
   expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(browserScale);
 });
 
-test("keeps Space on playback, exposes button shortcuts and remembers follow in the tab", async ({ page }) => {
+test("keeps Space on playback, exposes button shortcuts and remembers follow in the tab", async ({ page }, testInfo) => {
   await catalog(page);
   await page.goto("/?score=warmup");
   const follow = page.getByLabel("Follow");
@@ -262,11 +262,17 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
     await page.keyboard.press("Shift+" + key);
     const chooser = page.getByRole("dialog", { name: label });
     await expect(chooser).toBeVisible();
-    const altoGroup = chooser.getByRole("group", { name: "Voice groups" }).getByRole("button", { name: "alto group" });
-    await page.keyboard.press("a");
-    await expect(altoGroup).toHaveAttribute("aria-pressed", "true");
+    await expect(chooser.getByRole("button")).toHaveCount(2);
     const altoChoice = chooser.getByRole("button", { name: "Alt", exact: true });
-    await expect(altoChoice.locator("kbd")).toHaveText("2");
+    const hint = chooser.getByText(/Changes apply immediately/);
+    if (testInfo.project.name === "mobile") {
+      await expect(hint).toBeHidden();
+      await expect(altoChoice.locator("kbd").first()).toBeHidden();
+    } else {
+      await expect(hint).toBeVisible();
+      await expect(altoChoice.locator("kbd")).toHaveText(["A", "2"]);
+    }
+    await page.keyboard.press("a");
     await expect(altoChoice).toHaveAttribute("aria-pressed", "true");
     await expect(voiceButton).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Shift+" + key);
@@ -280,9 +286,13 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
     await expect(voiceButton).toHaveAttribute("aria-pressed", "false");
     await page.keyboard.press("Shift+" + key);
     await expect(chooser).toBeVisible();
-    await altoGroup.click();
+    await altoChoice.click();
     await expect(voiceButton).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Enter");
+    await expect(chooser).toBeHidden();
+    await page.keyboard.press("Shift+" + key);
+    await expect(chooser).toBeVisible();
+    await page.mouse.click(3, 3);
     await expect(chooser).toBeHidden();
   }
   await page.keyboard.press("Alt+m");
@@ -1260,6 +1270,53 @@ test("practice shortcuts work with the menu closed and a count-in can be paused"
   await expect(play).toBeEnabled({ timeout: 16000 });
   const [position, end] = (await page.locator(".position").innerText()).split("/").map((value) => value.trim());
   expect(position).toBe(end);
+});
+
+test("plays the selected singer’s next note and fades it before count-in ends", async ({ page }) => {
+  await catalog(page);
+  await page.addInitScript(() => {
+    const tones: { pitch: number; on: number; off?: number }[] = [];
+    Object.assign(window, { countInTones: tones });
+    const events = new WeakMap<OscillatorNode, typeof tones[number]>();
+    const start = OscillatorNode.prototype.start;
+    const stop = OscillatorNode.prototype.stop;
+    OscillatorNode.prototype.start = function (on = 0) {
+      if (this.type === "triangle") {
+        const tone = { pitch: Math.round(69 + 12 * Math.log2(this.frequency.value / 440)), on };
+        events.set(this, tone);
+        tones.push(tone);
+      }
+      start.call(this, on);
+    };
+    OscillatorNode.prototype.stop = function (off = 0) {
+      const tone = events.get(this);
+      if (tone) tone.off = off;
+      stop.call(this, off);
+    };
+  });
+  await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await settings.click();
+  await page.getByRole("group", { name: "Default singing voice" }).getByRole("button", { name: "Alto", exact: true }).click();
+  await settings.click();
+  await page.getByLabel("Measure", { exact: true }).fill("2");
+  await page.getByRole("button", { name: "Go", exact: true }).click();
+  const practice = page.getByRole("button", { name: "Practice tools", exact: true });
+  await practice.click();
+  const pitch = page.getByRole("checkbox", { name: "Play my starting pitch during count-in" });
+  await expect(pitch).toBeDisabled();
+  await page.getByRole("button", { name: "Count-in", exact: true }).click();
+  await pitch.check();
+  await practice.click();
+  await play.click();
+  const tones = () => page.evaluate(() => (window as Window & { countInTones?: { pitch: number; on: number; off: number }[] }).countInTones ?? []);
+  await expect.poll(async () => (await tones()).map(({ pitch }) => pitch)).toEqual([65]);
+  const [tone] = await tones();
+  expect(tone.off - tone.on).toBeCloseTo(1.8);
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(play).toBeEnabled();
 });
 
 test("manages all score recordings in a separate dialog and uploads from the mixer", async ({ page }) => {

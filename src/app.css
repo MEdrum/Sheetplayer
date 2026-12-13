@@ -595,3 +595,12 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .score-recording-voices label { display: flex; align-items: center; gap: .35rem; min-height: 2.25rem; }
 .score-recording .muted { margin: 0; }
 .score-audio-advance input, .score-recording input[type="number"] { width: 6rem; }
+
+.keyboard-hint { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .keyboard-hint { display: block; }
+}
+.count-in-pitch { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.45rem; }
+@media (pointer: coarse) {
+  .voice-chooser .shortcut-badge { display: none; }
+}

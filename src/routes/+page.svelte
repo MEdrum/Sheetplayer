@@ -141,6 +141,7 @@
   let mixerToggle: HTMLButtonElement;
   let metronome = false;
   let countIn = false;
+  let countInPitch = false;
   let countInAbort: AbortController | null = null;
   let countInPending = false;
   let restoreEnd = false;
@@ -1001,10 +1002,14 @@
       const beatTicks = 960 * 4 / (bar?.timeSignatureDenominator || 4);
       const position = api.tickPosition;
       const interval = (secondsAtTick(api, position + beatTicks) - secondsAtTick(api, position)) / speed;
+      const pitches = count && countInPitch
+        ? [...new Set(tracks.filter(({ index }) => selectedSingingTracks.has(index))
+          .flatMap((track) => firstVoicePitches([track], api, true)))]
+        : [];
       await Promise.all([
         prepare,
         analyzeActiveRecordings(),
-        count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal)
+        count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal, pitches)
       ]);
       if (attempt !== playAttempt || api !== renderer) return;
       await active?.cue(api.timePosition * speed / 1000, speed, teachMeAdvance);
@@ -1343,7 +1348,7 @@
     return closest;
   }
 
-  function firstVoicePitches(tracks: readonly model.Track[], api: AlphaTabApi) {
+  function firstVoicePitches(tracks: readonly model.Track[], api: AlphaTabApi, nextOnsetOnly = false) {
     const position = api.tickPosition;
     const cache = api.tickCache;
     if (!cache) return [];
@@ -1359,7 +1364,8 @@
               const onset = range?.startTick ?? beat.playbackStart;
               const end = range?.endTick ?? onset + beat.playbackDuration;
               const absoluteOnset = measure.start + onset;
-              if (measure.start + end <= position || absoluteOnset > firstOnset) continue;
+              // AlphaTab can report a seek one MIDI tick past the note onset.
+              if (measure.start + end <= position || absoluteOnset > firstOnset || (nextOnsetOnly && absoluteOnset < position - 1)) continue;
               const notes = beat.notes.filter((candidate) => !candidate.isPercussion);
               if (!notes.length) continue;
               if (absoluteOnset < firstOnset) {
@@ -2465,6 +2471,13 @@
     voiceReturnFocus = null;
   }
 
+  function dismissVoiceChooserOnBackdrop(event: MouseEvent) {
+    if (event.target !== voiceDialog) return;
+    const bounds = voiceDialog.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) closeVoiceChooser();
+  }
+
   function voiceChoiceKey(event: KeyboardEvent) {
     const binding = shortcutFromEvent(event, heldKey);
     const action = binding && (["mute", "solo", "focus"] as const).find((command) =>
@@ -2568,6 +2581,7 @@
   }
 
   onMount(() => {
+    countInPitch = localStorage.getItem("sheetplayer-count-in-pitch") === "on";
     showShortcutSymbols = localStorage.getItem("sheetplayer-shortcut-symbols") !== "off";
     try {
       const saved = JSON.parse(localStorage.getItem("sheetplayer-shortcuts") ?? "{}");
@@ -2849,26 +2863,15 @@
   </dialog>
 
   {#if voiceAction}
-    <dialog class="voice-chooser" bind:this={voiceDialog} aria-labelledby="voice-chooser-title" aria-describedby="voice-chooser-description"
-      on:keydown={voiceChoiceKey} on:cancel|preventDefault={() => closeVoiceChooser()}>
+    <dialog class="voice-chooser" bind:this={voiceDialog} aria-labelledby="voice-chooser-title"
+      on:keydown={voiceChoiceKey} on:click={dismissVoiceChooserOnBackdrop} on:cancel|preventDefault={() => closeVoiceChooser()}>
       <h2 id="voice-chooser-title" tabindex="-1">{voiceActionLabels[voiceAction]}</h2>
-      <p class="muted" id="voice-chooser-description">Changes apply immediately. Use S, M, A, T, or B for a voice group, or enter a track number to toggle an individual part.</p>
-      <div class="toolbar" role="group" aria-label="Voice groups">
-        {#each [...voiceGroups.map(({ id }) => id), "solo"] as family}
-          {@const members = tracks.filter((track) => singingFamily(track) === family).map((track) => track.index)}
-          {#if members.length}
-            <button type="button" aria-label={family + " group"}
-              aria-pressed={members.every((index) => voiceSelection.has(index)) ? true : members.some((index) => voiceSelection.has(index)) ? "mixed" : false}
-              on:click={() => toggleVoiceSelection(members)}>
-              {voiceLabel(family)} <ShortcutBadge binding={voiceKeys[family] ?? ""} />
-            </button>
-          {/if}
-        {/each}
-      </div>
+      <p class="muted keyboard-hint">Changes apply immediately. Use S, M, A, T, or B for a voice group, or enter a track number to toggle an individual part.</p>
       <div class="toolbar" role="group" aria-label="Individual parts">
         {#each tracks as track, index (track.index)}
           <button type="button" aria-pressed={voiceSelection.has(track.index)} on:click={() => toggleVoiceSelection([track.index])}>
             {displayTrackName(track, midiVoiceAssignments)}
+            <ShortcutBadge binding={voiceKeys[singingFamily(track)] ?? ""} />
             <ShortcutBadge binding={String(index + 1)} />
           </button>
         {/each}
@@ -3027,6 +3030,12 @@
         <button type="button" title="Play the first pitch for each singing part" disabled={!ready} on:click={playVoiceEntryNotes}>Play starting notes <ShortcutBadge binding={shortcutFor("entryNotes", overrides)} /></button>
           <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={toggleMetronome}>Metronome <ShortcutBadge binding={shortcutFor("metronome", overrides)} /></button>
           <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={toggleCountIn}>Count-in <ShortcutBadge binding={shortcutFor("countIn", overrides)} /></button>
+        <label class="count-in-pitch">
+          <input type="checkbox" checked={countInPitch} disabled={!ready || !countIn || backgroundListening} on:change={(event) => {
+            countInPitch = event.currentTarget.checked;
+            localStorage.setItem("sheetplayer-count-in-pitch", countInPitch ? "on" : "off");
+          }} /> Play my starting pitch during count-in
+        </label>
         <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
           {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
         </select></label>
