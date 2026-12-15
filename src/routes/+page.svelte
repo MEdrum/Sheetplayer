@@ -362,7 +362,7 @@
     for (const entry of levels) {
       if (entry.mode === "muted") continue;
       originalPower += entry.level ** 2;
-      if (focusing && !entry.focused) entry.level *= 0.55;
+      if (focusing && !entry.focused) entry.level *= 0.25;
       focusedPower += entry.level ** 2;
     }
     const balance = focusedPower > 0 ? Math.sqrt(originalPower / focusedPower) : 1;
