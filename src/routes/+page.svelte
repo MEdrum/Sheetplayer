@@ -140,6 +140,7 @@
   let smoothFitFrame = 0;
   let fittedViewport = "";
   let fitPasses = 0;
+  let fitDirection = 0;
   let compressRecordings = false;
   const importedClefs = new WeakMap<model.Staff, { clef: model.Clef; ottava: model.Ottavia }>();
   let pinchStartDistance = 0;
@@ -1258,12 +1259,20 @@
       if (viewport !== fittedViewport) {
         fittedViewport = viewport;
         fitPasses = 0;
+        fitDirection = 0;
       }
-      // A render can add fixed padding. Allow a bounded downward correction only.
-      if (fitPasses >= 5 || (fitPasses > 0 && height <= available + 3)) return;
-      fitPasses++;
+      if (fitPasses >= 5 || Math.abs(height - available) < 8) return;
       const next = Math.max(10, Math.min(300, Math.floor(smoothZoom * available / height)));
       if (next === smoothZoom) return;
+      const direction = Math.sign(next - smoothZoom);
+      // End the fit after a direction change, ignoring small upward corrections.
+      if (fitDirection && direction !== fitDirection) {
+        fitPasses = 5;
+        if (direction > 0 && Math.abs(height - available) < 30) return;
+      } else {
+        fitPasses++;
+      }
+      fitDirection = direction;
       smoothZoom = next;
       updateDisplay();
     });
