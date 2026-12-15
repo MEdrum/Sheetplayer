@@ -120,6 +120,10 @@ export class AccessStore {
         score_id TEXT NOT NULL, recording TEXT NOT NULL, advance INTEGER NOT NULL,
         PRIMARY KEY (score_id, recording)
       );
+      CREATE TABLE IF NOT EXISTS pdf_page_boundaries (
+        score_id TEXT NOT NULL, pdf TEXT NOT NULL, boundaries TEXT NOT NULL,
+        PRIMARY KEY (score_id, pdf)
+      );
       CREATE TABLE IF NOT EXISTS midi_voice_assignments (
         score_id TEXT PRIMARY KEY, track_names TEXT NOT NULL, assignments TEXT NOT NULL
       );
@@ -497,6 +501,38 @@ export class AccessStore {
     this.db.prepare(remove
       ? "DELETE FROM concert_scores WHERE concert_id = ? AND score_id = ?"
       : "INSERT OR IGNORE INTO concert_scores VALUES (?, ?)").run(concertId, scoreId);
+  }
+
+  pdfBoundaries(scoreId: string, pdf: string): Record<number, number> | null {
+    const row = this.db.prepare("SELECT boundaries FROM pdf_page_boundaries WHERE score_id = ? AND pdf = ?")
+      .get(scoreId, pdf) as { boundaries: string } | undefined;
+    return row ? JSON.parse(row.boundaries) : null;
+  }
+
+  updatePdfBoundaries(
+    scoreId: string, pdf: string, edit: { page: number; measure: number | null } | { initial: Record<number, number> }
+  ) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.pdfBoundaries(scoreId, pdf);
+      const boundaries = current ?? ("initial" in edit ? edit.initial : {});
+      if ("page" in edit) {
+        for (const [page, measure] of Object.entries(boundaries)) {
+          if (measure === edit.measure) delete boundaries[Number(page)];
+        }
+        if (edit.measure === null) delete boundaries[edit.page];
+        else boundaries[edit.page] = edit.measure;
+      }
+      this.db.prepare(`
+        INSERT INTO pdf_page_boundaries VALUES (?, ?, ?)
+        ON CONFLICT(score_id, pdf) DO UPDATE SET boundaries = excluded.boundaries
+      `).run(scoreId, pdf, JSON.stringify(boundaries));
+      this.db.exec("COMMIT");
+      return boundaries;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   sharedTiming(scoreId: string): { recording: string; advance: number }[] {

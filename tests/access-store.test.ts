@@ -240,3 +240,15 @@ it("retains multiple uploads for one voice and restricts removal to the uploader
   expect(access.removePersonalAudio("alice", "score", "second")).toBe(true);
   expect(access.accessibleAudio("bob", "score")).toEqual([]);
 });
+
+it("imports PDF page starts only once and keeps edits scoped to the companion PDF", () => {
+  const { access } = open();
+  expect(access.pdfBoundaries("song", "pdf")).toBeNull();
+  expect(access.updatePdfBoundaries("song", "pdf", { initial: { 1: 1, 2: 12 } })).toEqual({ 1: 1, 2: 12 });
+  expect(access.updatePdfBoundaries("song", "pdf", { page: 3, measure: 12 })).toEqual({ 1: 1, 3: 12 });
+  access.updatePdfBoundaries("song", "pdf", { page: 3, measure: null });
+  access.updatePdfBoundaries("song", "pdf", { page: 1, measure: null });
+  expect(access.updatePdfBoundaries("song", "pdf", { initial: { 1: 2 } })).toEqual({});
+  expect(access.pdfBoundaries("song", "replacement")).toBeNull();
+  expect(access.pdfBoundaries("other-song", "pdf")).toBeNull();
+});

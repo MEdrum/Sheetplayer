@@ -18,6 +18,9 @@
   let lastFollowMeasure: number | undefined;
   let anchors: Record<number, number> = {};
   let sequence = 0;
+  let boundaryError = "";
+  let boundaryBusy = false;
+  const boundaryRequest = new AbortController();
 
   $: followMeasure(follow && !manualPage, measure, anchors, document?.numPages);
   $: if (document && canvas) void draw(document, page);
@@ -39,20 +42,53 @@
     page += direction;
   }
 
-  function markPage() {
-    anchors = Object.fromEntries(Object.entries(anchors).filter(([number, start]) =>
-      Number(number) !== page && start !== measure));
-    anchors = { ...anchors, [page]: measure };
-    lastFollowMeasure = measure;
-    manualPage = false;
-    localStorage.setItem("sheetplayer-pdf-pages:" + url, JSON.stringify(anchors));
+  function receiveBoundaries(next: Record<number, number>) {
+    if (JSON.stringify(anchors) === JSON.stringify(next)) return;
+    lastFollowMeasure = undefined;
+    anchors = next;
   }
 
-  function clearMark() {
-    const next = { ...anchors };
-    delete next[page];
-    anchors = next;
-    localStorage.setItem("sheetplayer-pdf-pages:" + url, JSON.stringify(anchors));
+  async function patchBoundaries(edit: { page: number; measure: number | null } | { initial: Record<number, number> }) {
+    const response = await fetch(url + "/boundaries", {
+      method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify(edit), signal: boundaryRequest.signal
+    });
+    if (!response.ok) throw new Error("Could not save PDF page starts.");
+    return await response.json() as Record<number, number>;
+  }
+
+  async function loadBoundaries() {
+    if (boundaryBusy) return;
+    boundaryBusy = true;
+    try {
+      const response = await fetch(url + "/boundaries", { signal: boundaryRequest.signal });
+      if (!response.ok) throw new Error("Could not load PDF page starts.");
+      const saved: Record<number, number> | null = await response.json();
+      const next = saved ?? (Object.keys(anchors).length ? await patchBoundaries({ initial: anchors }) : {});
+      receiveBoundaries(next);
+    } catch {
+      // Keep the last available mapping if the connection drops.
+    } finally {
+      boundaryBusy = false;
+    }
+  }
+
+  async function saveBoundary(start: number | null) {
+    if (boundaryBusy) return;
+    const targetPage = page;
+    boundaryError = "";
+    boundaryBusy = true;
+    try {
+      receiveBoundaries(await patchBoundaries({ page: targetPage, measure: start }));
+      if (start !== null && page === targetPage) {
+        lastFollowMeasure = measure;
+        manualPage = false;
+      }
+    } catch {
+      if (!boundaryRequest.signal.aborted) boundaryError = "Could not save the shared PDF page start. Try again.";
+    } finally {
+      boundaryBusy = false;
+    }
   }
 
   async function draw(pdf: PDFDocumentProxy, number: number) {
@@ -93,6 +129,8 @@
         Number.isSafeInteger(Number(number)) && Number(number) > 0 && Number.isSafeInteger(start) && Number(start) > 0
       )) as Record<number, number>;
     } catch { /* Start without page marks if stored values are unreadable. */ }
+    void loadBoundaries();
+    const refresh = setInterval(() => { if (!window.document.hidden) void loadBoundaries(); }, 15000);
     const observer = new ResizeObserver(() => { if (document) void draw(document, page); });
     observer.observe(viewport);
     void (async () => {
@@ -111,6 +149,8 @@
     })();
     return () => {
       disposed = true;
+      boundaryRequest.abort();
+      clearInterval(refresh);
       sequence++;
       observer.disconnect();
       rendering?.cancel();
@@ -127,12 +167,13 @@
     {#if follow && manualPage && Object.keys(anchors).length}
       <button type="button" on:click={() => { manualPage = false; }}>Resume PDF follow</button>
     {/if}
-    <button type="button" disabled={!document} on:click={markPage}>Set page start to measure {measure}</button>
+    <button type="button" disabled={!document || boundaryBusy} on:click={() => saveBoundary(measure)}>Set page start to measure {measure}</button>
     {#if anchors[page]}
-      <button type="button" aria-label="Clear page start" on:click={clearMark}>Clear measure {anchors[page]}</button>
+      <button type="button" aria-label="Clear page start" disabled={boundaryBusy} on:click={() => saveBoundary(null)}>Clear measure {anchors[page]}</button>
     {/if}
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
+  {#if boundaryError}<p role="alert">{boundaryError}</p>{/if}
   {#if follow && document && !Object.keys(anchors).length}
     <small>Mark each page’s first measure to turn pages automatically.</small>
   {/if}
