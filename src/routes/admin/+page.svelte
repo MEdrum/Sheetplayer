@@ -151,11 +151,10 @@
     }
   }
 
-  function toggleVoiceGroup(event: Event, id: VoiceGroupId) {
-    const checked = (event.currentTarget as HTMLInputElement).checked;
+  function toggleVoiceGroup(id: VoiceGroupId) {
     const enabled = new Set(voiceConfig.enabled);
-    if (checked) enabled.add(id);
-    else enabled.delete(id);
+    if (enabled.has(id)) enabled.delete(id);
+    else enabled.add(id);
     voiceConfig = { ...voiceConfig, enabled: [...enabled] };
   }
 
@@ -346,12 +345,12 @@
       <fieldset class="voice-groups">
         <legend>Visible voice groups</legend>
         {#each builtInVoiceGroups as voice (voice.id)}
-          <label class="check"><input type="checkbox" checked={voiceConfig.enabled.includes(voice.id)}
-            onchange={(event) => toggleVoiceGroup(event, voice.id)} />{voice.label}</label>
+          <button type="button" aria-pressed={voiceConfig.enabled.includes(voice.id)}
+            onclick={() => toggleVoiceGroup(voice.id)}>{voice.label}</button>
         {/each}
         {#each voiceConfig.custom as voice (voice.id)}
-          <label class="check"><input type="checkbox" checked={voiceConfig.enabled.includes(voice.id)}
-            onchange={(event) => toggleVoiceGroup(event, voice.id)} />{voice.label}</label>
+          <button type="button" aria-pressed={voiceConfig.enabled.includes(voice.id)}
+            onclick={() => toggleVoiceGroup(voice.id)}>{voice.label}</button>
         {/each}
       </fieldset>
       <button type="button" disabled={busy} onclick={() => saveVoiceConfig(voiceConfig)}>Save voice groups</button>
@@ -378,7 +377,9 @@
         <fieldset>
           <legend>Choirs that can access this share</legend>
           {#each groups as group (group.id)}
-            <label class="check"><input type="checkbox" value={group.id} bind:group={selectedShareGroups} />{group.name}</label>
+            <button type="button" aria-pressed={selectedShareGroups.includes(group.id)} onclick={() => {
+              selectedShareGroups = selectedShareGroups.includes(group.id) ? selectedShareGroups.filter((id) => id !== group.id) : [...selectedShareGroups, group.id];
+            }}>{group.name}</button>
           {/each}
           {#if !groups.length}<p>Create a group first.</p>{/if}
         </fieldset>
@@ -411,7 +412,9 @@
         <fieldset>
           <legend>Choirs this invitation can access</legend>
           {#each groups as group (group.id)}
-            <label class="check"><input type="checkbox" value={group.id} bind:group={selectedGroups} />{group.name}</label>
+            <button type="button" aria-pressed={selectedGroups.includes(group.id)} onclick={() => {
+              selectedGroups = selectedGroups.includes(group.id) ? selectedGroups.filter((id) => id !== group.id) : [...selectedGroups, group.id];
+            }}>{group.name}</button>
           {/each}
           {#if !groups.length}<p>Create a group first.</p>{/if}
         </fieldset>
@@ -461,19 +464,19 @@
   section { margin-top: 1.5rem; padding: 1rem; border: 1px solid #cbb99f; border-radius: .75rem; background: #fff8eb; }
   h2 { margin: 0; font-size: 1.2rem; }
   label { display: grid; gap: .35rem; }
-  input:not([type="checkbox"]):not([type="color"]), select {
+  input:not([type="color"]), select {
     min-height: 2.5rem; border: 1px solid #cbb99f; border-radius: .45rem; padding: .5rem; background: white; color: inherit;
   }
   input[type="password"] { width: 100%; }
   input[type="color"] { width: 3rem; height: 2.5rem; }
   button { min-height: 2.5rem; padding: .45rem .75rem; border: 1px solid #b19d82; border-radius: .45rem; background: white; color: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { background: #62428f; border-color: #62428f; color: white; }
   button:disabled { opacity: .6; cursor: default; }
   fieldset { display: flex; flex-wrap: wrap; gap: .8rem 1.2rem; border: 1px solid #cbb99f; border-radius: .45rem; }
   .share-row { align-items: flex-start; }
   .share-actions { justify-content: flex-end; flex-wrap: wrap; }
   .share-actions select { min-width: 10rem; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-  .check { display: flex; align-items: center; gap: .4rem; }
   ul { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
   li { border-top: 1px solid #e5d8c5; padding-top: .5rem; }
   li span { display: grid; gap: .2rem; }

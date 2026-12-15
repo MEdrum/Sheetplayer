@@ -2994,10 +2994,10 @@
               <option value="amoled">AMOLED</option>
             </select>
           </label>
-          <label><input type="checkbox" checked={invertScore} on:change={(event) => {
-            invertScore = event.currentTarget.checked;
+          <button type="button" aria-pressed={invertScore} on:click={() => {
+            invertScore = !invertScore;
             localStorage.setItem("sheetplayer-invert-score", invertScore ? "on" : "off");
-          }} /> Invert sheet music colors</label>
+          }}>Invert sheet music colors</button>
           <AccentColor label="Accent" value={accent} onColor={(color) => { accent = color; localStorage.setItem("sheetplayer-accent", color); }} />
           <AccentColor label="Secondary accent" value={secondaryAccent} onColor={(color) => { secondaryAccent = color; localStorage.setItem("sheetplayer-secondary-accent", color); }} />
         </section>
@@ -3016,12 +3016,7 @@
           <SingingPreferences {groups} {voiceGroups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
             tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
             on:selectionchange={updateSingingSelection} />
-          <label><input type="checkbox" checked={compressRecordings} on:change={(event) => {
-            compressRecordings = event.currentTarget.checked;
-            localStorage.setItem("sheetplayer-compress-recordings", compressRecordings ? "on" : "off");
-            applyMix();
-          }} /> Even out recording volume</label>
-          <label><input type="checkbox" checked={backgroundListening} on:change={(event) => setBackgroundListening(event.currentTarget.checked)} /> Background listening</label>
+          <button type="button" aria-pressed={backgroundListening} on:click={() => setBackgroundListening(!backgroundListening)}>Background listening</button>
           {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
         </section>
         <ChoirConcerts bind:groups bind:concerts {scores} {openScore} {title} updateCatalog={async () => {
@@ -3071,9 +3066,9 @@
             <option value={track.index}>{displayTrackName(track, midiVoiceAssignments)}</option>
           {/each}
         </select></label>
-        <label><input type="checkbox" bind:checked={shareRecording} disabled={audioWorking} />
+        <button type="button" aria-pressed={shareRecording} disabled={audioWorking} on:click={() => { shareRecording = !shareRecording; }}>
           Share with everyone who can access this score
-        </label>
+        </button>
         <label>Audio file <input type="file" accept=".mp3,.wav,.ogg,.m4a,.flac" disabled={audioWorking}
           on:change={uploadRecording} /></label>
       </fieldset>
@@ -3100,10 +3095,10 @@
                 <legend>Voices</legend>
                 <div class="score-recording-voices">
                   {#each tracks as track (track.index)}
-                    <label><input type="checkbox" checked={parts.includes(track.index)}
-                      on:change={(event) => assignRecording(recording.url, track, event.currentTarget.checked)} />
+                    <button type="button" aria-pressed={parts.includes(track.index)}
+                      on:click={() => assignRecording(recording.url, track, !parts.includes(track.index))}>
                       {displayTrackName(track, midiVoiceAssignments)}
-                    </label>
+                    </button>
                   {/each}
                 </div>
               </fieldset>
@@ -3175,11 +3170,8 @@
           </div>
         </div>
         {#if isMidiVocalAssignment(classification)}
-          <label class="midi-solo-toggle">
-            <input type="checkbox" checked={classification.kind === "solo"}
-              on:change={(event) => setMidiSolo(track, classification, event.currentTarget.checked)} />
-            Solo voice
-          </label>
+          <button type="button" class="midi-solo-toggle" aria-pressed={classification.kind === "solo"}
+            on:click={() => setMidiSolo(track, classification, classification.kind !== "solo")}>Solo voice</button>
           <div class="midi-choice-section">
             <strong>Division</strong>
             <div class="midi-division-row" role="group" aria-label="Voice division">
@@ -3235,9 +3227,8 @@
         <button type="button" on:click={toggleShortcutSettings}>Done <ShortcutBadge binding="Escape" /></button>
       </div>
       <p class="muted">Select a binding, then press the new key or combination. Press Esc to cancel.</p>
-      <label class="shortcut-symbols-toggle"><input type="checkbox" checked={showShortcutSymbols} on:keydown={(event) => {
-        if (event.key === "Enter" && !event.repeat) event.currentTarget.click();
-      }} on:change={toggleShortcutSymbols} /> Show shortcut symbols <ShortcutBadge binding={shortcutFor("symbols", overrides)} /></label>
+      <button type="button" class="shortcut-symbols-toggle" aria-pressed={showShortcutSymbols}
+        on:click={toggleShortcutSymbols}>Show shortcut symbols <ShortcutBadge binding={shortcutFor("symbols", overrides)} /></button>
       <p class="muted">⇧ means Shift. ⌥ means Alt (Option on Mac).</p>
       <p class="muted">By default, Shift marks secondary actions, including voice mixer actions. Alt opens panels, moves focus to fields, and runs app utilities.</p>
       {#if shortcutError}<p class="feedback" role="alert">{shortcutError}</p>{/if}
@@ -3291,7 +3282,9 @@
           <fieldset>
             <legend>Share with your choirs (optional)</legend>
             {#each groups as group (group.id)}
-              <label class="upload-group"><input type="checkbox" value={group.id} bind:group={uploadGroups} />{group.name}</label>
+              <button type="button" aria-pressed={uploadGroups.includes(group.id)} on:click={() => {
+                uploadGroups = uploadGroups.includes(group.id) ? uploadGroups.filter((id) => id !== group.id) : [...uploadGroups, group.id];
+              }}>{group.name}</button>
             {/each}
             {#if !groups.length}<p class="muted">You are not a member of any groups.</p>{/if}
           </fieldset>
@@ -3379,13 +3372,11 @@
         <button type="button" title="Play the first pitch for each singing part" disabled={!ready} on:click={playVoiceEntryNotes}>Play starting notes <ShortcutBadge binding={shortcutFor("entryNotes", overrides)} /></button>
           <button type="button" disabled={!ready} aria-pressed={metronome} data-command="metronome" on:click={toggleMetronome}>Metronome <ShortcutBadge binding={shortcutFor("metronome", overrides)} /></button>
           <button type="button" disabled={!ready || backgroundListening} title={backgroundListening ? "Count-in is available in live playback" : undefined} aria-pressed={countIn && !backgroundListening} data-command="countIn" on:click={toggleCountIn}>Count-in <ShortcutBadge binding={shortcutFor("countIn", overrides)} /></button>
-        <label class="count-in-pitch">
-          <input type="checkbox" checked={countInPitch} on:change={(event) => {
-            countInPitch = event.currentTarget.checked;
-            if (countInPitch) countIn = true;
-            localStorage.setItem("sheetplayer-count-in-pitch", countInPitch ? "on" : "off");
-          }} /> Play my starting pitch during count-in
-        </label>
+        <button type="button" aria-pressed={countInPitch} on:click={() => {
+          countInPitch = !countInPitch;
+          if (countInPitch) countIn = true;
+          localStorage.setItem("sheetplayer-count-in-pitch", countInPitch ? "on" : "off");
+        }}>Play my starting pitch during count-in</button>
         {#if backgroundListening}<span class="muted">Turn off Background listening to hear count-in and starting pitch.</span>{/if}
         <label>Transpose <select bind:value={transpose} disabled={!ready} on:change={transposeScore}>
           {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
@@ -3523,7 +3514,15 @@
                 </div>
               {/each}
               <div class="voice-strip output-strip">
-                <strong>Output</strong>
+                <div class="output-strip-heading">
+                  <strong>Output</strong>
+                  <button type="button" class="icon-button" aria-label="Even out recording volume" title="Even out recording volume"
+                    aria-pressed={compressRecordings} on:click={() => {
+                      compressRecordings = !compressRecordings;
+                      localStorage.setItem("sheetplayer-compress-recordings", compressRecordings ? "on" : "off");
+                      applyMix();
+                    }}><Icon name="dynamics" /></button>
+                </div>
                 <div class="voice-volume" role="group" aria-label="Output volume control" on:pointerdown={(event) => startFaderDrag(event, setOutputVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
                   <input type="range" aria-label="Output volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={outputVolume} on:input={(event) => setOutputVolume(event.currentTarget.valueAsNumber)} />
                 </div>

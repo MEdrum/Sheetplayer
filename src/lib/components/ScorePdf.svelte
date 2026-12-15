@@ -14,11 +14,12 @@
   let viewport: HTMLDivElement;
   let error = "";
   let page = 1;
+  let manualPage = false;
   let lastFollowMeasure: number | undefined;
   let anchors: Record<number, number> = {};
   let sequence = 0;
 
-  $: followMeasure(follow, measure, anchors, document?.numPages);
+  $: followMeasure(follow && !manualPage, measure, anchors, document?.numPages);
   $: if (document && canvas) void draw(document, page);
 
   function followMeasure(enabled: boolean, current: number, marks: Record<number, number>, pageCount?: number) {
@@ -30,13 +31,20 @@
     lastFollowMeasure = current;
     const match = Object.entries(marks).filter(([number, start]) => Number(number) <= pageCount && start <= current)
       .sort((a, b) => b[1] - a[1] || Number(b[0]) - Number(a[0]))[0];
-    page = match ? Number(match[0]) : 1;
+    if (match) page = Number(match[0]);
+  }
+
+  function turnPage(direction: number) {
+    manualPage = true;
+    page += direction;
   }
 
   function markPage() {
     anchors = Object.fromEntries(Object.entries(anchors).filter(([number, start]) =>
       Number(number) !== page && start !== measure));
     anchors = { ...anchors, [page]: measure };
+    lastFollowMeasure = measure;
+    manualPage = false;
     localStorage.setItem("sheetplayer-pdf-pages:" + url, JSON.stringify(anchors));
   }
 
@@ -113,9 +121,12 @@
 
 <section class="pdf-score" aria-label="Score PDF">
   <div class="toolbar pdf-toolbar">
-    <button type="button" aria-label="Previous PDF page" disabled={page <= 1} on:click={() => page--}>‹</button>
+    <button type="button" aria-label="Previous PDF page" disabled={page <= 1} on:click={() => turnPage(-1)}>‹</button>
     <span aria-live="polite">Page {page} / {document?.numPages ?? "–"}</span>
-    <button type="button" aria-label="Next PDF page" disabled={!document || page >= document.numPages} on:click={() => page++}>›</button>
+    <button type="button" aria-label="Next PDF page" disabled={!document || page >= document.numPages} on:click={() => turnPage(1)}>›</button>
+    {#if follow && manualPage && Object.keys(anchors).length}
+      <button type="button" on:click={() => { manualPage = false; }}>Resume PDF follow</button>
+    {/if}
     <button type="button" disabled={!document} on:click={markPage}>Set page start to measure {measure}</button>
     {#if anchors[page]}
       <button type="button" aria-label="Clear page start" on:click={clearMark}>Clear measure {anchors[page]}</button>

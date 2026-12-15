@@ -185,7 +185,6 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 .upload-form label { display: grid; gap: .35rem; }
 .upload-form input[type="file"] { width: 100%; min-width: 0; }
 .upload-form fieldset { display: flex; flex-wrap: wrap; gap: .4rem .8rem; border: 1px solid var(--line); border-radius: .45rem; }
-.upload-form .upload-group { display: flex; align-items: center; gap: .35rem; }
 .player {
   min-width: 0;
   display: flex;
@@ -602,7 +601,6 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 @media (hover: hover) and (pointer: fine) {
   .keyboard-hint { display: block; }
 }
-.count-in-pitch { display: inline-flex; align-items: center; gap: .35rem; min-height: 2.45rem; }
 @media (pointer: coarse) {
   .voice-chooser .shortcut-badge { display: none; }
 }
@@ -623,3 +621,17 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 }
 .pdf-viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .pdf-viewport canvas { position: absolute; inset: 0; margin: auto; background: white; }
+.output-strip-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .25rem;
+  height: 100%;
+}
+.output-strip-heading button {
+  min-height: 0;
+  min-width: 2rem;
+  height: 100%;
+  width: 2rem;
+  padding: .25rem;
+}

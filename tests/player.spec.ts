@@ -314,9 +314,9 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
   await expect(page.getByRole("alert")).toContainText("conflicts");
   await page.keyboard.press("t");
   await expect(page.getByRole("button", { name: "Change shortcut for Practice tools", exact: true })).toHaveText(/^T/);
-  const symbols = page.getByRole("checkbox", { name: "Show shortcut symbols" });
+  const symbols = page.getByRole("button", { name: "Show shortcut symbols" });
   await page.keyboard.press("Shift+k");
-  await expect(symbols).not.toBeChecked();
+  await expect(symbols).toHaveAttribute("aria-pressed", "false");
   await page.keyboard.press("Escape");
   await expect(target.locator("kbd")).toHaveText("T");
   await expect(target.locator("kbd")).toBeHidden();
@@ -330,9 +330,9 @@ test("keeps Space on playback, exposes button shortcuts and remembers follow in 
   await page.keyboard.press("t");
   await expect(target).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("?");
-  await expect(symbols).not.toBeChecked();
+  await expect(symbols).toHaveAttribute("aria-pressed", "false");
   await symbols.press("Enter");
-  await expect(symbols).toBeChecked();
+  await expect(symbols).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await expect(page.locator(".app")).not.toHaveClass(/hide-shortcut-symbols/);
   await page.getByRole("button", { name: "Scores", exact: true }).click();
@@ -486,7 +486,7 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
   await expect(play).toBeEnabled({ timeout: 16000 });
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   await settings.click();
-  await page.getByRole("checkbox", { name: "Background listening" }).check();
+  await page.getByRole("button", { name: "Background listening" }).click();
   await settings.click();
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   await page.getByLabel("Alt audio source").selectOption({ label: "TeachMe" });
@@ -715,8 +715,8 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   await edit.click();
   const dialog = page.getByRole("dialog", { name: "Edit MIDI track" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("checkbox", { name: "Solo voice" })).not.toBeChecked();
-  await dialog.getByRole("checkbox", { name: "Solo voice" }).check();
+  await expect(dialog.getByRole("button", { name: "Solo voice" })).toHaveAttribute("aria-pressed", "false");
+  await dialog.getByRole("button", { name: "Solo voice" }).click();
   await dialog.getByRole("button", { name: "Sop. 2", exact: true }).click();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(dialog).toHaveCount(0);
@@ -724,7 +724,7 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   await expect(edit).toBeFocused();
   await page.getByRole("button", { name: /^Edit track 2:/ }).click();
   await dialog.getByRole("button", { name: "Percussion", exact: true }).click();
-  await expect(dialog.getByRole("checkbox", { name: "Solo voice" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Solo voice" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Edit track 2:/ })).toHaveText("Perc.");
@@ -987,8 +987,8 @@ test("keeps appearance after reload and fits the score viewport", async ({ page 
   await expect(app).toHaveCSS("background-color", "color(srgb 0.0757647 0.0296471 0.107882)");
   await appearance.selectOption("amoled");
   await expect(score).toHaveCSS("background-color", "rgb(255, 251, 241)");
-  const inversion = page.getByRole("checkbox", { name: "Invert sheet music colors" });
-  await inversion.check();
+  const inversion = page.getByRole("button", { name: "Invert sheet music colors" });
+  await inversion.click();
   await expect(score).toHaveCSS("background-color", "rgb(0, 0, 0)");
   await score.scrollIntoViewIfNeeded();
   await expect(score.locator('svg [style*="--original-fill"]').first()).toBeAttached();
@@ -1019,9 +1019,9 @@ test("keeps appearance after reload and fits the score viewport", async ({ page 
   expect(paints[3][1]).toBeLessThan(128);
   await appearance.selectOption("light");
   await expect(score).toHaveCSS("background-color", "rgb(0, 0, 0)");
-  await inversion.uncheck();
+  await inversion.click();
   await expect(score).toHaveCSS("background-color", "rgb(255, 251, 241)");
-  await inversion.check();
+  await inversion.click();
   await appearance.selectOption("amoled");
   const primary = page.getByLabel("Accent hex", { exact: true });
   const play = page.getByRole("button", { name: "Play", exact: true });
@@ -1322,10 +1322,10 @@ test("plays the selected singer’s next note and fades it before count-in ends"
   const practice = page.getByRole("button", { name: "Practice tools", exact: true });
   await practice.click();
   const countIn = page.getByRole("button", { name: "Count-in", exact: true });
-  const pitch = page.getByRole("checkbox", { name: "Play my starting pitch during count-in" });
+  const pitch = page.getByRole("button", { name: "Play my starting pitch during count-in" });
   await expect(countIn).toHaveAttribute("aria-pressed", "false");
   await pitch.click();
-  await expect(pitch).toBeChecked();
+  await expect(pitch).toHaveAttribute("aria-pressed", "true");
   await expect(countIn).toHaveAttribute("aria-pressed", "true");
   await practice.click();
   await play.click();
@@ -1337,13 +1337,13 @@ test("plays the selected singer’s next note and fades it before count-in ends"
   await expect(play).toBeEnabled();
 
   await settings.click();
-  await page.getByRole("checkbox", { name: "Background listening" }).check();
+  await page.getByRole("button", { name: "Background listening" }).click();
   await settings.click();
   await practice.click();
   await expect(countIn).toBeDisabled();
   await expect(page.getByText("Turn off Background listening to hear count-in and starting pitch.")).toBeVisible();
-  await pitch.uncheck();
-  await pitch.check();
+  await pitch.click();
+  await pitch.click();
 });
 
 test("manages all score recordings in a separate dialog and uploads from the mixer", async ({ page }) => {
@@ -1379,6 +1379,13 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   await expect(page.getByRole("combobox", { name: "Soprano audio source" }).locator("option"))
     .toHaveText(["Default", "Synthesized", "Rehearsal/Sopran.wav", "Upload audio…"]);
   await expect(part.getByText("Timing", { exact: true })).toHaveCount(0);
+  const mixer = page.getByRole("region", { name: "Voice mixer" });
+  const leveling = mixer.getByRole("button", { name: "Even out recording volume" });
+  const mixerHeight = (await mixer.boundingBox())!.height;
+  await expect(leveling).toHaveAttribute("aria-pressed", "false");
+  await leveling.click();
+  await expect(leveling).toHaveAttribute("aria-pressed", "true");
+  expect((await mixer.boundingBox())!.height).toBe(mixerHeight);
   await page.getByRole("button", { name: "Score audio", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Score audio" });
   await expect(dialog).toBeVisible();
@@ -1396,13 +1403,13 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   expect(savedTiming.recordings["/api/scores/warmup/audio/file-1"]).toBe(125);
   await expect(alternate.getByLabel("Advance (ms)")).toHaveValue("0");
   await expect(alto.getByLabel("Advance (ms)")).toHaveValue("125");
-  await dialog.getByRole("region", { name: "Rehearsal/Sopran.wav" }).getByRole("checkbox", { name: "Alto", exact: true }).check();
+  await dialog.getByRole("region", { name: "Rehearsal/Sopran.wav" }).getByRole("button", { name: "Alto", exact: true }).click();
   await dialog.getByRole("button", { name: "Done" }).click();
   await expect(choice.locator("option")).toContainText(["Rehearsal/Sopran.wav"]);
   await choice.selectOption({ label: "Upload audio…" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("combobox", { name: "Voice" })).toHaveValue("1");
-  await page.getByRole("checkbox", { name: "Share with everyone who can access this score" }).check();
+  await page.getByRole("button", { name: "Share with everyone who can access this score" }).click();
   const request = page.waitForRequest((request) => request.method() === "PUT" && request.url().includes("shared=true"));
   await page.getByLabel("Audio file").setInputFiles({ name: "Live.wav", mimeType: "audio/wav", buffer: Buffer.from("RIFF") });
   await request;
