@@ -138,6 +138,8 @@
   let pdfView = false;
   let smoothFit = true;
   let smoothFitFrame = 0;
+  let fittedViewport = "";
+  let fitPasses = 0;
   let compressRecordings = false;
   const importedClefs = new WeakMap<model.Staff, { clef: model.Clef; ottava: model.Ottavia }>();
   let pinchStartDistance = 0;
@@ -495,6 +497,7 @@
     followObserver?.disconnect();
     cancelAnimationFrame(smoothFitFrame);
     smoothFitFrame = 0;
+    fittedViewport = "";
     cancelAnimationFrame(seekFrame);
     seekFrame = 0;
     revealScrub = false;
@@ -604,7 +607,7 @@
       const api = new alphaTab.AlphaTabApi(scoreHost, {
         core: { fontDirectory: "/font/", enableLazyLoading: true, includeNoteBounds: true },
         display: {
-          scale: zoom / 100,
+          scale: (followMode === "smooth" && smoothFit ? smoothZoom : zoom) / 100,
           layoutMode: horizontal || followMode === "smooth" ? "horizontal" : "page",
           resources: notationColors
         },
@@ -640,8 +643,6 @@
         }
       });
       followObserver.observe(scoreHost);
-      const surface = scoreHost.querySelector(".at-surface");
-      if (surface) followObserver.observe(surface);
       updateFollowOffset();
       scoreHost.addEventListener("click", (event) => {
         if (event.button !== 0) return;
@@ -1249,8 +1250,18 @@
       smoothFitFrame = 0;
       if (api !== renderer || followMode !== "smooth" || !smoothFit) return;
       const height = scoreHost.querySelector<HTMLElement>(".at-surface")?.offsetHeight ?? 0;
-      const available = scoreHost.clientHeight - 4;
-      if (!height || available <= 0 || (height <= available && available - height < 8)) return;
+      // Measure the border box so scrollbars appearing during render cannot trigger another fit.
+      const { offsetWidth: width, offsetHeight: viewportHeight } = scoreHost;
+      const available = viewportHeight - 20;
+      const viewport = `${width}:${viewportHeight}:${notationPart}`;
+      if (!height || available <= 0) return;
+      if (viewport !== fittedViewport) {
+        fittedViewport = viewport;
+        fitPasses = 0;
+      }
+      // A render can add fixed padding. Allow a bounded downward correction only.
+      if (fitPasses >= 5 || (fitPasses > 0 && height <= available + 3)) return;
+      fitPasses++;
       const next = Math.max(10, Math.min(300, Math.floor(smoothZoom * available / height)));
       if (next === smoothZoom) return;
       smoothZoom = next;
@@ -1311,6 +1322,7 @@
     event.preventDefault();
     if (reset) {
       smoothFit = true;
+      fittedViewport = "";
       zoom = 100;
       updateDisplay();
     } else {
@@ -1326,7 +1338,7 @@
 
   function updateFollowOffset() {
     if (!renderer) return false;
-    const anchor = followMode === "smooth" ? scoreHost.clientWidth / 3 : 0;
+    const anchor = followMode === "smooth" ? (scoreHost.offsetWidth - 2) / 3 : 0;
     const changed = renderer.settings.player.scrollOffsetX !== -anchor;
     renderer.settings.player.scrollMode = followMode === "smooth" ? 3 : 0;
     renderer.settings.player.scrollOffsetX = -anchor;
@@ -2516,6 +2528,7 @@
 
   function setFollow() {
     smoothFit = true;
+    fittedViewport = "";
     sessionStorage.setItem("sheetplayer-follow", followMode);
     updateDisplay();
   }
@@ -2948,6 +2961,7 @@
     <header class="topbar">
       <a class="brand" href="/">Sheetplayer</a>
       <nav aria-label="Player menu">
+        {#if selected}<button class="icon-button" type="button" aria-label="Home" title="Home" on:click={() => goto("/")}><Icon name="home" /></button>{/if}
         <button class="shortcut-toggle" type="button" aria-expanded={shortcutsOpen} on:click={toggleShortcutSettings}>Keyboard shortcuts <ShortcutBadge binding={shortcutFor("help", overrides)} /></button>
         {#if selected}<button class="icon-button" type="button" aria-label="Scores" title="Scores" aria-expanded={catalogOpen} on:click={() => showCatalog()}><Icon name="scores" /><ShortcutBadge binding={shortcutFor("scores", overrides)} /></button>{/if}
         <button class="icon-button" type="button" aria-label="Settings" title="Settings" aria-expanded={settingsOpen} on:click={toggleSettings}><Icon name="settings" /><ShortcutBadge binding={shortcutFor("settings", overrides)} /></button>
@@ -3313,7 +3327,6 @@
         </div>
       {/if}
       <div class="player-head">
-        <a class="score-home" href="/">← All scores</a>
         <h2 tabindex="-1" bind:this={playerHeading}>{title(selected)}</h2>
         <div class="toolbar">
           <button type="button" aria-haspopup="dialog" disabled={!tracks.length} on:click={() => openAudioManager()}>Score audio</button>

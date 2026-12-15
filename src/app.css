@@ -608,7 +608,6 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 }
 
 .focused-part-highlight { position: absolute; box-shadow: inset 0 0 0 2px var(--accent); }
-.score-home { white-space: nowrap; }
 
 .pdf-view > .notation { visibility: hidden; }
 .pdf-score {

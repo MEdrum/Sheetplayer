@@ -1,5 +1,5 @@
 <script lang="ts">
-  export let name: "play" | "pause" | "stop" | "loop" | "mixer" | "fullscreen" | "exitFullscreen" | "settings" | "scores" | "copy" | "edit" | "loading";
+  export let name: "play" | "pause" | "stop" | "loop" | "mixer" | "fullscreen" | "exitFullscreen" | "settings" | "home" | "scores" | "copy" | "edit" | "loading";
 </script>
 
 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -23,6 +23,8 @@
   {:else if name === "settings"}
     <path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" />
     <path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8.3 8.3 0 0 1-1.8 1l-.3 1.8h-2.8l-.3-1.8a8.3 8.3 0 0 1-1.8-1l-1.7.7-1.4-2.4 1.4-1.1a7.6 7.6 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8.3 8.3 0 0 1 1.8-1l.3-1.8h2.8l.3 1.8a8.3 8.3 0 0 1 1.8 1l1.7-.7 1.4 2.4-1.4 1.1a7.6 7.6 0 0 1 0 2Z" />
+  {:else if name === "home"}
+    <path d="m3 10 9-7 9 7M5 9v12h5v-6h4v6h5V9" />
   {:else if name === "scores"}
     <path d="M9 5h11M9 12h11M9 19h11M4 5h.01M4 12h.01M4 19h.01" />
   {:else if name === "copy"}
