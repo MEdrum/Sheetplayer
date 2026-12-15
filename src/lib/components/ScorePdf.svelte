@@ -167,10 +167,13 @@
     {#if follow && manualPage && Object.keys(anchors).length}
       <button type="button" on:click={() => { manualPage = false; }}>Resume PDF follow</button>
     {/if}
-    <button type="button" disabled={!document || boundaryBusy} on:click={() => saveBoundary(measure)}>Set page start to measure {measure}</button>
-    {#if anchors[page]}
-      <button type="button" aria-label="Clear page start" disabled={boundaryBusy} on:click={() => saveBoundary(null)}>Clear measure {anchors[page]}</button>
-    {/if}
+    <button type="button" disabled={!document || boundaryBusy} on:click={() => saveBoundary(anchors[page] === undefined ? measure : null)}>
+      {#if anchors[page] === undefined}
+        Set page start to measure {measure}
+      {:else}
+        Clear page start at measure {anchors[page]}
+      {/if}
+    </button>
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if boundaryError}<p role="alert">{boundaryError}</p>{/if}
