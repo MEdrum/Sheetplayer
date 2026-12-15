@@ -1380,7 +1380,12 @@ test("manages all score recordings in a separate dialog and uploads from the mix
     .toHaveText(["Default", "Synthesized", "Rehearsal/Sopran.wav", "Upload audio…"]);
   await expect(part.getByText("Timing", { exact: true })).toHaveCount(0);
   const mixer = page.getByRole("region", { name: "Voice mixer" });
-  const leveling = mixer.getByRole("button", { name: "Even out recording volume" });
+  const output = mixer.locator(".output-strip");
+  const leveling = output.getByRole("button", { name: "Even out recording volume" });
+  await expect(leveling).toHaveText("Even out recording volume");
+  const outputFader = output.getByRole("slider", { name: "Output volume" });
+  const faderBox = (await outputFader.boundingBox())!;
+  expect((await leveling.boundingBox())!.y).toBeGreaterThanOrEqual(faderBox.y + faderBox.height);
   const mixerHeight = (await mixer.boundingBox())!.height;
   await expect(leveling).toHaveAttribute("aria-pressed", "false");
   await leveling.click();

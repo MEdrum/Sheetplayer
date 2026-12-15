@@ -1,5 +1,5 @@
 <script lang="ts">
-  export let name: "play" | "pause" | "stop" | "loop" | "mixer" | "dynamics" | "fullscreen" | "exitFullscreen" | "settings" | "home" | "scores" | "copy" | "edit" | "loading";
+  export let name: "play" | "pause" | "stop" | "loop" | "mixer" | "fullscreen" | "exitFullscreen" | "settings" | "home" | "scores" | "copy" | "edit" | "loading";
 </script>
 
 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -16,8 +16,6 @@
     <circle cx="8" cy="6" r="1.5" fill="var(--surface)" />
     <circle cx="16" cy="12" r="1.5" fill="var(--surface)" />
     <circle cx="11" cy="18" r="1.5" fill="var(--surface)" />
-  {:else if name === "dynamics"}
-    <path d="M3 19h18M5 17l5-7 4 2 5-7M15 5h4v4" />
   {:else if name === "fullscreen"}
     <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />
   {:else if name === "exitFullscreen"}

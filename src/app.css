@@ -289,7 +289,8 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
   border: 1px solid var(--line);
   border-radius: .5rem;
 }
-.output-strip { grid-template-rows: 2rem auto; }
+.output-strip { grid-template-rows: 2rem auto 1fr; }
+.output-leveling { align-self: end; padding: .2rem .25rem; font-size: .73rem; line-height: 1.15; }
 .voice-strip strong {
   overflow: hidden;
   text-align: center;
@@ -621,17 +622,3 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 }
 .pdf-viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .pdf-viewport canvas { position: absolute; inset: 0; margin: auto; background: white; }
-.output-strip-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: .25rem;
-  height: 100%;
-}
-.output-strip-heading button {
-  min-height: 0;
-  min-width: 2rem;
-  height: 100%;
-  width: 2rem;
-  padding: .25rem;
-}

@@ -3514,18 +3514,15 @@
                 </div>
               {/each}
               <div class="voice-strip output-strip">
-                <div class="output-strip-heading">
-                  <strong>Output</strong>
-                  <button type="button" class="icon-button" aria-label="Even out recording volume" title="Even out recording volume"
-                    aria-pressed={compressRecordings} on:click={() => {
-                      compressRecordings = !compressRecordings;
-                      localStorage.setItem("sheetplayer-compress-recordings", compressRecordings ? "on" : "off");
-                      applyMix();
-                    }}><Icon name="dynamics" /></button>
-                </div>
+                <strong>Output</strong>
                 <div class="voice-volume" role="group" aria-label="Output volume control" on:pointerdown={(event) => startFaderDrag(event, setOutputVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
                   <input type="range" aria-label="Output volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={outputVolume} on:input={(event) => setOutputVolume(event.currentTarget.valueAsNumber)} />
                 </div>
+                <button type="button" class="output-leveling" aria-pressed={compressRecordings} on:click={() => {
+                  compressRecordings = !compressRecordings;
+                  localStorage.setItem("sheetplayer-compress-recordings", compressRecordings ? "on" : "off");
+                  applyMix();
+                }}>Even out recording volume</button>
               </div>
             </div>
           </section>
