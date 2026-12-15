@@ -14,6 +14,8 @@ export interface Score {
   sourceId?: string;
   shareUrl?: string;
   driveFile?: { id: string };
+  pdfSource?: { path: string; driveId?: string };
+  pdfUrl?: string;
   localPath?: string;
   visibility?: "private";
 }

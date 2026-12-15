@@ -28,6 +28,7 @@
   "dependencies": {
     "@coderline/alphatab": "^1.9.0",
     "fast-xml-parser": "^5.12.1",
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.2",
+    "pdfjs-dist": "^6.5.438"
   }
 }

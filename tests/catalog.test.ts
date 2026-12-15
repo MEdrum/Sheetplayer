@@ -103,3 +103,12 @@ it("offers recordings in the score folder and its descendants", () => {
   const [score] = parseDavResponse(xml, new URL("https://example.test/share"));
   expect(score.audioOptions?.map(({ name }) => name)).toEqual(["alto.wav", "rehearsal/tenor.m4a"]);
 });
+
+it("offers a same-name PDF in the score folder without adding an independent score", () => {
+  const paths = ["/Choir/Work.mid", "/Choir/work.PDF", "/Archive/Work.mid"];
+  const xml = "<multistatus>" + paths.map((path) => "<response><href>" + path + "</href></response>").join("") + "</multistatus>";
+  const scores = parseDavResponse(xml);
+  expect(scores).toHaveLength(2);
+  expect(scores.find(({ path }) => path === "/Choir/Work.mid")?.pdfSource).toEqual({ path: "/Choir/work.PDF" });
+  expect(scores.find(({ path }) => path === "/Archive/Work.mid")?.pdfSource).toBeUndefined();
+});

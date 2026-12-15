@@ -73,6 +73,7 @@ export class DriveCache {
       const scores = listing.scores;
       const ids = new Set([
         ...scores.flatMap((score) => score.driveFile ? [score.driveFile.id] : []),
+        ...scores.flatMap((score) => score.pdfSource?.driveId ? [score.pdfSource.driveId] : []),
         ...scores.flatMap((score) => (score.audioOptions ?? []).map(({ url }) => url))
       ]);
       this.queue = this.queue.then(async () => {

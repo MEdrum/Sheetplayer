@@ -1534,7 +1534,7 @@ test("uses the chosen instrument and metronome sound during playback", async ({ 
           if (midi[i] === 192) sound.programs.push(midi[i + 4]);
         }
       }
-      post.call(this, message, transfer);
+      post.call(this, message, Array.isArray(transfer) ? { transfer } : transfer);
     };
     const start = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (when, offset, duration) {
@@ -1556,8 +1556,8 @@ test("uses the chosen instrument and metronome sound during playback", async ({ 
   await play.click();
 
   const sound = () => page.evaluate(() => (window as Window & {
-    rehearsalSound: { programs: number[]; clicks: number };
-  }).rehearsalSound);
+    rehearsalSound?: { programs: number[]; clicks: number };
+  }).rehearsalSound!);
   await expect.poll(async () => (await sound()).programs).toContain(73);
   await expect.poll(async () => (await sound()).clicks).toBeGreaterThan(0);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
@@ -1565,4 +1565,54 @@ test("uses the chosen instrument and metronome sound during playback", async ({ 
   await settings.click();
   await expect(page.getByLabel("Metronome sound")).toHaveValue("wood");
   await expect(page.getByLabel("Synthesized sound")).toHaveValue("73");
+});
+
+test("aligns a recording selected while another recording is playing", async ({ page }) => {
+  await catalog(page);
+  const soprano = "/api/scores/warmup/audio/file-1";
+  const alto = "/api/scores/warmup/audio/file-2";
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: {
+    scores: [{
+      id: "warmup", name: "Evening Warmup.musicxml", path: "Evening Warmup.musicxml", format: "musicxml", ready: true,
+      audioOptions: [{ name: "Sopran.wav", url: soprano }, { name: "Alt.wav", url: alto }]
+    }]
+  } }));
+  await page.route("**/api/scores/warmup/timing", (route) =>
+    route.fulfill({ json: { scoreAdvance: 0, recordings: { [soprano]: 0, [alto]: 0 } } }));
+  const wave = toneWave(8);
+  await page.route("**/api/scores/warmup/audio/file-*", (route) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? "");
+    if (!range) return route.fulfill({ body: wave, contentType: "audio/wav" });
+    const first = Number(range[1]);
+    const last = range[2] ? Math.min(Number(range[2]), wave.length - 1) : wave.length - 1;
+    return route.fulfill({
+      status: 206, body: wave.subarray(first, last + 1), contentType: "audio/wav",
+      headers: { "content-range": "bytes " + first + "-" + last + "/" + wave.length, "accept-ranges": "bytes" }
+    });
+  });
+  await page.addInitScript(() => {
+    const media = new Set<HTMLMediaElement>();
+    Object.assign(window, { rehearsalMedia: media });
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { media.add(this); return play.call(this); };
+  });
+
+  await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  const sopranoSource = page.getByRole("combobox", { name: "Sopran audio source", exact: true });
+  await sopranoSource.selectOption("virtual");
+  await page.getByRole("combobox", { name: "Alt audio source", exact: true }).selectOption(alto);
+  await play.click();
+  const clocks = () => page.evaluate(() => {
+    const media = (window as Window & { rehearsalMedia?: Set<HTMLMediaElement> }).rehearsalMedia ?? [];
+    return [...media].filter((element) => !element.paused).map((element) => element.currentTime);
+  });
+  await expect.poll(async () => (await clocks())[0] ?? 0).toBeGreaterThan(0.7);
+  await sopranoSource.selectOption(soprano);
+  await expect.poll(async () => {
+    const times = await clocks();
+    return times.length === 2 ? Math.abs(times[0] - times[1]) : Infinity;
+  }, { timeout: 1100 }).toBeLessThan(0.12);
 });

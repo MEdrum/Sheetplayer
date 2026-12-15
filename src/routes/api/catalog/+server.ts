@@ -22,9 +22,10 @@ export const GET: RequestHandler = async ({ locals, setHeaders }) => {
     groups: memberGroups,
     concerts: accessStore().concertsForProfile(profile),
     scores: scores.map((score) => {
-      const { shareUrl, sourceId: _sourceId, localPath: _localPath, driveFile: _driveFile, ...publicScore } = score;
+      const { shareUrl, sourceId: _sourceId, localPath: _localPath, driveFile: _driveFile, pdfSource, ...publicScore } = score;
       return {
         ...publicScore,
+        ...(pdfSource ? { pdfUrl: `/api/scores/${score.id}/pdf` } : {}),
         groups: (score.groups ?? []).filter((group) => accessibleGroupIds.has(group.id)),
         path: shareUrl ? catalogRelativePath(webDavUrl(shareUrl), score.path) : score.path,
         audioOptions: (score.audioOptions ?? []).map(({ name, url }) => ({

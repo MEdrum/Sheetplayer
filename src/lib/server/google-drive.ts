@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import type { Score } from "$lib/types";
-import { audioExtension, scoreFromDavEntry, sortScores } from "./catalog";
+import { audioExtension, companionPdfKey, scoreFromDavEntry, sortScores } from "./catalog";
 
 const execFileAsync = promisify(execFile);
 const driveId = /^[a-zA-Z0-9_-]+$/;
@@ -57,10 +57,12 @@ export async function fetchDriveCatalog(link: URL, binary: string, timeout: numb
 
   const scores = new Map<string, Score>();
   const recordings: { path: string; id: string }[] = [];
+  const pdfs = new Map<string, { path: string; driveId: string }>();
   for (const entry of entries) {
     const id = listedFileId(entry?.url);
     if (!id || typeof entry.path !== "string") continue;
     const path = entry.path.replace(/[\\\u0000-\u001f\u007f]/g, "_");
+    if (/\.pdf$/i.test(path)) pdfs.set(companionPdfKey(path), { path, driveId: id });
     if (audioExtension.test(path)) recordings.push({ path, id });
     const score = scoreFromDavEntry(path, null, null, sourceId);
     if (!score) continue;
@@ -70,8 +72,10 @@ export async function fetchDriveCatalog(link: URL, binary: string, timeout: numb
   }
   return sortScores([...scores.values()].map((score) => {
     const directory = score.path.slice(0, score.path.lastIndexOf("/") + 1);
+    const pdfSource = pdfs.get(companionPdfKey(score.path));
     return {
       ...score,
+      ...(pdfSource ? { pdfSource } : {}),
       audioOptions: recordings.filter(({ path }) => path.startsWith(directory)).map(({ path, id }) => ({
         name: path.slice(directory.length), url: id
       }))

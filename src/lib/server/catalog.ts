@@ -56,6 +56,11 @@ interface DavPropertyStatus {
   };
 }
 
+export function companionPdfKey(path: string) {
+  const directoryEnd = path.lastIndexOf("/") + 1;
+  return path.slice(0, directoryEnd) + path.slice(directoryEnd).replace(/\.[^.]+$/, "").toLowerCase();
+}
+
 export function scoreFromDavEntry(path: string, modifiedAt: string | null, size: number | null, sourceId?: string): Score | null {
   const name = path.split("/").at(-1) ?? "";
   const format = formats[name.slice(name.lastIndexOf(".")).toLowerCase()];
@@ -171,6 +176,7 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
     const score = scoreFromDavEntry(path, timestamp, Number.isSafeInteger(length) && length >= 0 ? length : null, sourceId);
     if (score) scores.set(path, score);
   }
+  const pdfs = new Map([...files].filter((path) => /\.pdf$/i.test(path)).map((path) => [companionPdfKey(path), path]));
   const audioFiles = [...files].filter((path) => audioExtension.test(path)).sort();
   return sortScores([...scores.values()].map((score) => {
     const audioTracks = teachMeTracks(score, files);
@@ -189,7 +195,8 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
     const audioOptions = [...paths].map((path) => ({
       name: path.startsWith(directory) ? path.slice(directory.length) : path.split("/").at(-1) ?? "", url: path
     }));
-    return { ...score, audioTracks, audioOptions };
+    const pdf = pdfs.get(companionPdfKey(score.path));
+    return { ...score, audioTracks, audioOptions, ...(pdf ? { pdfSource: { path: pdf } } : {}) };
   }));
 }
 

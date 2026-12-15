@@ -1,5 +1,7 @@
 import { RecordingSync, recordingFadeSeconds } from "./recording-sync";
 
+import { compressionMakeup, recordingCompressor } from "./dynamics";
+
 interface Stem {
   media: HTMLAudioElement;
   url: string;
@@ -7,6 +9,7 @@ interface Stem {
   source: MediaElementAudioSourceNode;
   gain: GainNode;
   meter: AnalyserNode;
+  compressor: DynamicsCompressorNode;
   samples: Float32Array<ArrayBuffer>;
   loudness: number;
   sync: RecordingSync;
@@ -20,8 +23,18 @@ export class RecordedVoiceEngine {
   private tracks = new Map<string, Stem>();
   private abort = new AbortController();
   private active = false;
+  private compression = false;
   private lastTick = 0;
   private gains: Record<string, number> = {};
+
+  setCompression(enabled: boolean) {
+    if (enabled === this.compression) return;
+    this.compression = enabled;
+    for (const { meter, compressor, gain } of this.tracks.values()) {
+      meter.disconnect();
+      meter.connect(enabled ? compressor : gain);
+    }
+  }
 
   setGains(gains: Record<string, number>) {
     this.gains = gains;
@@ -80,9 +93,12 @@ export class RecordedVoiceEngine {
     gain.gain.value = 0;
     const meter = context.createAnalyser();
     meter.fftSize = 4096;
-    source.connect(meter).connect(gain).connect(context.destination);
+    const compressor = recordingCompressor(context);
+    compressor.connect(gain);
+    source.connect(meter).connect(this.compression ? compressor : gain);
+    gain.connect(context.destination);
     const stem: Stem = {
-      media, url, advance: NaN, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
+      media, url, advance: NaN, source, gain, meter, compressor, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
       sync: new RecordingSync(), starting: false
     };
     this.tracks.set(voice, stem);
@@ -163,11 +179,22 @@ export class RecordedVoiceEngine {
         if (rms > 0.025) stem.loudness += (rms - stem.loudness) * (rms > stem.loudness ? 0.32 : 0.05);
       }
     }
+    // The score clock can lag native media slightly. Match a new stem to one already playing.
+    let joiningPosition = seconds;
+    if (!forced && [...this.tracks.values()].some((stem) => Number.isNaN(stem.advance))) {
+      for (const [voice, stem] of this.tracks) {
+        if (!(levels[voice] > 0) || stem.media.paused || stem.media.seeking || stem.sync.quiet || stem.level <= 0) continue;
+        const position = stem.media.currentTime - stem.advance / 1000;
+        if (Math.abs(position - seconds) <= 0.35) {
+          joiningPosition = position;
+          break;
+        }
+      }
+    }
     for (const [voice, stem] of this.tracks) {
       const combinedAdvance = advance + (this.offsets[voice] ?? 0);
-      const target = seconds + combinedAdvance / 1000;
+      const target = (Number.isNaN(stem.advance) ? joiningPosition : seconds) + combinedAdvance / 1000;
       const advanceChanged = combinedAdvance !== stem.advance;
-      stem.advance = combinedAdvance;
       const { media } = stem;
       if (!(levels[voice] > 0) || target < 0 || target >= media.duration) {
         if (!media.paused) media.pause();
@@ -175,6 +202,7 @@ export class RecordedVoiceEngine {
         continue;
       }
       if (media.readyState === 0) continue;
+      stem.advance = combinedAdvance;
       // Changing playbackRate repeatedly resets some browsers' pitch stretchers.
       if (media.playbackRate !== speed) media.playbackRate = speed;
       const action = stem.sync.update(now, target - media.currentTime, !media.seeking && media.readyState >= 3,
@@ -207,9 +235,9 @@ export class RecordedVoiceEngine {
     // Reserve peak headroom for the recorded bus and for synthesized parts.
     const headroom = output * 0.48 / (1.5 * count);
     for (const [voice, stem] of this.tracks) {
-      if (stem.sync.quiet) continue;
+      if (Number.isNaN(stem.advance) || stem.sync.quiet) continue;
       const correction = this.gains[stem.url] ?? Math.min(1.5, 0.14 / stem.loudness);
-      const level = (levels[voice] ?? 0) * correction * headroom;
+      const level = (levels[voice] ?? 0) * correction * headroom * (this.compression ? compressionMakeup : 1);
       if (stem.level === level) continue;
       stem.gain.gain.setTargetAtTime(level, context.currentTime, 0.015);
       stem.level = level;
@@ -242,6 +270,7 @@ export class RecordedVoiceEngine {
     stem.media.load();
     stem.source.disconnect();
     stem.meter.disconnect();
+    stem.compressor.disconnect();
     stem.gain.disconnect();
   }
 

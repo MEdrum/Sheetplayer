@@ -15,6 +15,7 @@
   import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
+  import ScorePdf from "$lib/components/ScorePdf.svelte";
   import SingingPreferences from "$lib/components/SingingPreferences.svelte";
   import { invertNotation } from "$lib/client/invert-notation";
   import { shortcutGroups, shortcuts, shortcutFor, shortcutFromEvent, shortcutLabel, type Command, type ShortcutOverrides } from "$lib/client/button-shortcuts";
@@ -133,6 +134,12 @@
   let duration = 0;
   let speed = settings.tempo / 100;
   let zoom = 100;
+  let smoothZoom = 100;
+  let pdfView = false;
+  let smoothFit = true;
+  let smoothFitFrame = 0;
+  let compressRecordings = false;
+  const importedClefs = new WeakMap<model.Staff, { clef: model.Clef; ottava: model.Ottavia }>();
   let pinchStartDistance = 0;
   let pinchStartZoom = 100;
   let followMode: "off" | "regular" | "smooth" = "smooth";
@@ -321,10 +328,8 @@
   }
 
   function audibleLevel(track: model.Track): number {
-    const emphasized = tracks.some((part) => flagEnabled(part, "emphasizedVoices", settings));
     if (isSilenced(track)) return 0;
-    const volume = settings.voiceVolumes[preference(track)] ?? settings.voiceVolumes[trackKey(track)] ?? 1;
-    return emphasized && !flagEnabled(track, "emphasizedVoices", settings) ? volume * 0.18 : volume;
+    return settings.voiceVolumes[preference(track)] ?? settings.voiceVolumes[trackKey(track)] ?? 1;
   }
 
   let recordedLevels: Record<string, number> = {};
@@ -344,9 +349,22 @@
 
   function applyMix() {
     recordedLevels = {};
-    for (const track of tracks) {
-      const mode = sourceFor(track);
-      const volume = audibleLevel(track);
+    const levels = tracks.map((track) => ({
+      track, mode: sourceFor(track), level: audibleLevel(track),
+      focused: flagEnabled(track, "emphasizedVoices", settings)
+    }));
+    const focusing = levels.some(({ mode, level, focused }) => mode !== "muted" && level > 0 && focused);
+    let originalPower = 0;
+    let focusedPower = 0;
+    for (const entry of levels) {
+      if (entry.mode === "muted") continue;
+      originalPower += entry.level ** 2;
+      if (focusing && !entry.focused) entry.level *= 0.55;
+      focusedPower += entry.level ** 2;
+    }
+    const balance = focusedPower > 0 ? Math.sqrt(originalPower / focusedPower) : 1;
+    for (const { track, mode, level } of levels) {
+      const volume = level * balance;
       const synth = mode === "virtual" ? volume : 0;
       if (synthLevels.get(track.index) !== synth) {
         renderer?.changeTrackVolume([track], synth);
@@ -355,6 +373,7 @@
       if (mode === "recorded") recordedLevels[track.index] = volume;
     }
     if (renderer && ready) renderer.masterVolume = outputVolume * 0.45;
+    engine?.setCompression(compressRecordings);
     engine?.setGains(Object.fromEntries(Object.entries(recordingAnalysis).map(([url, analysis]) => [url, analysis.gain])));
     engine?.setOffsets(Object.fromEntries(tracks.map((track) => {
       const url = recordedUrl(track);
@@ -474,6 +493,8 @@
     cancelCountIn();
     restoreEnd = reachedEnd = false;
     followObserver?.disconnect();
+    cancelAnimationFrame(smoothFitFrame);
+    smoothFitFrame = 0;
     cancelAnimationFrame(seekFrame);
     seekFrame = 0;
     revealScrub = false;
@@ -503,6 +524,7 @@
     const controller = new AbortController();
     request = controller;
     selected = score;
+    pdfView = false;
     audioChoices = readScoreSettings("recordings", score.id);
     audioOffsets = readScoreSettings("recording-offsets", score.id);
     uploads = [];
@@ -611,6 +633,7 @@
       followObserver = new ResizeObserver(() => {
         if (controller.signal.aborted) return;
         alignScoreCursors();
+        fitSmoothHeight(api);
         if (followMode === "smooth" && updateFollowOffset() && api.score) {
           api.updateSettings();
           api.render();
@@ -660,6 +683,7 @@
       api.postRenderFinished.on(() => {
         if (!controller.signal.aborted) {
           alignScoreCursors();
+          fitSmoothHeight(api);
           paintStaffHighlights(api);
           paintLoop(api, visibleLoopRange, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
         }
@@ -774,6 +798,7 @@
       setScoreInstruments();
       liveSynthProgram = synthProgram;
       if (score.format === "midi") {
+        normalizeMidiClefs(alphaTab.model);
         for (const track of tracks) for (const staff of track.staves) for (const bar of staff.bars) {
           for (const voice of bar.voices) for (const beat of voice.beats) {
             if (beat.lyrics) beat.lyrics = beat.lyrics.map((line) => typeof line === "string" ? cleanMidiLyric(line) : line);
@@ -918,7 +943,7 @@
     const end = exportRange ? secondsAtTick(api, exportRange.endTick) : scoreEnd;
     setScoreInstruments();
     const mix = {
-      start, end, advance: teachMeAdvance, output: outputVolume, metronome, metronomeSound, synthProgram,
+      start, end, advance: teachMeAdvance, output: outputVolume, metronome, metronomeSound, synthProgram, compressRecordings,
       clicks: metronome && metronomeSound !== "default"
         ? metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })) : [],
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
@@ -1209,7 +1234,7 @@
 
   function updateDisplay() {
     if (!renderer) return;
-    renderer.settings.display.scale = zoom / 100;
+    renderer.settings.display.scale = (followMode === "smooth" && smoothFit ? smoothZoom : zoom) / 100;
     renderer.settings.display.layoutMode = horizontal || followMode === "smooth" ? 1 : 0;
     updateFollowOffset();
     lastFollowMeasure = -1;
@@ -1218,7 +1243,24 @@
     renderer.render();
   }
 
+  function fitSmoothHeight(api: AlphaTabApi) {
+    if (followMode !== "smooth" || !smoothFit || smoothFitFrame) return;
+    smoothFitFrame = requestAnimationFrame(() => {
+      smoothFitFrame = 0;
+      if (api !== renderer || followMode !== "smooth" || !smoothFit) return;
+      const height = scoreHost.querySelector<HTMLElement>(".at-surface")?.offsetHeight ?? 0;
+      const available = scoreHost.clientHeight - 4;
+      if (!height || available <= 0 || (height <= available && available - height < 8)) return;
+      const next = Math.max(10, Math.min(300, Math.floor(smoothZoom * available / height)));
+      if (next === smoothZoom) return;
+      smoothZoom = next;
+      updateDisplay();
+    });
+  }
+
   function changeScoreZoom(direction: number) {
+    if (followMode === "smooth" && smoothFit) zoom = smoothZoom;
+    smoothFit = false;
     zoom = Math.max(10, Math.min(300, zoom + direction * 10));
     updateDisplay();
   }
@@ -1237,7 +1279,7 @@
   function startScorePinch(event: TouchEvent) {
     if (event.touches.length !== 2) return;
     pinchStartDistance = touchDistance(event.touches);
-    pinchStartZoom = zoom;
+    pinchStartZoom = followMode === "smooth" && smoothFit ? smoothZoom : zoom;
   }
 
   function zoomScoreWithPinch(event: TouchEvent) {
@@ -1246,6 +1288,7 @@
     const scaledZoom = pinchStartZoom * touchDistance(event.touches) / pinchStartDistance;
     const nextZoom = Math.max(10, Math.min(300, Math.round(scaledZoom / 5) * 5));
     if (nextZoom === zoom) return;
+    smoothFit = false;
     zoom = nextZoom;
     updateDisplay();
   }
@@ -1267,6 +1310,7 @@
 
     event.preventDefault();
     if (reset) {
+      smoothFit = true;
       zoom = 100;
       updateDisplay();
     } else {
@@ -1341,8 +1385,9 @@
     if (!surface) return;
     surface.querySelector(".singing-part-highlights")?.remove();
     const matching = selectedSingingTracks;
+    const focused = new Set(tracks.filter((track) => flagEnabled(track, "emphasizedVoices", settings)).map(({ index }) => index));
     const dimmed = new Set(tracks.filter(isSilenced).map((track) => track.index));
-    if ((!matching.size && !dimmed.size) || !api.boundsLookup) return;
+    if ((!matching.size && !focused.size && !dimmed.size) || !api.boundsLookup) return;
 
     const layer = document.createElement("div");
     layer.className = "singing-part-highlights";
@@ -1353,7 +1398,7 @@
       const staffLines = firstBar.lineAlignedBounds;
       for (const staff of firstBar.bars) {
         const index = staff.bar.staff.track.index;
-        if (!matching.has(index) && !dimmed.has(index)) continue;
+        if (!matching.has(index) && !focused.has(index) && !dimmed.has(index)) continue;
         const inactive = dimmed.has(index);
         const y = inactive ? staff.visualBounds.y : Math.max(staff.visualBounds.y, staffLines.y);
         const h = inactive ? staff.visualBounds.h
@@ -1361,7 +1406,9 @@
         if (h <= 0) continue;
         const { x, w } = system.realBounds;
         const highlight = document.createElement("div");
-        highlight.className = inactive ? "dimmed-staff" : "singing-part-highlight";
+        highlight.className = inactive ? "dimmed-staff" : [
+          matching.has(index) && "singing-part-highlight", focused.has(index) && "focused-part-highlight"
+        ].filter(Boolean).join(" ");
         Object.assign(highlight.style, {
           left: x + "px", top: y + "px", width: w + "px", height: h + "px"
         });
@@ -1587,10 +1634,41 @@
     assignMidiVoice(track, { ...assignment, division: division ? Number(division) : undefined });
   }
 
+  function normalizeMidiClefs(notation: typeof import("@coderline/alphatab").model) {
+    for (const track of tracks) {
+      const assignment = midiTrackAssignment(track, midiVoiceAssignments);
+      const register = isMidiVocalAssignment(assignment) ? assignment.register : undefined;
+      for (const staff of track.staves) {
+        if (staff.isPercussion || !staff.bars.length) continue;
+        const first = staff.bars[0];
+        let original = importedClefs.get(staff);
+        if (!original) {
+          original = { clef: first.clef, ottava: first.clefOttava };
+          importedClefs.set(staff, original);
+        }
+        const treble = register === "soprano" || register === "mezzo" || register === "alto" || register === "tenor";
+        const clef = treble ? notation.Clef.G2 : register === "bass" ? notation.Clef.F4 : original.clef;
+        const ottava = register === "tenor" ? notation.Ottavia._8vb
+          : treble || register === "bass" ? notation.Ottavia.Regular : original.ottava;
+        for (const bar of staff.bars) {
+          bar.clef = clef;
+          bar.clefOttava = ottava;
+        }
+      }
+    }
+  }
+
   function updateMidiVoiceAssignments() {
     midiVoiceAssignments = Object.fromEntries(Object.entries({ ...sharedMidiVoices, ...personalMidiVoices })
       .filter((entry): entry is [string, MidiTrackAssignment] => entry[1] !== "auto"));
-    if (renderer) paintStaffHighlights(renderer);
+    const api = renderer;
+    if (api && selected?.format === "midi") {
+      void loadNotationEngine().then(({ model }) => {
+        if (api !== renderer) return;
+        normalizeMidiClefs(model);
+        api.render();
+      }).catch(() => undefined);
+    }
   }
 
   async function loadSharedMidiVoices(score: Score, scoreTracks: readonly model.Track[], signal: AbortSignal) {
@@ -2339,7 +2417,7 @@
       if (listening) listening.audio.playbackRate = speed;
       if (renderer && ready) renderer.playbackSpeed = speed;
     }
-    if (playing && Object.keys(selectedStems()).some((voice) => !Object.hasOwn(priorStems, voice))) void updateSource(false);
+    if (playing && Object.entries(selectedStems()).some(([voice, url]) => priorStems[voice] !== url)) void updateSource(false);
     else applyMix();
   }
 
@@ -2437,6 +2515,7 @@
   }
 
   function setFollow() {
+    smoothFit = true;
     sessionStorage.setItem("sheetplayer-follow", followMode);
     updateDisplay();
   }
@@ -2793,6 +2872,7 @@
   }
 
   onMount(() => {
+    compressRecordings = localStorage.getItem("sheetplayer-compress-recordings") === "on";
     const savedClick = localStorage.getItem("sheetplayer-metronome-sound");
     metronomeSound = metronomeSounds.find(({ id }) => id === savedClick)?.id ?? "default";
     const savedProgram = localStorage.getItem("sheetplayer-synth-program");
@@ -2913,6 +2993,11 @@
           <SingingPreferences {groups} {voiceGroups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
             tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
             on:selectionchange={updateSingingSelection} />
+          <label><input type="checkbox" checked={compressRecordings} on:change={(event) => {
+            compressRecordings = event.currentTarget.checked;
+            localStorage.setItem("sheetplayer-compress-recordings", compressRecordings ? "on" : "off");
+            applyMix();
+          }} /> Even out recording volume</label>
           <label><input type="checkbox" checked={backgroundListening} on:change={(event) => setBackgroundListening(event.currentTarget.checked)} /> Background listening</label>
           {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
         </section>
@@ -3228,6 +3313,7 @@
         </div>
       {/if}
       <div class="player-head">
+        <a class="score-home" href="/">← All scores</a>
         <h2 tabindex="-1" bind:this={playerHeading}>{title(selected)}</h2>
         <div class="toolbar">
           <button type="button" aria-haspopup="dialog" disabled={!tracks.length} on:click={() => openAudioManager()}>Score audio</button>
@@ -3256,6 +3342,7 @@
         </form>
       </div>
       <section class="tool-panel toolbar" id="score-view-options" aria-label="Score view" hidden={!viewOpen}>
+        {#if selected.pdfUrl}<button type="button" aria-pressed={pdfView} on:click={() => { pdfView = !pdfView; }}>PDF score</button>{/if}
         <label>Show <select value={notationPart} disabled={!tracks.length} on:change={(event) => showPart(event.currentTarget.value)}>
           <option value="all">All parts</option>
           {#each tracks as track}<option value={String(track.index)}>{displayTrackName(track, midiVoiceAssignments)}</option>{/each}
@@ -3286,12 +3373,15 @@
       {#if scoreError}
         <div class="feedback"><p role="alert">{scoreError}</p><button type="button" data-command="retry-score" on:click={() => selected && loadScore(selected)}>Retry score <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button></div>
       {/if}
-      <div class="score-frame" class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
+      <div class="score-frame" class:pdf-view={pdfView} class:inverted-score={invertScore} class:smooth-follow={followMode === "smooth" && playing}>
         <div class="notation" class:horizontal-notation={horizontal || followMode === "smooth"}
           on:touchstart={startScorePinch} on:touchmove|nonpassive={zoomScoreWithPinch}
           on:touchend={endScorePinch} on:touchcancel={endScorePinch}
-          use:invertNotation={invertScore} bind:this={scoreHost} role="region" aria-label="Sheet music" aria-busy={scoreLoading}></div>
-        {#if followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
+          use:invertNotation={invertScore} bind:this={scoreHost} role="region" aria-label="Sheet music" aria-hidden={pdfView} aria-busy={scoreLoading}></div>
+        {#if pdfView && selected.pdfUrl}
+          {#key selected.id}<ScorePdf url={selected.pdfUrl} measure={currentMeasure} follow={followMode !== "off"} />{/key}
+        {/if}
+        {#if !pdfView && followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
       </div>
       {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}
       <div class="transport-dock">
