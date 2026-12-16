@@ -267,6 +267,7 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 .mixer { display: grid; grid-template-columns: minmax(0, 1fr); gap: .4rem; }
 .mixer[hidden] { display: none; }
 .voice-strips {
+  position: relative; /* Keep the visually hidden source labels inside this scroll container. */
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 6.25rem;

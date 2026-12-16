@@ -694,6 +694,9 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   expect(controlsBounds.y).toBeGreaterThan(faderBounds.y + faderBounds.height);
   expect(sourceBounds.y).toBeGreaterThan(controlsBounds.y);
   const scrollArea = panel.locator(".voice-strips");
+  await scrollArea.evaluate((element) => { element.style.gridAutoColumns = "55vw"; });
+  expect(await panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+  await scrollArea.evaluate((element) => { element.style.removeProperty("grid-auto-columns"); });
   await scrollArea.evaluate((element) => { element.style.width = "120px"; });
   const originalLevel = await fader.inputValue();
   const faderHandle = (await strips.first().locator(".voice-volume").boundingBox())!;
