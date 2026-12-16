@@ -37,6 +37,6 @@ export const DELETE: RequestHandler = ({ cookies, url, setHeaders }) => {
   const groupId = url.searchParams.get("id");
   if (!groupId) return json({ message: "A group ID is required." }, { status: 400 });
   if (!accessStore().deleteGroup(groupId)) return json({ message: "Group not found." }, { status: 404 });
-  void refreshCatalog();
+  void refreshCatalog(true);
   return json({ deleted: true });
 };

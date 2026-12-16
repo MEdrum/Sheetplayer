@@ -56,6 +56,7 @@ interface DavPropertyStatus {
     getlastmodified?: string;
     creationdate?: string;
     getcontentlength?: string | number;
+    getetag?: string;
   };
 }
 
@@ -157,6 +158,7 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
   const responses = multistatus?.response ?? [];
   const entries = Array.isArray(responses) ? responses : [responses];
   const files = new Set<string>();
+  const metadata = new Map<string, NonNullable<Score["shareFiles"]>[string]>();
   const scores = new Map<string, Score>();
   for (const entry of entries) {
     const path = relativePath(entry.href, root);
@@ -167,9 +169,13 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
     files.add(path);
     const modified = prop?.getlastmodified;
     const created = prop?.creationdate;
-    const timestamp = [modified, created].find((date) => typeof date === "string" && Number.isFinite(Date.parse(date))) ?? null;
+    const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
+    const timestamp = date(modified) ?? date(created);
     const length = Number(prop?.getcontentlength);
-    const score = scoreFromDavEntry(path, timestamp, Number.isSafeInteger(length) && length >= 0 ? length : null, sourceId);
+    const size = Number.isSafeInteger(length) && length >= 0 ? length : null;
+    metadata.set(path, { modified: date(modified), created: date(created), size,
+      etag: typeof prop?.getetag === "string" ? prop.getetag : undefined });
+    const score = scoreFromDavEntry(path, timestamp, size, sourceId);
     if (score) scores.set(path, score);
   }
   const pdfs = new Map([...files].filter((path) => /\.pdf$/i.test(path)).map((path) => [companionPdfKey(path), path]));
@@ -192,7 +198,9 @@ export function parseDavResponse(xml: string, root?: URL, mapping: AudioMap = {}
       name: path.startsWith(directory) ? path.slice(directory.length) : path.split("/").at(-1) ?? "", url: path
     }));
     const pdf = pdfs.get(companionPdfKey(score.path));
-    return { ...score, audioTracks, audioOptions, ...(pdf ? { pdfSource: { path: pdf } } : {}) };
+    const shareFiles = Object.fromEntries([score.path, ...paths, ...(pdf ? [pdf] : [])]
+      .map((path) => [path, metadata.get(path)!]));
+    return { ...score, shareFiles, audioTracks, audioOptions, ...(pdf ? { pdfSource: { path: pdf } } : {}) };
   }));
 }
 
@@ -201,7 +209,7 @@ export async function fetchCatalog(shareUrl: string, timeoutMs: number, mapping?
   const response = await fetch(url, {
     method: "PROPFIND",
     headers: { depth: "infinity", "content-type": "application/xml" },
-    body: '<?xml version="1.0"?><propfind xmlns="DAV:"><prop><resourcetype/><getlastmodified/><creationdate/><getcontentlength/></prop></propfind>',
+    body: '<?xml version="1.0"?><propfind xmlns="DAV:"><prop><resourcetype/><getlastmodified/><creationdate/><getcontentlength/><getetag/></prop></propfind>',
     signal: AbortSignal.timeout(timeoutMs)
   });
   if (!response.ok) throw new Error(`Nextcloud returned HTTP ${response.status}.`);

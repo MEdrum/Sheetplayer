@@ -84,7 +84,9 @@ Docker Compose uses a pinned MuseScore Studio converter on ARM64 and x86-64, a h
 
 The bottom of Settings shows the revision baked into the running build. Full Git checkouts use the commit count on the deployment branch. Shallow checkouts and source archives use the tracked `REVISION` file. Update that file in each commit intended for source-only deployment, or have the deployment pipeline supply the full commit count as the numeric `SHEETPLAYER_REVISION` build argument or environment variable.
 
-Google Drive listings, scores, and recordings are cached under `DATA_DIR/google-drive`. The app checks Drive about once a day and keeps serving existing local copies if a refresh fails. Newly discovered files download in the background. Opening a file before that download finishes can trigger its first download on demand. Nextcloud refreshes its catalog every five minutes by default and caches complete recording responses in memory for up to 15 minutes.
+Share listings for Nextcloud and Google Drive are stored on disk and refreshed daily. Use **Settings → Shared files → Refresh shared files** to check immediately. Listed scores, recordings associated with scores, and companion PDFs are warmed in the background if created, changed, or used in the last 92 days. When a listing has no dates, the server uses when it first discovered the file and checks the content hash for changes. A cache miss fetches the file on demand.
+
+Shared MIDI and MuseScore sources are cached as compressed MusicXML with a fingerprint of the original. WAV files are compressed to AAC, and M4A files are arranged for streaming when FFmpeg is available. The **Share cache** section in Admin reports usage and the largest files. An optional limit evicts PDFs first, then recordings, then scores. The limit is off by default.
 
 The server estimates shared timing in the background when a named voice recording is cached. Existing shared offsets take precedence. Docker includes FFmpeg for this step. For a native install, put FFmpeg on `PATH` or set `FFMPEG_BIN`.
 
@@ -96,9 +98,7 @@ For a host installation, run `npm ci && npm run build` and start `node build` wi
 | `FFMPEG_BIN` | `ffmpeg` | Decoder for server-side recording timing |
 | `GDOWN_BIN` | `gdown` | gdown executable for public Google Drive shares |
 | `GOOGLE_DRIVE_TIMEOUT_MS` | `60000` | Time limit per Google Drive listing or download |
-| `GOOGLE_DRIVE_REFRESH_MS` | `86400000` | Time between Google Drive refresh attempts |
 | `NEXTCLOUD_AUDIO_MAP` | Empty | JSON overrides for TeachMe stems |
-| `NEXTCLOUD_POLL_MS` | `300000` | Catalog refresh interval |
 | `NEXTCLOUD_TIMEOUT_MS` | `15000` | Time limit on upstream requests |
 | `MUSESCORE_BIN` | `musescore` | Executable for MSCZ and MIDI conversion to MusicXML |
 | `DATA_DIR` | `./data` | Settings, group access, and score cache |

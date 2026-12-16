@@ -9,6 +9,13 @@
     expiresAt: number | null; revokedAt: number | null;
   };
   type AdminStatus = { authenticated: boolean; linked: boolean; passwordRequired: boolean };
+  type CacheStats = {
+    bytes: number; olderBytes: number; count: number; sizeLimit: number | null;
+    largest: { name: string; kind: string; size: number }[];
+  };
+  const mebibyte = 1024 * 1024;
+  let cacheStats: CacheStats | undefined;
+  let cacheLimit: number | undefined;
   let session: AdminStatus | undefined;
   let password = "";
   let newPassword = "";
@@ -48,18 +55,32 @@
   async function refresh() {
     session = await api<AdminStatus>("/api/admin/session");
     if (session.authenticated) {
-      const [groupResult, invitationResult, shareResult, voiceResult] = await Promise.all([
+      const [groupResult, invitationResult, shareResult, voiceResult, cacheResult] = await Promise.all([
         api<{ groups: Group[] }>("/api/admin/groups"),
         api<{ invitations: Invitation[] }>("/api/admin/invitations"),
         api<{ shares: Share[] }>("/api/admin/shares"),
-        api<{ config: VoiceGroupConfig }>("/api/admin/voice-groups")
+        api<{ config: VoiceGroupConfig }>("/api/admin/voice-groups"),
+        api<CacheStats>("/api/admin/cache")
       ]);
       groups = groupResult.groups;
       invitations = invitationResult.invitations;
       shares = shareResult.shares;
       voiceConfig = voiceResult.config;
+      cacheStats = cacheResult;
+      cacheLimit = cacheResult.sizeLimit === null ? undefined : cacheResult.sizeLimit / mebibyte;
       shareGroups = Object.fromEntries(shares.map((share) => [share.id, share.groups.map((group) => group.id)]));
     }
+  }
+
+  function displaySize(bytes: number) {
+    return bytes < mebibyte ? (bytes / 1024).toFixed(1) + " KiB" : (bytes / mebibyte).toFixed(1) + " MiB";
+  }
+
+  function saveCacheLimit() {
+    void manageAccess(async () => {
+      await api("/api/admin/cache", "PATCH", { sizeLimit: cacheLimit === undefined ? null : cacheLimit * mebibyte });
+      message = "Cache limit saved.";
+    });
   }
 
   async function manageAccess(action: () => Promise<void>) {
@@ -305,6 +326,29 @@
   {/if}
 
   {#if session?.authenticated}
+    {#if cacheStats}
+      <section>
+        <h2>Share cache</h2>
+        <p>{displaySize(cacheStats.bytes)} used by {cacheStats.count} files · {cacheStats.sizeLimit === null ? "No size limit" : displaySize(cacheStats.sizeLimit) + " limit"}</p>
+        {#if cacheStats.olderBytes}
+          <p>Separate caches use {displaySize(cacheStats.olderBytes)} for older Drive copies and score conversions.</p>
+        {/if}
+        <form onsubmit={(event) => { event.preventDefault(); saveCacheLimit(); }}>
+          <label>Size limit (MiB) <input type="number" min="1" step="1" bind:value={cacheLimit} placeholder="Unlimited" /></label>
+          <button type="submit" disabled={busy}>Save cache limit</button>
+        </form>
+        <p>Leave blank for unlimited storage. If a limit is set, PDFs are removed first, then recordings, then scores.</p>
+        <button type="button" disabled={busy} onclick={() => manageAccess(async () => {})}>Refresh cache usage</button>
+        {#if cacheStats.largest.length}
+          <h3>Largest cached files</h3>
+          <ol>
+            {#each cacheStats.largest as file}
+              <li>{file.name} · {file.kind} · {displaySize(file.size)}</li>
+            {/each}
+          </ol>
+        {/if}
+      </section>
+    {/if}
     <section>
       <h2>Admin access</h2>
       <form class="row" onsubmit={(event) => { event.preventDefault(); setPassword(newPassword); }}>

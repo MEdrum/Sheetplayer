@@ -21,11 +21,10 @@ export function audioRange(range: string | null, size: number, headers: Headers)
   return { start, end, status: range ? 206 : 200 };
 }
 
-export async function serveAudioFile(path: string, type: string, request: Request) {
+export async function serveAudioFile(path: string, type: string, request: Request, tag: string) {
   const file = await open(path, "r");
   try {
-    const { size, mtimeMs } = await file.stat();
-    const tag = `"${size}-${mtimeMs}"`;
+    const { size } = await file.stat();
     const headers = new Headers({
       "content-type": type, "cache-control": "private, no-cache",
       "x-content-type-options": "nosniff", "etag": tag

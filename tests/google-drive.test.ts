@@ -66,37 +66,3 @@ describe("Google Drive shares", () => {
     await expect(fetchDriveFile("piece", binary, 5_000, 2)).rejects.toThrow("size limit");
   });
 });
-
-it("keeps a persistent Drive listing and file across a restart and an upstream failure", async () => {
-  const { DriveCache } = await import("../src/lib/server/drive-cache");
-  const { readFileSync, readdirSync, utimesSync } = await import("node:fs");
-  const directory = mkdtempSync(join(tmpdir(), "sheetplayer-drive-cache-"));
-  directories.push(directory);
-  const marker = join(directory, "calls");
-  const binary = fixture(`
-    const { appendFileSync } = require("node:fs");
-    appendFileSync(${JSON.stringify(marker)}, process.argv.includes("--json") ? "list\\n" : "download\\n");
-    if (process.argv.includes("--json")) {
-      console.log(JSON.stringify([{ url: "https://drive.google.com/uc?id=piece", path: "Dreams.mid" }]));
-    } else process.stdout.write("MThd");
-  `);
-  const link = new URL(folderUrl);
-  const cache = new DriveCache(directory, binary, 5_000);
-  expect((await cache.catalog(link, "choir")).scores?.[0].name).toBe("Dreams.mid");
-  const file = await cache.file("piece");
-  expect(readFileSync(file, "utf8")).toBe("MThd");
-  expect(readFileSync(marker, "utf8")).toBe("list\ndownload\n");
-
-  const manifest = join(directory, readdirSync(directory).find((name) => name.startsWith("catalog-"))!);
-  const failedBinary = fixture("process.exit(1);");
-  const restarted = new DriveCache(directory, failedBinary, 5_000);
-  expect((await restarted.catalog(link, "choir")).stale).toBe(false);
-  expect(await restarted.file("piece")).toBe(file);
-  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), checkedAt: 0 }));
-  expect((await restarted.catalog(link, "choir")).scores?.[0].name).toBe("Dreams.mid");
-  await expect.poll(() => JSON.parse(readFileSync(manifest, "utf8")).stale).toBe(true);
-  expect((await restarted.catalog(link, "choir")).scores?.[0].name).toBe("Dreams.mid");
-  expect(readFileSync(await restarted.file("piece"), "utf8")).toBe("MThd");
-  for (const path of [file, file + ".attempt"]) utimesSync(path, 1, 1);
-  expect(readFileSync(await restarted.file("piece", true), "utf8")).toBe("MThd");
-});

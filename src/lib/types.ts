@@ -13,6 +13,7 @@ export interface Score {
   groups?: { id: string; name: string }[];
   sourceId?: string;
   shareUrl?: string;
+  shareFiles?: Record<string, { modified: string | null; created: string | null; size: number | null; etag?: string }>;
   driveFile?: { id: string };
   pdfSource?: { path: string; driveId?: string };
   pdfUrl?: string;

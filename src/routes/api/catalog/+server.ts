@@ -21,7 +21,7 @@ export const GET: RequestHandler = async ({ locals, setHeaders }) => {
     groups: memberGroups,
     concerts: visibleConcerts(profile, scores),
     scores: scores.map((score) => {
-      const { shareUrl, sourceId: _sourceId, localPath: _localPath, driveFile: _driveFile, pdfSource, ...publicScore } = score;
+      const { shareUrl, shareFiles: _shareFiles, sourceId: _sourceId, localPath: _localPath, driveFile: _driveFile, pdfSource, ...publicScore } = score;
       return {
         ...publicScore,
         ...(pdfSource ? { pdfUrl: `/api/scores/${score.id}/pdf` } : {}),

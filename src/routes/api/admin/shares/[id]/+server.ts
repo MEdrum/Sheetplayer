@@ -19,7 +19,7 @@ export const PATCH: RequestHandler = async ({ cookies, params, request, setHeade
     if (!accessStore().updateShareGroups(params.id ?? "", body.groupIds as string[])) {
       return json({ message: "Share not found." }, { status: 404 });
     }
-    void refreshCatalog();
+    void refreshCatalog(true);
     return json({ updated: true });
   } catch (cause) {
     if (cause instanceof Error && cause.message === "Choose one or more existing groups.") {
@@ -33,6 +33,6 @@ export const DELETE: RequestHandler = ({ cookies, params, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
   requireAdmin(cookies);
   if (!accessStore().deleteShare(params.id ?? "")) return json({ message: "Share not found." }, { status: 404 });
-  void refreshCatalog();
+  void refreshCatalog(true);
   return json({ deleted: true });
 };

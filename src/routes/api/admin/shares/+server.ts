@@ -34,7 +34,7 @@ export const POST: RequestHandler = async ({ cookies, request, setHeaders }) => 
     if (url.username || url.password) return json({ message: "Share URLs must not contain credentials." }, { status: 400 });
     if (!googleDriveLink(url)) webDavUrl(body.url);
     const share = accessStore().createShare(body.name, body.url, body.groupIds as string[]);
-    void refreshCatalog();
+    void refreshCatalog(true);
     return json({ share }, { status: 201 });
   } catch (cause) {
     if (cause instanceof Error && (cause.message === "Choose one or more existing groups." ||

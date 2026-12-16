@@ -12,10 +12,10 @@ import { voiceGroupOptions } from "../voice-groups";
 import type { Score } from "../types";
 import { accessStore } from "./access-instance";
 import { audioOptionId } from "./catalog";
-import { cachedRecording, recordingLimit } from "./recording-cache";
 import { getMusicXml } from "./score-cache";
 
 const execute = promisify(execFile);
+const recordingLimit = 32 * 1024 * 1024;
 const running = new Map<string, Promise<void>>();
 const attempted = new Map<string, number>();
 let queue = Promise.resolve();
@@ -50,7 +50,7 @@ async function match(path: string, xml: string, name: string, score: Score, grou
 }
 
 export function queueRecordingTiming(
-  score: Score, name: string, sourceId: string, cached: { path: string } | { key: string },
+  score: Score, name: string, sourceId: string, cached: { path: string } | { load: () => Promise<Buffer | undefined> },
   route = "file-" + audioOptionId(sourceId)
 ): Promise<void> {
   const groups = voiceGroupOptions(accessStore().getVoiceGroupConfig());
@@ -67,13 +67,13 @@ export function queueRecordingTiming(
         path = cached.path;
         if ((await stat(path)).size > recordingLimit) return;
       } else {
-        const recording = cachedRecording(cached.key);
-        if (!recording) return;
+        const recording = await cached.load();
+        if (!recording || recording.length > recordingLimit) return;
         temporary = await mkdtemp(join(tmpdir(), "sheetplayer-timing-"));
         path = join(temporary, "recording");
-        await writeFile(path, recording.bytes, { mode: 0o600 });
+        await writeFile(path, recording, { mode: 0o600 });
       }
-      const result = await match(path, await getMusicXml(score), name, score, groups);
+      const result = await match(path, await getMusicXml(score, false), name, score, groups);
       if (result?.offsetMs != null && result.reliability >= 0.6 && Math.abs(result.offsetMs) <= 10250) {
         accessStore().saveSharedTiming(score.id, recording, result.offsetMs, true);
       }

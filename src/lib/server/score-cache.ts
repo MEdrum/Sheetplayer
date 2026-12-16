@@ -3,10 +3,9 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile 
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { unzipSync, strFromU8 } from "fflate";
+import { unzipSync, strFromU8, strToU8, zipSync } from "fflate";
 import { env } from "$env/dynamic/private";
-import { davFileUrl } from "./catalog";
-import { driveCache } from "./drive-cache-instance";
+import { shareCache, shareFile } from "./share-source";
 import { validateUploadBytes } from "./upload-validation";
 import type { Score } from "$lib/types";
 
@@ -34,33 +33,13 @@ export async function downloadSource(score: Score): Promise<Buffer> {
     if (source.length > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
     return source;
   }
-  const share = score.shareUrl ?? env.NEXTCLOUD_SHARE_URL;
-  if ((score.size ?? 0) > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
-  if (score.driveFile) {
-    return readFile(await driveCache().file(score.driveFile.id));
-  }
-  if (!share) throw new Error("The Nextcloud share is not configured.");
-  const response = await fetch(davFileUrl(share, score.path), {
-    signal: AbortSignal.timeout(Number(env.NEXTCLOUD_TIMEOUT_MS ?? 15000))
-  });
-  if (!response.ok || !response.body) throw new Error(`The score download returned HTTP ${response.status}.`);
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return Buffer.concat(chunks, length);
-      length += value.length;
-      if (length > inputLimit) throw new Error("The score exceeds the 32 MiB download limit.");
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
+  const file = scoreShareFile(score);
+  const source = await file.download();
+  shareCache().touch(file);
+  return source;
 }
 
-async function convertScore(source: Buffer, format: "mscz" | "midi", output: string): Promise<string> {
+async function convertScore(source: Buffer, format: "mscz" | "midi", output?: string): Promise<string> {
   const root = cacheRoot();
   await mkdir(root, { recursive: true });
   const directory = await mkdtemp(join(root, "conversion-"));
@@ -93,7 +72,7 @@ async function convertScore(source: Buffer, format: "mscz" | "midi", output: str
     }
     if ((await stat(temporary)).size > xmlLimit) throw new Error("The converted score exceeds the output size limit.");
     const xml = checkedMusicXml(await readFile(temporary, "utf8"));
-    await rename(temporary, output);
+    if (output) await rename(temporary, output);
     return xml;
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -134,10 +113,36 @@ function getConversion(score: Score, format: "mscz" | "midi"): Promise<string> {
   return result;
 }
 
-export async function getMusicXml(score: Score): Promise<string> {
+export function scoreShareFile(score: Score) {
+  return shareFile(score, "score", score.name, score.path, score.driveFile?.id, async (source) => {
+    if (score.format === "mscz" || score.format === "midi") {
+      const format = score.format;
+      const task = conversionQueue.then(() => convertScore(source, format));
+      conversionQueue = task.then(() => undefined, () => undefined);
+      const xml = await task;
+      const archive = zipSync({
+        mimetype: [strToU8("application/vnd.recordare.musicxml"), { level: 0 }],
+        "META-INF/container.xml": strToU8('<?xml version="1.0"?><container><rootfiles><rootfile full-path="score.musicxml" media-type="application/vnd.recordare.musicxml+xml"/></rootfiles></container>'),
+        "score.musicxml": strToU8(xml)
+      });
+      return { bytes: Buffer.from(archive), type: "application/vnd.recordare.musicxml" };
+    }
+    decodeMusicXml(source, score.format === "musicxml");
+    return { bytes: source, type: score.format === "musicxml" ? "application/vnd.recordare.musicxml+xml" : "application/vnd.recordare.musicxml" };
+  });
+}
+
+export async function getMusicXml(score: Score, trackUsage = true): Promise<string> {
+  if (!score.localPath) {
+    const cached = await shareCache().get(scoreShareFile(score), trackUsage);
+    return decodeMusicXml(cached.bytes, cached.type.endsWith("+xml"));
+  }
   if (score.format === "mscz" || score.format === "midi") return getConversion(score, score.format);
-  const source = await downloadSource(score);
-  if (score.format === "musicxml") return checkedMusicXml(source.toString("utf8"));
+  return decodeMusicXml(await downloadSource(score), score.format === "musicxml");
+}
+
+function decodeMusicXml(source: Buffer, plain: boolean) {
+  if (plain) return checkedMusicXml(source.toString("utf8"));
   let expanded = 0;
   const archive = unzipSync(source, {
     filter: ({ name, originalSize }) => {

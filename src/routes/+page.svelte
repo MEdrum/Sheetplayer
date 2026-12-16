@@ -50,6 +50,8 @@
   let concerts: Concert[] = [];
   let query = "";
   let catalogLoading = true;
+  let sharesRefreshing = false;
+  let shareRefreshMessage = "";
   let catalogError = "";
   let uploadOpen = false;
   let uploadInput: HTMLInputElement;
@@ -449,13 +451,38 @@
       catalogError = result.error ?? "";
       if (restoreSelection) {
         const updated = scores.find((score) => score.id === selected?.id);
-        if (selected && updated) selected.groups = updated.groups;
+        if (selected && updated) {
+          selected.groups = updated.groups;
+          selected.audioOptions = updated.audioOptions;
+          selected.audioTracks = updated.audioTracks;
+          if (!updated.pdfUrl) pdfView = false;
+          selected.pdfUrl = updated.pdfUrl;
+          selected = selected;
+        }
         restoreScore(true);
       }
     } catch (error) {
       catalogError = error instanceof Error ? error.message : "The catalog is unavailable.";
     } finally {
       catalogLoading = false;
+    }
+  }
+
+  async function refreshSharedFiles() {
+    sharesRefreshing = true;
+    shareRefreshMessage = "";
+    try {
+      const response = await fetch("/api/catalog/refresh", { method: "POST" });
+      if (!response.ok) throw new Error("Could not refresh shared files. Try again.");
+      const result = await response.json();
+      await loadCatalog(true);
+      shareRefreshMessage = result.error ?? (result.started
+        ? "Share lists refreshed. Files are updated in the background."
+        : "The shares were refreshed recently. Try again in a minute.");
+    } catch (error) {
+      shareRefreshMessage = error instanceof Error ? error.message : "Could not refresh shared files.";
+    } finally {
+      sharesRefreshing = false;
     }
   }
 
@@ -3333,6 +3360,13 @@
           uploadGroups = uploadGroups.filter((id) => groups.some((group) => group.id === id));
           await loadCatalog(true);
         }} />
+        <section class="settings-group" aria-labelledby="settings-shared-files">
+          <h3 id="settings-shared-files">Shared files</h3>
+          <button type="button" disabled={sharesRefreshing} on:click={refreshSharedFiles}>
+            {sharesRefreshing ? "Refreshing shares…" : "Refresh shared files"}
+          </button>
+          {#if shareRefreshMessage}<p role="status">{shareRefreshMessage}</p>{/if}
+        </section>
         <section class="settings-group pairing" aria-labelledby="settings-sync">
           <h3 id="settings-sync" tabindex="-1">Sync settings</h3>
           <button type="button" data-command="pair" disabled={pairingBusy} on:click={() => pair("issue")}>Generate pairing code <ShortcutBadge binding={shortcutFor("pair", overrides)} /></button>
