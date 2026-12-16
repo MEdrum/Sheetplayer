@@ -1633,7 +1633,7 @@ test("opts a recording into time warp and keeps its original offset", async ({ p
   await toggle.click();
   await prepared;
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(player).toHaveAttribute("src", /\?warp=1$/);
+  await expect(player).toHaveAttribute("src", /\?warp=1&warpRender=2$/);
   await expect(offset).toHaveValue("0");
   await page.reload();
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
@@ -1642,6 +1642,15 @@ test("opts a recording into time warp and keeps its original offset", async ({ p
   await toggle.click();
   await expect(player).toHaveAttribute("src", /\/audio\/alto$/);
   await expect(offset).toHaveValue("0");
+
+  await page.evaluate(() => localStorage.setItem("sheetplayer-warped-recordings:warmup",
+    JSON.stringify({ "/api/scores/warmup/audio/alto": true })));
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await scoreAudio.click();
+  await expect(player).toHaveAttribute("src", /\?warp=1$/);
+  await recording.getByRole("button", { name: "Prepare time warp again" }).click();
+  await expect(player).toHaveAttribute("src", /\?warp=1&warpRender=2$/);
 });
 
 test("shows a quiet right-channel recording in the timing editor", async ({ page }) => {

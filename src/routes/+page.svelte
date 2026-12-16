@@ -122,7 +122,7 @@
   let audioDialog: HTMLDialogElement;
   let recordingPart = 0;
   let recordingAssignments: Record<string, number[]> = {};
-  let warpedRecordings: Record<string, boolean> = {};
+  let warpedRecordings: Record<string, boolean | number> = {};
   let warpBusy: string | null = null;
   let deferredAdvances = new Map<string, number>();
   let recordingAnalysis: Record<string, { gain: number; advance?: number; timingChecked: boolean; features?: string; timing?: AlignmentResult }> = {};
@@ -2317,7 +2317,7 @@
   }
 
   function canUseRecording(url: string, usage = settings.recordingUsage, offsets = audioOffsets, analysis = recordingAnalysis, shared = sharedTiming.recordings, warped = warpedRecordings) {
-    return usage[url] ?? sharedRecordingUsage[url] ?? (warped[url] || Number.isFinite(knownRecordingOffset(url, offsets, analysis, shared)));
+    return usage[url] ?? sharedRecordingUsage[url] ?? (Boolean(warped[url]) || Number.isFinite(knownRecordingOffset(url, offsets, analysis, shared)));
   }
 
   function warpUrl(url: string) {
@@ -2325,14 +2325,14 @@
   }
 
   function playbackRecordingUrl(url: string, warped = warpedRecordings) {
-    return warped[url] ? warpUrl(url) : url;
+    return warped[url] ? warpUrl(url) + (warped[url] === 2 ? "&warpRender=2" : "") : url;
   }
 
-  async function toggleRecordingWarp(url: string) {
+  async function toggleRecordingWarp(url: string, rebuild = false) {
     const score = selected;
     const signal = request?.signal;
     if (!score || !signal || warpBusy) return;
-    const enable = !warpedRecordings[url];
+    const enable = rebuild || !warpedRecordings[url];
     alignmentMessage = "";
     warpBusy = url;
     try {
@@ -2344,7 +2344,7 @@
         }
       }
       if (signal.aborted || selected !== score) return;
-      warpedRecordings = { ...warpedRecordings, [url]: enable };
+      warpedRecordings = { ...warpedRecordings, [url]: enable ? 2 : false };
       localStorage.setItem("sheetplayer-warped-recordings:" + score.id, JSON.stringify(warpedRecordings));
       unavailableRecordings = new Set([...unavailableRecordings].filter((key) => !key.endsWith(":" + url)));
       await tick();
@@ -3521,7 +3521,10 @@
                     on:click={() => { if (recording.ownedId && confirm("Remove " + recording.name + "?")) void removeRecording(recording.ownedId); }}>Remove upload</button>
                 {/if}
               </div>
-              {#if warpedRecordings[recording.url]}<p class="muted">Using time-warped audio on this device. The original and its offset are preserved.</p>{/if}
+              {#if warpedRecordings[recording.url]}
+                <p class="muted">Using time-warped audio on this device. The original and its offset are preserved.</p>
+                <button type="button" disabled={!ready || warpBusy !== null} on:click={() => toggleRecordingWarp(recording.url, true)}>Prepare time warp again</button>
+              {/if}
               {#if usable && !parts.length}<p class="muted">Select a voice to show this recording in its mixer menu.</p>{/if}
               {#if analysisBusy[recording.url]}
                 <p class="muted" role="status">Analyzing recording…</p>
