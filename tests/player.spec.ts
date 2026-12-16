@@ -10,6 +10,9 @@ async function catalog(page: Page, stems = false, recordingName?: string) {
       audioTracks: stems ? { alto: "/api/scores/warmup/audio/alto" } : {},
       audioOptions: recordingName ? [{ name: recordingName, url: "/api/scores/warmup/audio/alto" }] : undefined }], error: null }
   }));
+  if (stems) await page.route("**/api/scores/warmup/timing", (route) => route.fulfill({ json: {
+    scoreAdvance: null, recordings: { "/api/scores/warmup/audio/alto": 0 }
+  } }));
   await page.route("**/api/scores/warmup/musicxml", (route) => route.fulfill({ contentType: "application/xml", body: xml }));
 }
 
@@ -1383,9 +1386,9 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   const part = page.locator(".voice-strip").filter({ has: page.getByRole("button", { name: "Edit track 2: Alto" }) });
   const choice = part.getByRole("combobox", { name: "Alto audio source", exact: true });
-  await expect(choice.locator("option")).toHaveText(["Default", "Synthesized", "Rehearsal/Alto.wav", "Rehearsal/Alt langsam.wav", "Upload audio…"]);
+  await expect(choice.locator("option")).toHaveText(["Default", "Synthesized", "Rehearsal/Alto.wav", "Upload audio…"]);
   await expect(page.getByRole("combobox", { name: "Soprano audio source" }).locator("option"))
-    .toHaveText(["Default", "Synthesized", "Rehearsal/Sopran.wav", "Upload audio…"]);
+    .toHaveText(["Default", "Synthesized", "Upload audio…"]);
   await expect(part.getByText("Timing", { exact: true })).toHaveCount(0);
   const mixer = page.getByRole("region", { name: "Voice mixer" });
   const output = mixer.locator(".output-strip");
@@ -1414,11 +1417,17 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   await alto.getByLabel("Advance (ms)").blur();
   await timingSaved;
   expect(savedTiming.recordings["/api/scores/warmup/audio/file-1"]).toBe(125);
-  await expect(alternate.getByLabel("Advance (ms)")).toHaveValue("0");
+  await expect(alternate.getByLabel("Advance (ms)")).toHaveValue("");
+  await expect(alternate.getByRole("button", { name: "Use as track audio" })).toHaveAttribute("aria-pressed", "false");
+  await alternate.getByLabel("Advance (ms)").fill("0");
+  await alternate.getByLabel("Advance (ms)").blur();
+  await expect(alternate.getByRole("button", { name: "Use as track audio" })).toHaveAttribute("aria-pressed", "true");
   await expect(alto.getByLabel("Advance (ms)")).toHaveValue("125");
-  await dialog.getByRole("region", { name: "Rehearsal/Sopran.wav" }).getByRole("button", { name: "Alto", exact: true }).click();
+  const soprano = dialog.getByRole("region", { name: "Rehearsal/Sopran.wav" });
+  await soprano.getByRole("button", { name: "Alto", exact: true }).click();
+  await soprano.getByRole("button", { name: "Use as track audio" }).click();
   await dialog.getByRole("button", { name: "Done" }).click();
-  await expect(choice.locator("option")).toContainText(["Rehearsal/Sopran.wav"]);
+  await expect(choice.locator("option")).toContainText(["Rehearsal/Alt langsam.wav", "Rehearsal/Sopran.wav"]);
   await choice.selectOption({ label: "Upload audio…" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("combobox", { name: "Voice" })).toHaveValue("1");
@@ -1426,9 +1435,10 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   const request = page.waitForRequest((request) => request.method() === "PUT" && request.url().includes("shared=true"));
   await page.getByLabel("Audio file").setInputFiles({ name: "Live.wav", mimeType: "audio/wav", buffer: Buffer.from("RIFF") });
   await request;
-  await expect(dialog.getByRole("region", { name: "Live.wav (shared)" })).toBeVisible();
+  const uploaded = dialog.getByRole("region", { name: "Live.wav (shared)" });
+  await expect(uploaded.getByRole("button", { name: "Use as track audio" })).toHaveAttribute("aria-pressed", "false");
   await dialog.getByRole("button", { name: "Done" }).click();
-  await expect(choice).toHaveValue("/api/scores/warmup/recordings?audio=user-recording");
+  await expect(choice.getByRole("option", { name: "Live.wav (shared)" })).toHaveCount(0);
 });
 
 test("filters score search by concert and puts management in Settings", async ({ page }) => {
@@ -1516,6 +1526,7 @@ test("preloads selected audio when the score opens and starts without waiting fo
 
 test("estimates and displays a score recording offset using note timing", async ({ page }) => {
   await catalog(page, true, "Alto.wav");
+  await page.route("**/api/scores/warmup/timing", (route) => route.fulfill({ json: { scoreAdvance: null, recordings: {} } }));
   const audio = toneWave(8);
   audio.fill(0, 44);
   const rate = audio.readUInt32LE(24);

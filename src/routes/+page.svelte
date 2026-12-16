@@ -96,6 +96,7 @@
   let unavailableRecordings = new Set<string>();
   let audioChoices: Record<number, string> = {};
   let audioOffsets: Record<string, number> = {};
+  let recordingUsage: Record<string, boolean> = {};
   let uploads: { part: number; id: string; name: string; shared: boolean; owned: boolean }[] = [];
   let audioWorking = false;
   let alignmentMessage = "";
@@ -252,7 +253,11 @@
     return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
   })();
   $: managedRecordings = scoreRecordings(selected, uploads);
-  $: hasStems = tracks.some((track) => recordingOptions(track, selected, uploads, midiVoiceAssignments, recordingAssignments).length > 0);
+  $: usableRecordings = new Set(managedRecordings.filter(({ url }) =>
+    canUseRecording(url, recordingUsage, audioOffsets, recordingAnalysis, sharedTiming.recordings)).map(({ url }) => url));
+  $: hasStems = tracks.some((track) => sourceRecordingOptions(
+    track, selected, uploads, midiVoiceAssignments, recordingAssignments, usableRecordings
+  ).length > 0);
 
   const title = (score: Score) => score.name.replace(/\.[^.]+$/, "");
   const trackKey = (track: model.Track) => voiceId(track.name, track.index, voiceGroups);
@@ -532,6 +537,7 @@
     pdfView = false;
     audioChoices = readScoreSettings("recordings", score.id);
     audioOffsets = readScoreSettings("recording-offsets", score.id);
+    recordingUsage = readScoreSettings("recording-usage", score.id);
     uploads = [];
     audioWorking = false;
     alignmentMessage = "";
@@ -2147,11 +2153,35 @@
     return "/api/scores/" + scoreId + "/recordings?audio=" + id;
   }
 
-  function recordedUrl(track: model.Track, choices = audioChoices, score = selected, personal = uploads, assignments = midiVoiceAssignments, overrides = recordingAssignments) {
-    const options = recordingOptions(track, score, personal, assignments, overrides);
+  function knownRecordingOffset(url: string, offsets = audioOffsets, analysis = recordingAnalysis, shared = sharedTiming.recordings) {
+    return shared[url] ?? offsets[url] ??
+      Object.entries(offsets).find(([key]) => key.endsWith(":" + url))?.[1] ?? analysis[url]?.advance;
+  }
+
+  function canUseRecording(url: string, usage = recordingUsage, offsets = audioOffsets, analysis = recordingAnalysis, shared = sharedTiming.recordings) {
+    return usage[url] ?? Number.isFinite(knownRecordingOffset(url, offsets, analysis, shared));
+  }
+
+  function sourceRecordingOptions(track: model.Track, score = selected, personal = uploads,
+      assignments = midiVoiceAssignments, overrides = recordingAssignments, allowed?: Set<string>) {
+    return recordingOptions(track, score, personal, assignments, overrides)
+      .filter(({ url }) => allowed?.has(url) ?? canUseRecording(url));
+  }
+
+  function setRecordingUsage(url: string, enabled: boolean) {
+    if (!selected) return;
+    recordingUsage = { ...recordingUsage, [url]: enabled };
+    localStorage.setItem("sheetplayer-recording-usage:" + selected.id, JSON.stringify(recordingUsage));
+    void updateSource(false);
+  }
+
+  function recordedUrl(track: model.Track, choices = audioChoices, score = selected, personal = uploads,
+      assignments = midiVoiceAssignments, overrides = recordingAssignments, allowed?: Set<string>) {
+    const options = sourceRecordingOptions(track, score, personal, assignments, overrides, allowed);
+    const chosen = choices[track.index];
+    if (chosen) return options.find(({ url }) => url === chosen)?.url;
     const preferred = score?.audioTracks?.[trackKey(track)];
-    return options.find(({ url }) => url === choices[track.index])?.url ??
-      options.find(({ url }) => url === preferred)?.url ?? (options.length === 1 ? options[0].url : undefined);
+    return options.find(({ url }) => url === preferred)?.url ?? (options.length === 1 ? options[0].url : undefined);
   }
 
   async function changeTrackSource(track: model.Track, value: string) {
@@ -2187,10 +2217,11 @@
   }
 
   function applySharedTiming(timing: SharedScoreTiming) {
+    const previous = selectedStems();
     sharedTiming = timing;
     pendingSharedTiming = null;
     teachMeAdvance = timing.scoreAdvance ?? localScoreAdvance;
-    applyMix();
+    updateRecordingSources(previous);
   }
 
   function receiveSharedTiming(timing: SharedScoreTiming) {
@@ -2283,9 +2314,10 @@
       saveSharedTiming(url, advance);
       return;
     }
+    const previous = selectedStems();
     audioOffsets = { ...audioOffsets, [url]: advance };
     localStorage.setItem("sheetplayer-recording-offsets:" + selected.id, JSON.stringify(audioOffsets));
-    applyMix();
+    updateRecordingSources(previous);
   }
 
   async function chooseRecording(track: model.Track, url: string) {
@@ -2314,7 +2346,7 @@
       if (!response.ok) throw new Error(result.message ?? "The recording could not be uploaded.");
       if (selected === score) {
         uploads = [...uploads, result];
-        void chooseRecording(track, recordingUrl(score.id, result.id));
+        void analyzeRecording(recordingUrl(score.id, result.id));
       }
     } catch (error) {
       if (selected === score) alignmentMessage = error instanceof Error ? error.message : "The recording could not be uploaded.";
@@ -2392,7 +2424,8 @@
         signal.throwIfAborted();
         if (recordingReference(url, force).join(",") !== features) return;
         const advance = timing?.offsetMs == null ? undefined : timing.offsetMs - teachMeAdvance;
-        if (playing && !backgroundListening && !deferredAdvances.has(url)) {
+        const previous = selectedStems();
+        if (playing && !backgroundListening && Object.values(previous).includes(url) && !deferredAdvances.has(url)) {
           deferredAdvances.set(url, recordingAnalysis[url]?.advance ?? 0);
         }
         recordingAnalysis = { ...recordingAnalysis, [url]: {
@@ -2402,7 +2435,7 @@
         if (!force || references.join(",") === recordingReference(url, false).join(",")) {
           shareAutomaticOffset(url, references, timing ?? undefined);
         }
-        applyMix();
+        updateRecordingSources(previous);
       } catch {
         if (force && !signal.aborted) alignmentMessage = "The recording could not be analyzed.";
       }
@@ -2424,10 +2457,11 @@
     }
   }
 
-  async function analyzeScoreRecordings(force = true) {
+  async function analyzeScoreRecordings(force = true, unknownOnly = false) {
     const signal = request?.signal;
     for (const { url } of managedRecordings) {
       if (signal?.aborted) break;
+      if (unknownOnly && (canUseRecording(url) || recordingUsage[url] === false)) continue;
       await analyzeRecording(url, force);
     }
   }
@@ -2435,6 +2469,12 @@
   function setTeachMeTiming(milliseconds: number) {
     if (!selected || !Number.isFinite(milliseconds)) return;
     saveSharedTiming("", Math.round(Math.max(-250, Math.min(250, milliseconds))));
+  }
+
+  function updateRecordingSources(previous: Record<string, string>) {
+    const next = selectedStems();
+    if (Object.entries(next).some(([track, url]) => previous[track] !== url)) void updateSource(false);
+    else applyMix();
   }
 
   async function updateSource(persist = true) {
@@ -2594,6 +2634,7 @@
       scoreHost.style.setProperty("--mixer-scroll-space", `${Math.ceil(panelHeight + 16)}px`);
       scoreHost.scrollTop = mixerHasOpenPosition ? mixerScrollOpenY : mixerScrollClosedY;
       mixerHasOpenPosition = true;
+      void analyzeScoreRecordings(false, true);
       return;
     }
     mixerScrollOpenY = scoreHost.scrollTop;
@@ -3108,7 +3149,7 @@
           <h3>Recordings</h3>
           <button type="button" disabled={!ready || Object.values(analysisBusy).some(Boolean)} on:click={() => analyzeScoreRecordings()}>Analyze all</button>
         </div>
-        <p class="muted">Volume is balanced automatically. Positive advance plays a recording earlier. Score timing and timing for shared recordings are shared. Voice assignments and private recording timing are saved on this device. Shared changes take effect on the next play if a score is already playing.</p>
+        <p class="muted">Volume is balanced automatically. Positive advance plays a recording earlier. Score timing and timing for shared recordings are shared. Recordings without a known offset stay out of the mixer unless you enable them here. Voice assignments, mixer availability, and private recording timing are saved on this device. Shared changes take effect on the next play if a score is already playing.</p>
         <label class="score-audio-advance">Score advance (ms)
           <input type="number" min="-250" max="250" step="5" value={teachMeAdvance}
             on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} />
@@ -3117,7 +3158,8 @@
           {#each managedRecordings as recording (recording.url)}
             {@const parts = recordingParts(recording.url, tracks, recordingAssignments, selected, uploads, midiVoiceAssignments)}
             {@const reference = tracks.find(({ index }) => index === parts[0])}
-            {@const recordingOffset = reference ? trackOffset(reference, recording.url, audioOffsets, recordingAnalysis, undefined, sharedTiming.recordings) : sharedTiming.recordings[recording.url] ?? audioOffsets[recording.url] ?? recordingAnalysis[recording.url]?.advance ?? 0}
+            {@const recordingOffset = knownRecordingOffset(recording.url, audioOffsets, recordingAnalysis, sharedTiming.recordings)}
+            {@const usable = usableRecordings.has(recording.url)}
             {@const analysis = recordingAnalysis[recording.url]}
             <section class="score-recording" aria-label={recording.name}>
               <h4>{recording.name}</h4>
@@ -3133,8 +3175,9 @@
                 </div>
               </fieldset>
               <div class="toolbar">
-                <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" value={recordingOffset}
+                <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" placeholder="Unknown" value={recordingOffset ?? ""}
                   on:change={(event) => setRecordingOffset(recording.url, event.currentTarget.valueAsNumber)} /></label>
+                <button type="button" aria-pressed={usable} on:click={() => setRecordingUsage(recording.url, !usable)}>Use as track audio</button>
                 <button type="button" disabled={!ready || analysisBusy[recording.url]}
                   on:click={() => analyzeRecording(recording.url, true)}>Analyze</button>
                 {#if recording.ownedId}
@@ -3502,8 +3545,8 @@
               {#each tracks as track (track.index)}
                 {@const name = displayTrackName(track, midiVoiceAssignments)}
                 {@const key = preference(track)}
-                {@const options = recordingOptions(track, selected, uploads, midiVoiceAssignments, recordingAssignments)}
-                {@const url = recordedUrl(track, audioChoices, selected, uploads, midiVoiceAssignments, recordingAssignments)}
+                {@const options = sourceRecordingOptions(track, selected, uploads, midiVoiceAssignments, recordingAssignments, usableRecordings)}
+                {@const url = recordedUrl(track, audioChoices, selected, uploads, midiVoiceAssignments, recordingAssignments, usableRecordings)}
                 {@const sourceChoice = settings.voiceMixes[key] === "recorded"
                   ? (url && transpose === 0 && !unavailableRecordings.has(track.index + ":" + url) ? url : "virtual") : settings.voiceMixes[key] ?? "default"}
                 <div class="voice-strip">
