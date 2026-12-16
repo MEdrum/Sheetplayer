@@ -1,7 +1,7 @@
 import type { AlphaTabApi, synth } from "@coderline/alphatab";
 
 import { clickSamples, type MetronomeSound } from "./playback-sounds";
-import { compressionMakeup, recordingCompressor } from "./dynamics";
+import { levelPlaybackSamples } from "./dynamics";
 import { recordingGain } from "./recording-gain";
 
 const sampleRate = 22050;
@@ -63,7 +63,7 @@ interface ListeningMix {
   advance: number;
   output: number;
   metronome: boolean;
-  compressRecordings?: boolean;
+  levelVolume?: boolean;
   metronomeSound?: MetronomeSound;
   clicks?: { time: number; accent: boolean }[];
   tracks: Map<number, number>;
@@ -125,27 +125,19 @@ export async function renderListeningMix(
       signal.throwIfAborted();
       const response = await fetch(stem.url, { signal });
       if (!response.ok) throw new Error("A TeachMe track could not be loaded for background listening.");
-      let audio = await decoder.decodeAudioData(await response.arrayBuffer());
+      const audio = await decoder.decodeAudioData(await response.arrayBuffer());
       signal.throwIfAborted();
       const normalization = recordingGain(audio);
-      if (mix.compressRecordings) {
-        const context = new OfflineAudioContext(audio.numberOfChannels, audio.length, sampleRate);
-        const source = context.createBufferSource();
-        source.buffer = audio;
-        source.connect(recordingCompressor(context)).connect(context.destination);
-        source.start();
-        audio = await context.startRendering();
-        signal.throwIfAborted();
-      }
       const left = audio.getChannelData(0);
       const right = audio.numberOfChannels > 1 ? audio.getChannelData(1) : left;
-      const gain = stem.level * normalization * 0.48 / (1.5 * mix.stems.length) *
-        (mix.compressRecordings ? compressionMakeup : 1);
+      const gain = stem.level * normalization * 0.48 / (1.5 * mix.stems.length);
       for (let i = Math.max(0, -start); i < Math.min(length, left.length - start); i++) {
         samples[i] += (left[i + start] + right[i + start]) / 2 * gain;
       }
     }
   }
   signal.throwIfAborted();
-  return encodeWave(samples, mix.output);
+  const output = mix.levelVolume ? await levelPlaybackSamples(samples, sampleRate) : samples;
+  signal.throwIfAborted();
+  return encodeWave(output, mix.output);
 }

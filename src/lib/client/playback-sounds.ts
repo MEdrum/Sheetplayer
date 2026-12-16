@@ -30,7 +30,7 @@ export function clickSamples(sound: Exclude<MetronomeSound, "default">, accent: 
 }
 
 export function scheduleClick(
-  context: AudioContext, samples: Float32Array<ArrayBuffer>, volume: number, when = context.currentTime
+  context: AudioContext, samples: Float32Array<ArrayBuffer>, volume: number, when = context.currentTime, destination: AudioNode = context.destination
 ) {
   const buffer = context.createBuffer(1, samples.length, context.sampleRate);
   buffer.copyToChannel(samples, 0);
@@ -38,7 +38,7 @@ export function scheduleClick(
   const gain = context.createGain();
   source.buffer = buffer;
   gain.gain.value = volume;
-  source.connect(gain).connect(context.destination);
+  source.connect(gain).connect(destination);
   source.onended = () => { source.disconnect(); gain.disconnect(); };
   source.start(when);
 }

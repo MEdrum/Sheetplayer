@@ -808,7 +808,7 @@ test("plays only simultaneous entries across split singing registers", async ({ 
 });
 
 test("starts TeachMe at the selected score position and rate", async ({ page }) => {
-  await catalog(page, true);
+  await catalog(page, true, "Alt.wav");
   const wave = toneWave(6);
   await page.route("**/api/scores/warmup/audio/alto", (route) => {
     const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? "");
@@ -824,7 +824,15 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
     let rate = 0;
     let nextGain = false;
     let stemGain: GainNode | undefined;
-    Object.defineProperty(globalThis, "teachMeGain", { value: () => stemGain?.gain.value ?? 0 });
+    let outputGain: GainNode | undefined;
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (...args: [AudioNode | AudioParam, number?, number?]) {
+      if (this instanceof GainNode && args[0] instanceof AudioDestinationNode) outputGain = this;
+      return Reflect.apply(connect, this, args);
+    };
+    Object.defineProperty(globalThis, "teachMeGain", {
+      value: () => (stemGain?.gain.value ?? 0) * (outputGain?.gain.value ?? 1)
+    });
     const makeGain = AudioContext.prototype.createGain;
     AudioContext.prototype.createGain = function () {
       const gain = makeGain.call(this);
@@ -873,7 +881,7 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   await expect(play).toBeEnabled({ timeout: 16000 });
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   await page.getByRole("button", { name: "Solo Alt" }).click();
-  await page.getByLabel("Alt audio source").selectOption({ label: "TeachMe" });
+  await page.getByLabel("Alt audio source").selectOption({ label: "Alt.wav" });
   await page.getByLabel("Speed").selectOption({ label: "75%" });
   await expect(page.getByLabel("Speed")).toHaveValue("0.75");
   await page.getByRole("button", { name: "Score view", exact: true }).click();
@@ -891,7 +899,7 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   expect(event.offset).toBeGreaterThanOrEqual(1.95);
   expect(event.offset).toBeLessThan(2.35);
   const gain = () => page.evaluate(() => (globalThis as unknown as { teachMeGain: () => number }).teachMeGain());
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("sheetplayer-recording-analysis-v5:warmup"))).toContain("/audio/alto");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("sheetplayer-recording-analysis-v6:warmup"))).toContain("/audio/alto");
   await expect.poll(gain).toBeGreaterThan(0.1);
   const level = await gain();
   await page.getByRole("slider", { name: "Alt volume" }).fill("0.5");
@@ -1381,8 +1389,8 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   await expect(part.getByText("Timing", { exact: true })).toHaveCount(0);
   const mixer = page.getByRole("region", { name: "Voice mixer" });
   const output = mixer.locator(".output-strip");
-  const leveling = output.getByRole("button", { name: "Even out recording volume" });
-  await expect(leveling).toHaveText("Even out recording volume");
+  const leveling = output.getByRole("button", { name: "Even out volume" });
+  await expect(leveling).toHaveText("Even out volume");
   const outputFader = output.getByRole("slider", { name: "Output volume" });
   const faderBox = (await outputFader.boundingBox())!;
   expect((await leveling.boundingBox())!.y).toBeGreaterThanOrEqual(faderBox.y + faderBox.height);
@@ -1535,8 +1543,17 @@ test("estimates and displays a score recording offset using note timing", async 
 test("uses the chosen instrument and metronome sound during playback", async ({ page }) => {
   await catalog(page);
   await page.addInitScript(() => {
-    const sound = { programs: [] as number[], clicks: 0 };
+    const sound = { programs: [] as number[], clicks: 0, synthInMix: false };
     Object.assign(window, { rehearsalSound: sound });
+    const inputs = new WeakSet<AudioNode>();
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (...args: [AudioNode | AudioParam, number?, number?]) {
+      const destination: unknown = args[0];
+      if (destination instanceof DynamicsCompressorNode) inputs.add(this);
+      if (destination instanceof AudioNode && inputs.has(destination) &&
+          (this instanceof AudioWorkletNode || this instanceof ScriptProcessorNode)) sound.synthInMix = true;
+      return Reflect.apply(connect, this, args);
+    };
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, transfer) {
       if (message.cmd === "alphaSynth.loadMidi" && message.midi instanceof Float64Array) {
@@ -1563,15 +1580,20 @@ test("uses the chosen instrument and metronome sound during playback", async ({ 
   await page.getByLabel("Metronome sound").selectOption("wood");
   await page.getByLabel("Synthesized sound").selectOption("73");
   await settings.click();
+  const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
+  await mixer.click();
+  await page.getByRole("button", { name: "Even out volume", exact: true }).click();
+  await mixer.click();
   await page.getByRole("button", { name: "Practice tools", exact: true }).click();
   await page.getByRole("button", { name: "Metronome", exact: true }).click();
   await play.click();
 
   const sound = () => page.evaluate(() => (window as Window & {
-    rehearsalSound?: { programs: number[]; clicks: number };
+    rehearsalSound?: { programs: number[]; clicks: number; synthInMix: boolean };
   }).rehearsalSound!);
   await expect.poll(async () => (await sound()).programs).toContain(73);
   await expect.poll(async () => (await sound()).clicks).toBeGreaterThan(0);
+  await expect.poll(async () => (await sound()).synthInMix).toBe(true);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await page.reload();
   await settings.click();
@@ -1627,4 +1649,28 @@ test("aligns a recording selected while another recording is playing", async ({ 
     const times = await clocks();
     return times.length === 2 ? Math.abs(times[0] - times[1]) : Infinity;
   }, { timeout: 1100 }).toBeLessThan(0.12);
+});
+
+test("renders Smooth at a stable scale from the first visible layout", async ({ page }) => {
+  await catalog(page);
+  await page.addInitScript(() => {
+    sessionStorage.setItem("sheetplayer-follow", "smooth");
+    const heights: number[] = [];
+    Object.assign(window, { smoothRenderHeights: heights });
+    document.addEventListener("alphaTab.renderFinished", (event) => {
+      const height = (event as CustomEvent<{ totalHeight: number }>).detail.totalHeight;
+      if (height > 0) heights.push(Math.round(height));
+    }, true);
+  });
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  const dimensions = () => page.evaluate(() => ({
+    heights: (window as Window & { smoothRenderHeights?: number[] }).smoothRenderHeights ?? [],
+    viewport: document.querySelector<HTMLElement>(".notation")!.clientHeight
+  }));
+  await expect.poll(async () => (await dimensions()).heights.length).toBeGreaterThan(0);
+  const { heights, viewport } = await dimensions();
+  expect(heights[0]).toBeLessThanOrEqual(viewport + 1);
+  expect(heights[0]).toBeGreaterThan(viewport - 32);
+  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(3);
 });

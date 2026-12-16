@@ -1,6 +1,6 @@
 import { RecordingSync, recordingFadeSeconds } from "./recording-sync";
 
-import { compressionMakeup, recordingCompressor } from "./dynamics";
+import type { PlaybackMix } from "./dynamics";
 
 interface Stem {
   media: HTMLAudioElement;
@@ -9,7 +9,6 @@ interface Stem {
   source: MediaElementAudioSourceNode;
   gain: GainNode;
   meter: AnalyserNode;
-  compressor: DynamicsCompressorNode;
   samples: Float32Array<ArrayBuffer>;
   loudness: number;
   sync: RecordingSync;
@@ -23,17 +22,14 @@ export class RecordedVoiceEngine {
   private tracks = new Map<string, Stem>();
   private abort = new AbortController();
   private active = false;
-  private compression = false;
+  private mixOutput?: PlaybackMix;
   private lastTick = 0;
   private gains: Record<string, number> = {};
 
-  setCompression(enabled: boolean) {
-    if (enabled === this.compression) return;
-    this.compression = enabled;
-    for (const { meter, compressor, gain } of this.tracks.values()) {
-      meter.disconnect();
-      meter.connect(enabled ? compressor : gain);
-    }
+  setOutput(output: PlaybackMix | undefined) {
+    if (!output || this.context) return;
+    this.mixOutput = output;
+    this.context = output.context;
   }
 
   setGains(gains: Record<string, number>) {
@@ -93,12 +89,9 @@ export class RecordedVoiceEngine {
     gain.gain.value = 0;
     const meter = context.createAnalyser();
     meter.fftSize = 4096;
-    const compressor = recordingCompressor(context);
-    compressor.connect(gain);
-    source.connect(meter).connect(this.compression ? compressor : gain);
-    gain.connect(context.destination);
+    source.connect(meter).connect(gain).connect(this.mixOutput?.input ?? context.destination);
     const stem: Stem = {
-      media, url, advance: NaN, source, gain, meter, compressor, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
+      media, url, advance: NaN, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
       sync: new RecordingSync(), starting: false
     };
     this.tracks.set(voice, stem);
@@ -237,7 +230,7 @@ export class RecordedVoiceEngine {
     for (const [voice, stem] of this.tracks) {
       if (Number.isNaN(stem.advance) || stem.sync.quiet) continue;
       const correction = this.gains[stem.url] ?? Math.min(1.5, 0.14 / stem.loudness);
-      const level = (levels[voice] ?? 0) * correction * headroom * (this.compression ? compressionMakeup : 1);
+      const level = (levels[voice] ?? 0) * correction * headroom;
       if (stem.level === level) continue;
       stem.gain.gain.setTargetAtTime(level, context.currentTime, 0.015);
       stem.level = level;
@@ -270,7 +263,6 @@ export class RecordedVoiceEngine {
     stem.media.load();
     stem.source.disconnect();
     stem.meter.disconnect();
-    stem.compressor.disconnect();
     stem.gain.disconnect();
   }
 
@@ -279,7 +271,7 @@ export class RecordedVoiceEngine {
     this.stop();
     for (const stem of this.tracks.values()) this.disposeStem(stem);
     this.tracks.clear();
-    void this.context?.close();
+    if (!this.mixOutput) void this.context?.close();
     this.context = null;
   }
 }

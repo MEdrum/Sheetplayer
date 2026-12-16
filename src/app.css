@@ -622,3 +622,16 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 }
 .pdf-viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .pdf-viewport canvas { position: absolute; inset: 0; margin: auto; background: white; }
+
+.score-progress {
+  position: absolute;
+  z-index: 4;
+  inset: .5rem auto auto 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: .3rem .6rem;
+  border-radius: .4rem;
+  background: var(--surface);
+  text-align: center;
+  pointer-events: none;
+}

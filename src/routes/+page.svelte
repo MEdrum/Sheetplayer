@@ -11,6 +11,7 @@
   import { emptyScoreTiming, type SharedScoreTiming } from "$lib/score-timing";
   import { alignmentNotes } from "$lib/client/alignment-score";
   import type { AlignmentResult } from "$lib/client/alignment-match";
+  import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
   import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
@@ -137,11 +138,11 @@
   let smoothZoom = 100;
   let pdfView = false;
   let smoothFit = true;
-  let smoothFitFrame = 0;
-  let fittedViewport = "";
-  let fitPasses = 0;
-  let fitDirection = 0;
-  let compressRecordings = false;
+  let smoothContentHeight = 0;
+  let measureSmoothContent: ((api: AlphaTabApi, parts: model.Track[]) => number) | undefined;
+  const smoothVerticalPadding = 8;
+  let levelVolume = false;
+  let playbackMix: PlaybackMix | undefined;
   const importedClefs = new WeakMap<model.Staff, { clef: model.Clef; ottava: model.Ottavia }>();
   let pinchStartDistance = 0;
   let pinchStartZoom = 100;
@@ -375,14 +376,14 @@
       }
       if (mode === "recorded") recordedLevels[track.index] = volume;
     }
-    if (renderer && ready) renderer.masterVolume = outputVolume * 0.45;
-    engine?.setCompression(compressRecordings);
+    if (renderer && ready) renderer.masterVolume = (playbackMix ? 1 : outputVolume) * 0.45;
+    playbackMix?.update(outputVolume, levelVolume);
     engine?.setGains(Object.fromEntries(Object.entries(recordingAnalysis).map(([url, analysis]) => [url, analysis.gain])));
     engine?.setOffsets(Object.fromEntries(tracks.map((track) => {
       const url = recordedUrl(track);
       return [track.index, trackOffset(track, url, audioOffsets, recordingAnalysis, url ? deferredAdvances.get(url) : undefined)];
     })));
-    engine?.mix(recordedLevels, outputVolume);
+    engine?.mix(recordedLevels, playbackMix ? 1 : outputVolume);
     if (renderer) paintStaffHighlights(renderer);
   }
 
@@ -496,9 +497,7 @@
     cancelCountIn();
     restoreEnd = reachedEnd = false;
     followObserver?.disconnect();
-    cancelAnimationFrame(smoothFitFrame);
-    smoothFitFrame = 0;
-    fittedViewport = "";
+    smoothContentHeight = 0;
     cancelAnimationFrame(seekFrame);
     seekFrame = 0;
     revealScrub = false;
@@ -508,6 +507,7 @@
     engine?.destroy();
     renderer = null;
     engine = null;
+    playbackMix = undefined;
     pitchPreview.stop();
   }
 
@@ -608,7 +608,7 @@
       const api = new alphaTab.AlphaTabApi(scoreHost, {
         core: { fontDirectory: "/font/", enableLazyLoading: true, includeNoteBounds: true },
         display: {
-          scale: (followMode === "smooth" && smoothFit ? smoothZoom : zoom) / 100,
+          scale: zoom / 100,
           layoutMode: horizontal || followMode === "smooth" ? "horizontal" : "page",
           resources: notationColors
         },
@@ -620,6 +620,25 @@
         }
       });
       renderer = api;
+      measureSmoothContent = (target, parts) => {
+        if (!parts.length) return 0;
+        const settings = new alphaTab.Settings();
+        Object.assign(settings.display, target.settings.display, {
+          scale: 1, layoutMode: alphaTab.LayoutMode.Horizontal, padding: [0, 0, 0, 0]
+        });
+        Object.assign(settings.notation, target.settings.notation);
+        settings.core.enableLazyLoading = true;
+        const layout = new alphaTab.rendering.ScoreRenderer(settings);
+        layout.width = Math.max(1, scoreHost.offsetWidth);
+        let height = 0;
+        layout.renderFinished.on((result) => { height = result.totalHeight; });
+        try {
+          layout.renderTracks(parts);
+          return height;
+        } finally {
+          layout.destroy();
+        }
+      };
       const cursor = new alphaTab.ToNextBeatAnimatingCursorHandler();
       cursor.placeBarCursor = (element, beat) => {
         const { x, y, w, h } = beat.barBounds.masterBarBounds.lineAlignedBounds;
@@ -637,10 +656,13 @@
       followObserver = new ResizeObserver(() => {
         if (controller.signal.aborted) return;
         alignScoreCursors();
-        fitSmoothHeight(api);
-        if (followMode === "smooth" && updateFollowOffset() && api.score) {
-          api.updateSettings();
-          api.render();
+        if (followMode === "smooth" && api.score) {
+          const offsetChanged = updateFollowOffset();
+          const scaleChanged = applySmoothScale(api, api.tracks);
+          if (offsetChanged || scaleChanged) {
+            api.updateSettings();
+            api.render();
+          }
         }
       });
       followObserver.observe(scoreHost);
@@ -685,7 +707,6 @@
       api.postRenderFinished.on(() => {
         if (!controller.signal.aborted) {
           alignScoreCursors();
-          fitSmoothHeight(api);
           paintStaffHighlights(api);
           paintLoop(api, visibleLoopRange, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
         }
@@ -699,12 +720,17 @@
       });
       api.midiEventsPlayed.on(({ events }) => {
         if (controller.signal.aborted || backgroundListening || !playing || !metronome ||
-            metronomeSound === "default" || clickContext?.state !== "running" || !outputVolume) return;
+            metronomeSound === "default" || !outputVolume) return;
+        const context = playbackMix?.context ?? clickContext;
+        if (context?.state !== "running") return;
         const event = events.find((event) => event.type === metronomeEvent) as import("@coderline/alphatab").midi.AlphaTabMetronomeEvent | undefined;
-        if (event) scheduleClick(clickContext, clickSamples(metronomeSound, event.metronomeNumerator === 0, clickContext.sampleRate), outputVolume);
+        if (event) scheduleClick(context, clickSamples(metronomeSound, event.metronomeNumerator === 0, context.sampleRate),
+          playbackMix ? 1 : outputVolume, context.currentTime, playbackMix?.input);
       });
       api.playerReady.on(() => {
         if (controller.signal.aborted) return;
+        playbackMix ??= attachPlaybackMix(api, controller.signal);
+        nextEngine.setOutput(playbackMix);
         ready = true;
         synthLevels.clear();
         api.playbackSpeed = speed;
@@ -770,7 +796,7 @@
         if (duration !== total) duration = total;
         // Count-in and stationary position events should not start the TeachMe track.
         if (!backgroundListening && playing && (event.isSeek || event.currentTick !== lastTick) && (event.currentTick > 0 || lastTick > 0)) {
-          nextEngine.synchronize(seconds, event.currentTick, speed, recordedLevels, outputVolume, event.isSeek, teachMeAdvance);
+          nextEngine.synchronize(seconds, event.currentTick, speed, recordedLevels, playbackMix ? 1 : outputVolume, event.isSeek, teachMeAdvance);
         }
         lastTick = event.currentTick;
       });
@@ -800,18 +826,27 @@
       setScoreInstruments();
       liveSynthProgram = synthProgram;
       if (score.format === "midi") {
+        const fitOnOpen = followMode === "smooth" && smoothFit;
+        if (fitOnOpen) {
+          await loadSharedMidiVoices(score, parsed.tracks, AbortSignal.any([
+            controller.signal, AbortSignal.timeout(3000)
+          ]), false);
+          if (controller.signal.aborted) return;
+        }
         normalizeMidiClefs(alphaTab.model);
         for (const track of tracks) for (const staff of track.staves) for (const bar of staff.bars) {
           for (const voice of bar.voices) for (const beat of voice.beats) {
             if (beat.lyrics) beat.lyrics = beat.lyrics.map((line) => typeof line === "string" ? cleanMidiLyric(line) : line);
           }
         }
-        void loadSharedMidiVoices(score, parsed.tracks, controller.signal);
+        if (!fitOnOpen) void loadSharedMidiVoices(score, parsed.tracks, controller.signal);
       }
       measureCount = parsed.masterBars.length;
       loopStart = jumpMeasure = 1;
       loopEnd = Math.min(4, measureCount);
-      nextEngine.preload(selectedStems());
+      updateFollowOffset();
+      applySmoothScale(api, tracks);
+      api.updateSettings();
       api.renderScore(parsed, tracks.map((track) => track.index));
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -945,7 +980,7 @@
     const end = exportRange ? secondsAtTick(api, exportRange.endTick) : scoreEnd;
     setScoreInstruments();
     const mix = {
-      start, end, advance: teachMeAdvance, output: outputVolume, metronome, metronomeSound, synthProgram, compressRecordings,
+      start, end, advance: teachMeAdvance, output: outputVolume, metronome, metronomeSound, synthProgram, levelVolume,
       clicks: metronome && metronomeSound !== "default"
         ? metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })) : [],
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
@@ -1049,7 +1084,7 @@
   }
 
   function activateClick() {
-    if (!metronome || metronomeSound === "default" || backgroundListening) return;
+    if (!metronome || metronomeSound === "default" || backgroundListening || playbackMix) return;
     clickContext ??= new AudioContext();
     if (clickContext.state !== "running") void clickContext.resume().catch(() => undefined);
   }
@@ -1164,7 +1199,7 @@
       if (attempt === playAttempt && api === renderer) {
         if (!api.play()) audioError = "Playback could not start. Try again.";
         else {
-          active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, outputVolume, true, teachMeAdvance);
+          active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
           void analyzeActiveRecordings();
         }
       }
@@ -1236,52 +1271,33 @@
 
   function updateDisplay() {
     if (!renderer) return;
-    renderer.settings.display.scale = (followMode === "smooth" && smoothFit ? smoothZoom : zoom) / 100;
+    renderer.settings.display.scale = zoom / 100;
     renderer.settings.display.layoutMode = horizontal || followMode === "smooth" ? 1 : 0;
     updateFollowOffset();
     lastFollowMeasure = -1;
     renderer.settings.notation.displayTranspositionPitches = tracks.map(() => transpose);
     renderer.updateSettings();
+    if (applySmoothScale(renderer, renderer.tracks)) renderer.updateSettings();
     renderer.render();
   }
 
-  function fitSmoothHeight(api: AlphaTabApi) {
-    if (followMode !== "smooth" || !smoothFit || smoothFitFrame) return;
-    smoothFitFrame = requestAnimationFrame(() => {
-      smoothFitFrame = 0;
-      if (api !== renderer || followMode !== "smooth" || !smoothFit) return;
-      const height = scoreHost.querySelector<HTMLElement>(".at-surface")?.offsetHeight ?? 0;
-      // Measure the border box so scrollbars appearing during render cannot trigger another fit.
-      const { offsetWidth: width, offsetHeight: viewportHeight } = scoreHost;
-      const available = viewportHeight - 20;
-      const viewport = `${width}:${viewportHeight}:${notationPart}`;
-      if (!height || available <= 0) return;
-      if (viewport !== fittedViewport) {
-        fittedViewport = viewport;
-        fitPasses = 0;
-        fitDirection = 0;
-      }
-      if (fitPasses >= 5 || Math.abs(height - available) < 8) return;
-      const next = Math.max(10, Math.min(300, Math.floor(smoothZoom * available / height)));
-      if (next === smoothZoom) return;
-      const direction = Math.sign(next - smoothZoom);
-      // End the fit after a direction change, ignoring small upward corrections.
-      if (fitDirection && direction !== fitDirection) {
-        fitPasses = 5;
-        if (direction > 0 && Math.abs(height - available) < 30) return;
-      } else {
-        fitPasses++;
-      }
-      fitDirection = direction;
-      smoothZoom = next;
-      updateDisplay();
-    });
+  function applySmoothScale(api: AlphaTabApi, parts: model.Track[]): boolean {
+    if (followMode !== "smooth" || !smoothFit || !measureSmoothContent) return false;
+    const available = scoreHost.offsetHeight - 20 - 2 * smoothVerticalPadding;
+    if (available <= 0) return false;
+    smoothContentHeight ||= measureSmoothContent(api, parts);
+    if (!smoothContentHeight) return false;
+    smoothZoom = Math.max(10, Math.min(600, Math.floor(available * 100 / smoothContentHeight)));
+    const scale = smoothZoom / 100;
+    if (scale === api.settings.display.scale) return false;
+    api.settings.display.scale = scale;
+    return true;
   }
 
   function changeScoreZoom(direction: number) {
     if (followMode === "smooth" && smoothFit) zoom = smoothZoom;
     smoothFit = false;
-    zoom = Math.max(10, Math.min(300, zoom + direction * 10));
+    zoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom) : 300, zoom + direction * 10));
     updateDisplay();
   }
 
@@ -1306,7 +1322,7 @@
     if (event.touches.length !== 2 || !pinchStartDistance) return;
     event.preventDefault();
     const scaledZoom = pinchStartZoom * touchDistance(event.touches) / pinchStartDistance;
-    const nextZoom = Math.max(10, Math.min(300, Math.round(scaledZoom / 5) * 5));
+    const nextZoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom) : 300, Math.round(scaledZoom / 5) * 5));
     if (nextZoom === zoom) return;
     smoothFit = false;
     zoom = nextZoom;
@@ -1331,7 +1347,6 @@
     event.preventDefault();
     if (reset) {
       smoothFit = true;
-      fittedViewport = "";
       zoom = 100;
       updateDisplay();
     } else {
@@ -1341,6 +1356,7 @@
 
   function transposeScore() {
     renderer?.changeTrackTranspositionPitch(tracks, transpose);
+    smoothContentHeight = 0;
     updateDisplay();
     void updateSource(false);
   }
@@ -1352,7 +1368,7 @@
     renderer.settings.player.scrollMode = followMode === "smooth" ? 3 : 0;
     renderer.settings.player.scrollOffsetX = -anchor;
     renderer.settings.display.padding = anchor
-      ? [Math.ceil(anchor), 35, Math.ceil(anchor * 2), 35]
+      ? [Math.ceil(anchor), smoothVerticalPadding, Math.ceil(anchor * 2), smoothVerticalPadding]
       : scoreHost.clientWidth < 600 ? [14, 20] : [35, 35];
     return changed;
   }
@@ -1679,20 +1695,21 @@
     }
   }
 
-  function updateMidiVoiceAssignments() {
+  function updateMidiVoiceAssignments(redraw = true) {
     midiVoiceAssignments = Object.fromEntries(Object.entries({ ...sharedMidiVoices, ...personalMidiVoices })
       .filter((entry): entry is [string, MidiTrackAssignment] => entry[1] !== "auto"));
     const api = renderer;
-    if (api && selected?.format === "midi") {
+    if (redraw && api && selected?.format === "midi") {
       void loadNotationEngine().then(({ model }) => {
         if (api !== renderer) return;
         normalizeMidiClefs(model);
-        api.render();
+        smoothContentHeight = 0;
+        updateDisplay();
       }).catch(() => undefined);
     }
   }
 
-  async function loadSharedMidiVoices(score: Score, scoreTracks: readonly model.Track[], signal: AbortSignal) {
+  async function loadSharedMidiVoices(score: Score, scoreTracks: readonly model.Track[], signal: AbortSignal, redraw = true) {
     try {
       const response = await fetch(`/api/scores/${score.id}/midi-voices`, { signal });
       if (!response.ok) return;
@@ -1701,7 +1718,7 @@
       canPublishMidiVoices = canPublish;
       if (shared && JSON.stringify(shared.trackNames) === JSON.stringify(scoreTracks.map((track) => track.name))) {
         sharedMidiVoices = shared.assignments;
-        updateMidiVoiceAssignments();
+        updateMidiVoiceAssignments(redraw);
       }
     } catch { /* Personal MIDI assignments are still available. */ }
   }
@@ -1743,7 +1760,10 @@
   function showPart(part: string) {
     if (!renderer) return;
     notationPart = part;
-    renderer.renderTracks(part === "all" ? tracks : tracks.filter((track) => String(track.index) === part));
+    const parts = part === "all" ? tracks : tracks.filter((track) => String(track.index) === part);
+    smoothContentHeight = 0;
+    if (applySmoothScale(renderer, parts)) renderer.updateSettings();
+    renderer.renderTracks(parts);
   }
 
   function applyLoop(reposition = false) {
@@ -2414,7 +2434,7 @@
     const active = engine;
     if (!unavailableRecordings.size) audioError = "";
     if (persist) saveSettings();
-    if (active && !backgroundListening) {
+    if (active && ready && !backgroundListening) {
       try {
         await active.prepare(selectedStems(), playing);
       } catch {
@@ -2537,7 +2557,6 @@
 
   function setFollow() {
     smoothFit = true;
-    fittedViewport = "";
     sessionStorage.setItem("sheetplayer-follow", followMode);
     updateDisplay();
   }
@@ -2894,7 +2913,7 @@
   }
 
   onMount(() => {
-    compressRecordings = localStorage.getItem("sheetplayer-compress-recordings") === "on";
+    levelVolume = localStorage.getItem("sheetplayer-compress-recordings") === "on";
     const savedClick = localStorage.getItem("sheetplayer-metronome-sound");
     metronomeSound = metronomeSounds.find(({ id }) => id === savedClick)?.id ?? "default";
     const savedProgram = localStorage.getItem("sheetplayer-synth-program");
@@ -3382,7 +3401,6 @@
           {#each [-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6] as step}<option value={step}>{step > 0 ? "+" : ""}{step}</option>{/each}
         </select></label>
       </section>
-      {#if scoreLoading}<p class="feedback" role="status">Opening score…</p>{/if}
       {#if scoreError}
         <div class="feedback"><p role="alert">{scoreError}</p><button type="button" data-command="retry-score" on:click={() => selected && loadScore(selected)}>Retry score <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button></div>
       {/if}
@@ -3391,12 +3409,14 @@
           on:touchstart={startScorePinch} on:touchmove|nonpassive={zoomScoreWithPinch}
           on:touchend={endScorePinch} on:touchcancel={endScorePinch}
           use:invertNotation={invertScore} bind:this={scoreHost} role="region" aria-label="Sheet music" aria-hidden={pdfView} aria-busy={scoreLoading}></div>
+        {#if scoreLoading || (!ready && !scoreError)}
+          <p class="score-progress muted" role="status">{scoreLoading ? "Opening score…" : "Preparing the playback instrument…"}</p>
+        {/if}
         {#if pdfView && selected.pdfUrl}
           {#key selected.id}<ScorePdf url={selected.pdfUrl} measure={currentMeasure} follow={followMode !== "off"} />{/key}
         {/if}
         {#if !pdfView && followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
       </div>
-      {#if !scoreLoading && !ready && !scoreError}<p class="muted" role="status">Preparing the playback instrument…</p>{/if}
       <div class="transport-dock">
         <div class="transport">
           <div class="transport-buttons">
@@ -3518,11 +3538,11 @@
                 <div class="voice-volume" role="group" aria-label="Output volume control" on:pointerdown={(event) => startFaderDrag(event, setOutputVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
                   <input type="range" aria-label="Output volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={outputVolume} on:input={(event) => setOutputVolume(event.currentTarget.valueAsNumber)} />
                 </div>
-                <button type="button" class="output-leveling" aria-pressed={compressRecordings} on:click={() => {
-                  compressRecordings = !compressRecordings;
-                  localStorage.setItem("sheetplayer-compress-recordings", compressRecordings ? "on" : "off");
+                <button type="button" class="output-leveling" aria-pressed={levelVolume} on:click={() => {
+                  levelVolume = !levelVolume;
+                  localStorage.setItem("sheetplayer-compress-recordings", levelVolume ? "on" : "off");
                   applyMix();
-                }}>Even out recording volume</button>
+                }}>Even out volume</button>
               </div>
             </div>
           </section>
