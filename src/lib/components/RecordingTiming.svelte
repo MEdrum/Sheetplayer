@@ -19,6 +19,7 @@
   let canvas: HTMLCanvasElement;
   let reference: AudioBuffer;
   let recording: AudioBuffer;
+  let recordingStart = 0;
   let audio: AudioContext;
   let fixed: AudioBufferSourceNode | undefined;
   let clickOutput: GainNode | undefined;
@@ -33,7 +34,7 @@
   let controller: AbortController;
 
   $: offset = Math.max(-10000, Math.min(10000, rough + fine));
-  $: if (canvas && (reference || recording)) draw(offset, reference, recording);
+  $: if (canvas && (reference || recording)) draw(scoreAdvance + offset - recordingStart * 1000, reference, recording);
 
   onMount(() => {
     dialog.showModal();
@@ -46,12 +47,28 @@
     void renderReference(signal).then((buffer) => {
       if (!signal.aborted) reference = buffer;
     }).catch(fail);
-    void fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) }).then((response) => {
+    const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+    const previewUrl = new URL(url, window.location.href);
+    // Include enough padding for the entire +/-10 second adjustment range.
+    const first = Math.max(0, Math.floor(start + scoreAdvance / 1000 - 10));
+    const duration = Math.ceil(start + scoreAdvance / 1000 + length + 10 - first);
+    previewUrl.searchParams.set("preview", `${first},${duration}`);
+    async function loadRecording(preview: boolean): Promise<void> {
+      const response = await fetch(preview ? previewUrl : url, { signal: fetchSignal });
       if (!response.ok) throw new Error("Recording unavailable.");
-      return response.arrayBuffer();
-    }).then((bytes) => decoder.decodeAudioData(bytes)).then((buffer) => {
-      if (!signal.aborted) recording = buffer;
-    }).catch(fail);
+      const clipStart = response.headers.get("x-sheetplayer-preview-start");
+      try {
+        const buffer = await decoder.decodeAudioData(await response.arrayBuffer());
+        if (!signal.aborted) {
+          recordingStart = Number(clipStart ?? 0);
+          recording = buffer;
+        }
+      } catch (error) {
+        if (!preview || clipStart === null || fetchSignal.aborted) throw error;
+        await loadRecording(false);
+      }
+    }
+    void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
     return () => {
       controller.abort();
       stop();
@@ -74,29 +91,42 @@
       context.lineTo(x, height);
       context.stroke();
     }
-    function waveform(buffer: AudioBuffer, from: number, center: number, color: string) {
+    function waveform(buffer: AudioBuffer, from: number, center: number, color: string, normalize = false) {
       if (!context) return;
-      const data = buffer.getChannelData(0);
+      const channels = Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel));
       const samplesPerPixel = length * buffer.sampleRate / width;
+      const firstSample = from * buffer.sampleRate;
+      const lows = new Float32Array(width);
+      const highs = new Float32Array(width);
+      let peak = 0;
+      for (let x = 0; x < width; x++) {
+        const first = Math.max(0, Math.floor(firstSample + x * samplesPerPixel));
+        const last = Math.min(buffer.length, Math.ceil(firstSample + (x + 1) * samplesPerPixel));
+        let low = 0;
+        let high = 0;
+        for (const data of channels) {
+          for (let sample = first; sample < last; sample++) {
+            low = Math.min(low, data[sample]);
+            high = Math.max(high, data[sample]);
+          }
+        }
+        lows[x] = low;
+        highs[x] = high;
+        peak = Math.max(peak, -low, high);
+      }
+
+      const scale = height * .23 * (normalize && peak ? .9 / peak : 1);
       context.strokeStyle = color;
       context.lineWidth = 1;
       context.beginPath();
       for (let x = 0; x < width; x++) {
-        const first = Math.max(0, Math.floor(from * buffer.sampleRate + x * samplesPerPixel));
-        const last = Math.min(data.length, Math.ceil(from * buffer.sampleRate + (x + 1) * samplesPerPixel));
-        let low = 0;
-        let high = 0;
-        for (let sample = first; sample < last; sample++) {
-          low = Math.min(low, data[sample]);
-          high = Math.max(high, data[sample]);
-        }
-        context.moveTo(x, center + low * height * .23);
-        context.lineTo(x, center + high * height * .23);
+        context.moveTo(x, center + lows[x] * scale - .5);
+        context.lineTo(x, center + highs[x] * scale + .5);
       }
       context.stroke();
     }
     if (synthesized) waveform(synthesized, 0, height / 4, colors.getPropertyValue("--accent"));
-    if (recorded) waveform(recorded, start + (scoreAdvance + advance) / 1000, height * .75, colors.getPropertyValue("--secondary"));
+    if (recorded) waveform(recorded, start + advance / 1000, height * .75, colors.getPropertyValue("--secondary"), true);
   }
 
   function shift(advance: number) {
@@ -112,7 +142,7 @@
     const source = audio.createBufferSource();
     const gain = audio.createGain();
     const cursor = Math.max(0, now - started);
-    const from = start + cursor + (scoreAdvance + advance) / 1000;
+    const from = start + cursor + (scoreAdvance + advance) / 1000 - recordingStart;
     if (from >= recording.duration || cursor >= length) return;
     source.buffer = recording;
     gain.gain.value = 0;
@@ -193,7 +223,7 @@
   {#if message}
     <p role="alert">{message}</p>
   {:else if !reference || !recording}
-    <p role="status">Preparing timing preview…</p>
+    <p role="status">{recording ? "Preparing synthesized guide…" : "Loading recording waveform…"}</p>
   {:else}
     <button type="button" on:click={play}>{playing ? "Stop preview" : "Play preview"}</button>
   {/if}

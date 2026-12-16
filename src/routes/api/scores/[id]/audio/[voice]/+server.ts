@@ -7,12 +7,13 @@ import { serveAudioFile } from "$lib/server/audio-range";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { canAccessScore } from "$lib/server/score-access";
 import { queueRecordingTiming } from "$lib/server/recording-timing";
+import { recordingPreview } from "$lib/server/recording-preview";
 import type { RequestHandler } from "./$types";
 
 const audioMime: Record<string, string> = {
   mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", ogg: "audio/ogg", flac: "audio/flac"
 };
-export const GET: RequestHandler = async ({ params, fetch, request, locals }) => {
+export const GET: RequestHandler = async ({ params, fetch, request, locals, url }) => {
   if (!/^[a-z0-9-]+$/.test(params.voice)) throw error(400, "Invalid voice name.");
   if (!getCatalogSnapshot().refreshedAt) await refreshCatalog();
   const score = getCatalogSnapshot().scores.find((item) => item.id === params.id);
@@ -25,7 +26,7 @@ export const GET: RequestHandler = async ({ params, fetch, request, locals }) =>
       throw error(502, cause instanceof Error ? cause.message : "Google Drive recording unavailable.");
     });
     void queueRecordingTiming(score, option.name, option.url, { path });
-    return serveAudioFile(path, type, request);
+    return await recordingPreview(url, request, path) ?? serveAudioFile(path, type, request);
   }
   const tracks = score.audioTracks ?? {};
   const path = Object.hasOwn(tracks, params.voice) ? tracks[params.voice] :
@@ -39,7 +40,7 @@ export const GET: RequestHandler = async ({ params, fetch, request, locals }) =>
   const analyze = () => { void queueRecordingTiming(score, option?.name ?? path, path, { key }, params.voice); };
   if (cached) {
     analyze();
-    return serveRecording(cached, request);
+    return await recordingPreview(url, request, cached.bytes) ?? serveRecording(cached, request);
   }
   const upstreamHeaders = new Headers({ "accept-encoding": "identity" });
   for (const name of ["range", "if-range", "if-none-match"]) {

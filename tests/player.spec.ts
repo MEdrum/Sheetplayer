@@ -1613,6 +1613,35 @@ test("estimates and displays a score recording offset using note timing", async 
   await expect(dialog.getByText(/Estimated offset/)).toBeVisible();
 });
 
+test("shows a quiet right-channel recording in the timing editor", async ({ page }) => {
+  await catalog(page, true, "Alto.wav");
+  const mono = toneWave(8);
+  const stereo = Buffer.alloc(44 + (mono.length - 44) * 2);
+  mono.copy(stereo, 0, 0, 44);
+  stereo.writeUInt32LE(stereo.length - 8, 4);
+  stereo.writeUInt16LE(2, 22);
+  stereo.writeUInt32LE(mono.readUInt32LE(24) * 4, 28);
+  stereo.writeUInt16LE(4, 32);
+  stereo.writeUInt32LE(stereo.length - 44, 40);
+  for (let i = 0; i < (mono.length - 44) / 2; i++) {
+    stereo.writeInt16LE(Math.round(mono.readInt16LE(44 + i * 2) / 100), 46 + i * 4);
+  }
+  await page.route(/\/api\/scores\/warmup\/audio\/alto(?:\?|$)/, (route) =>
+    route.fulfill({ contentType: "audio/wav", body: stereo, headers: { "x-sheetplayer-preview-start": "0" } }));
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  const clip = page.waitForRequest((request) => new URL(request.url()).searchParams.has("preview"));
+  await page.getByRole("button", { name: "Adjust timing", exact: true }).click();
+  expect(new URL((await clip).url()).searchParams.get("preview")).toBe("0,16");
+  const editor = page.getByRole("dialog", { name: "Adjust recording timing" });
+  await expect(editor.getByRole("button", { name: "Play preview" })).toBeVisible();
+  await expect.poll(() => editor.locator("canvas").evaluate((element: HTMLCanvasElement) => {
+    const row = element.getContext("2d")!.getImageData(0, Math.round(element.height * .87), element.width, 1).data;
+    return row.filter((value, index) => index % 4 === 3 && value > 0).length;
+  })).toBeGreaterThan(100);
+});
+
 test("uses the chosen instrument and metronome sound during playback", async ({ page }) => {
   await catalog(page);
   await page.addInitScript(() => {

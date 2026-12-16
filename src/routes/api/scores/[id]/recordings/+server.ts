@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { env } from "$env/dynamic/private";
 import { error, json } from "@sveltejs/kit";
 import { recordingCacheControl } from "$lib/server/recording-cache";
+import { recordingPreview } from "$lib/server/recording-preview";
 import { audioRange } from "$lib/server/audio-range";
 import { accessStore } from "$lib/server/access-instance";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
@@ -91,6 +92,8 @@ export const GET: RequestHandler = async ({ locals, params, url, request, setHea
   if (!recording) throw error(404, "Recording not found.");
   const path = audioPath(recording.id);
   const { size } = await stat(path).catch(() => { throw error(404, "Recording not found."); });
+  const preview = await recordingPreview(url, request, path);
+  if (preview) return preview;
   const tag = '"' + recording.id + '"';
   const headers = new Headers({
     "content-type": recording.mime, "cache-control": recordingCacheControl,
