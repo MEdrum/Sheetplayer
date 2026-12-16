@@ -1,9 +1,8 @@
 import { json } from "@sveltejs/kit";
 import { audioOptionId, catalogRelativePath, webDavUrl } from "$lib/server/catalog";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
-import { accessibleGroups, uploadsForProfile, visibleScores } from "$lib/server/score-access";
+import { accessibleGroups, uploadsForProfile, visibleConcerts, visibleScores } from "$lib/server/score-access";
 import { settingsStore } from "$lib/server/settings-instance";
-import { accessStore } from "$lib/server/access-instance";
 import type { RequestHandler } from "./$types";
 
 export const GET: RequestHandler = async ({ locals, setHeaders }) => {
@@ -20,7 +19,7 @@ export const GET: RequestHandler = async ({ locals, setHeaders }) => {
   return json({
     ...snapshot,
     groups: memberGroups,
-    concerts: accessStore().concertsForProfile(profile),
+    concerts: visibleConcerts(profile, scores),
     scores: scores.map((score) => {
       const { shareUrl, sourceId: _sourceId, localPath: _localPath, driveFile: _driveFile, pdfSource, ...publicScore } = score;
       return {

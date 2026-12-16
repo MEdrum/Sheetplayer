@@ -4,6 +4,7 @@
   import type { AlphaTabApi, model, synth } from "@coderline/alphatab";
   import type { PageData } from "./$types";
   import type { AudioSource, Concert, Score, Settings } from "$lib/types";
+  import { sortScores } from "$lib/sort-scores";
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { clickSamples, metronomeSounds, scheduleClick, synthSounds, type MetronomeSound } from "$lib/client/playback-sounds";
@@ -25,6 +26,7 @@
   import ShortcutBadge from "$lib/components/ShortcutBadge.svelte";
   import { recordingMatchesVoice } from "$lib/client/recording-voices";
   import { cleanMidiLyric } from "$lib/client/midi-lyrics";
+  import RecordingTiming from "$lib/components/RecordingTiming.svelte";
   import ChoirConcerts from "$lib/components/ChoirConcerts.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
   import { isSingingVoice, loopBoundaryX, selectionRange, transportTime, voiceId } from "$lib/client/rehearsal";
@@ -98,7 +100,18 @@
   let audioChoices: Record<number, string> = {};
   let audioOffsets: Record<string, number> = {};
   let showHidden = false;
+  type ChoirVisibility = { groupId: string; scoreId: string; recording: string; enabled: number };
+  let choirVisibility: ChoirVisibility[] = [];
+  let visibilityBusy = false;
+  let visibilityMessage = "";
+  let visibilityRequest = 0;
   let preview: HTMLAudioElement | undefined;
+  let timingPreview: {
+    url: string; name: string; start: number; length: number; initialOffset: number;
+    beats: { time: number; accent: boolean }[];
+    renderReference: (signal: AbortSignal) => Promise<Blob>;
+    movePlayhead: (seconds: number) => void;
+  } | null = null;
   let uploads: { part: number; id: string; name: string; shared: boolean; owned: boolean }[] = [];
   let audioWorking = false;
   let alignmentMessage = "";
@@ -172,8 +185,10 @@
   let effectiveMetronomeVolume = 0;
   let metronomeSound: MetronomeSound = "default";
   let synthProgram = -1;
-  let liveSynthProgram = -1;
-  let instrumentChanges: { automation: model.Automation; original: number; bank: boolean }[] = [];
+  let trackInstruments: Record<number, number> = {};
+  let liveInstruments = "";
+  const instrumentKey = () => JSON.stringify([synthProgram, trackInstruments]);
+  let instrumentChanges: { track: number; automation: model.Automation; original: number; bank: boolean }[] = [];
   let originalInstruments = new Map<number, { program: number; bank: number }>();
   let clickContext: AudioContext | undefined;
   let metronomeTicks: { tick: number; accent: boolean }[] = [];
@@ -209,6 +224,9 @@
   let pairingCode = "";
   let enteredCode = "";
   let pairingMessage = "";
+  let setupDismissed = true;
+  let singingConfigured = false;
+  let deviceLinked = false;
   let devices: { id: string; added: number; current: boolean }[] = [];
   let theme = "system";
   let systemDark = false;
@@ -244,7 +262,13 @@
 
   $: activeConcert = concerts.find((concert) => concert.id === concertFilter);
   $: concertScoreIds = activeConcert ? new Set(activeConcert.scoreIds) : null;
-  $: hiddenScores = new Set(settings.hiddenScores);
+  $: personalHidden = new Set(settings.hiddenScores);
+  $: choirHidden = new Set(choirVisibility.filter(({ recording, enabled }) => !recording && !enabled)
+    .map(({ groupId, scoreId }) => groupId + ":" + scoreId));
+  $: hiddenScores = new Set([...personalHidden, ...scores.filter((score) =>
+    score.groups?.length && score.groups.every(({ id }) => choirHidden.has(id + ":" + score.id))).map(({ id }) => id)]);
+  $: sharedRecordingUsage = Object.fromEntries(choirVisibility.filter(({ recording }) => recording)
+    .sort((a, b) => a.enabled - b.enabled).map(({ recording, enabled }) => [recording, Boolean(enabled)]));
   $: visibleScores = scores.filter((score) => (showHidden || !hiddenScores.has(score.id)) && (!concertScoreIds || concertScoreIds.has(score.id)) &&
     score.name.toLowerCase().includes(query.trim().toLowerCase()));
   $: visibleScoreGroups = (() => {
@@ -253,6 +277,7 @@
       const scoreGroups = score.visibility === "private" ? [{ id: "private", name: "My uploads" }]
         : score.groups?.length ? score.groups : [{ id: "public", name: "Shared with everyone" }];
       for (const group of scoreGroups) {
+        if (!showHidden && choirHidden.has(group.id + ":" + score.id)) continue;
         const section = groups.get(group.id) ?? { ...group, scores: [] };
         section.scores.push(score);
         groups.set(group.id, section);
@@ -262,7 +287,7 @@
   })();
   $: managedRecordings = scoreRecordings(selected, uploads);
   $: usableRecordings = new Set(managedRecordings.filter(({ url }) =>
-    canUseRecording(url, settings.recordingUsage, audioOffsets, recordingAnalysis, sharedTiming.recordings)).map(({ url }) => url));
+    canUseRecording(url, { ...sharedRecordingUsage, ...settings.recordingUsage }, audioOffsets, recordingAnalysis, sharedTiming.recordings)).map(({ url }) => url));
   $: hasStems = tracks.some((track) => sourceRecordingOptions(
     track, selected, uploads, midiVoiceAssignments, recordingAssignments, usableRecordings
   ).length > 0);
@@ -414,9 +439,11 @@
       const response = await fetch("/api/catalog");
       if (!response.ok) throw new Error("The catalog is unavailable. Try again.");
       const result = await response.json();
-      scores = result.scores;
+      scores = sortScores(result.scores);
       groups = result.groups ?? [];
       concerts = result.concerts ?? [];
+      if (groups.length) void refreshChoirVisibility();
+      else choirVisibility = [];
       if (!concerts.some(({ id }) => id === concertFilter)) concertFilter = "";
       catalogError = result.error ?? "";
       if (restoreSelection) {
@@ -477,6 +504,7 @@
   }
 
   function closeScorePanels() {
+    timingPreview = null;
     document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((dialog) => dialog.close());
     editingMidiTrack = null;
     voiceAction = null;
@@ -530,6 +558,7 @@
   }
 
   function releaseScore() {
+    timingPreview = null;
     midiTrackDialog?.close();
     audioDialog?.close();
     editingMidiTrack = null;
@@ -571,6 +600,7 @@
     selected = score;
     showHidden = false;
     pdfView = false;
+    trackInstruments = readScoreSettings("track-instruments", score.id);
     audioChoices = readScoreSettings("recordings", score.id);
     audioOffsets = readScoreSettings("recording-offsets", score.id);
     const legacyUsage = readScoreSettings("recording-usage", score.id);
@@ -881,14 +911,14 @@
           for (const voice of bar.voices) for (const beat of voice.beats) {
             for (const automation of beat.automations) {
               if (automation.type === Instrument || automation.type === Bank) {
-                instrumentChanges.push({ automation, original: automation.value, bank: automation.type === Bank });
+                instrumentChanges.push({ track: track.index, automation, original: automation.value, bank: automation.type === Bank });
               }
             }
           }
         }
       }
       setScoreInstruments();
-      liveSynthProgram = synthProgram;
+      liveInstruments = instrumentKey();
       if (score.format === "midi") {
         const fitOnOpen = followMode === "smooth" && smoothFit;
         if (fitOnOpen) {
@@ -1045,7 +1075,7 @@
     setScoreInstruments();
     const mix = {
       start, end, advance: teachMeAdvance, output: outputVolume, metronome: effectiveMetronomeVolume > 0,
-      metronomeVolume: effectiveMetronomeVolume, metronomeSound, synthProgram, levelVolume,
+      metronomeVolume: effectiveMetronomeVolume, metronomeSound, synthProgram, trackInstruments, levelVolume,
       clicks: effectiveMetronomeVolume > 0 && metronomeSound !== "default"
         ? metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })) : [],
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
@@ -1168,9 +1198,17 @@
     activateClick();
   }
 
-  function changeInstrument(program: number) {
-    synthProgram = program;
-    localStorage.setItem("sheetplayer-synth-program", String(program));
+  function changeInstrument(program: number, track?: number) {
+    if (track === undefined) {
+      synthProgram = program;
+      localStorage.setItem("sheetplayer-synth-program", String(program));
+    } else if (selected) {
+      const next = { ...trackInstruments };
+      if (program === -2) delete next[track];
+      else next[track] = program;
+      trackInstruments = next;
+      localStorage.setItem("sheetplayer-track-instruments:" + selected.id, JSON.stringify(next));
+    }
     if (!renderer || !ready || !playing || preparing) return;
     if (backgroundListening) {
       refreshListeningRange(renderer);
@@ -1183,20 +1221,22 @@
 
   function setScoreInstruments() {
     // AlphaTab also emits the score's original instrument on the first beat.
-    for (const { automation, original, bank } of instrumentChanges) {
-      automation.value = synthProgram < 0 ? original : bank ? 0 : synthProgram;
+    for (const { track, automation, original, bank } of instrumentChanges) {
+      const program = trackInstruments[track] ?? synthProgram;
+      automation.value = program < 0 ? original : bank ? 0 : program;
     }
     for (const track of tracks) {
       const original = originalInstruments.get(track.index);
       if (!original || track.playbackInfo.primaryChannel === 9 || track.isPercussion) continue;
-      track.playbackInfo.program = synthProgram < 0 ? original.program : synthProgram;
-      track.playbackInfo.bank = synthProgram < 0 ? original.bank : 0;
+      const program = trackInstruments[track.index] ?? synthProgram;
+      track.playbackInfo.program = program < 0 ? original.program : program;
+      track.playbackInfo.bank = program < 0 ? original.bank : 0;
     }
   }
 
   async function prepareSynthSound(api: AlphaTabApi) {
-    if (liveSynthProgram === synthProgram) return;
-    const program = synthProgram;
+    const instruments = instrumentKey();
+    if (liveInstruments === instruments) return;
     const position = api.tickPosition;
     const range = api.playbackRange;
     const signal = AbortSignal.any([request!.signal, AbortSignal.timeout(8000)]);
@@ -1220,7 +1260,7 @@
       api.loadMidiForScore();
     });
     if (api !== renderer) return;
-    liveSynthProgram = program;
+    liveInstruments = instruments;
     api.playbackRange = range;
     api.tickPosition = position;
     api.playbackSpeed = speed;
@@ -1266,7 +1306,7 @@
     countInPending = Boolean(count);
     try {
       activateClick();
-      if (count || liveSynthProgram !== synthProgram) api.player?.output.activate();
+      if (count || liveInstruments !== instrumentKey()) api.player?.output.activate();
       await prepareSynthSound(api);
       if (attempt !== playAttempt || api !== renderer) return;
       const prepare = active?.prepare(selectedStems(), true);
@@ -2244,7 +2284,7 @@
   }
 
   function canUseRecording(url: string, usage = settings.recordingUsage, offsets = audioOffsets, analysis = recordingAnalysis, shared = sharedTiming.recordings) {
-    return usage[url] ?? Number.isFinite(knownRecordingOffset(url, offsets, analysis, shared));
+    return usage[url] ?? sharedRecordingUsage[url] ?? Number.isFinite(knownRecordingOffset(url, offsets, analysis, shared));
   }
 
   function sourceRecordingOptions(track: model.Track, score = selected, personal = uploads,
@@ -2460,7 +2500,49 @@
     }
   }
 
-  function recordingReference(url: string, manual: boolean) {
+  function openTimingPreview(url: string, name: string) {
+    const api = renderer;
+    const bars = api?.tickCache?.masterBars;
+    if (!api || !bars?.length) return;
+    if (playing || countInPending) void togglePlayback();
+    preview?.pause();
+    const startTick = barAtTick(api, api.tickPosition)?.start ?? 0;
+    const start = secondsAtTick(api, startTick);
+    const endTick = bars.find((bar) => bar.end > startTick && secondsAtTick(api, bar.end) >= start + 12)?.end
+      ?? bars[bars.length - 1].end;
+    const end = secondsAtTick(api, endTick);
+    if (end <= start) return;
+    const indexes = recordingReference(url, true);
+    const channels = new Map(tracks.map(({ index }) => [index, !indexes.length || indexes.includes(index) ? 1 : 0]));
+    audioDialog.close();
+    timingPreview = {
+      url, name, start, length: end - start, initialOffset: knownRecordingOffset(url) ?? 0,
+      beats: metronomeTicks.filter(({ tick }) => tick >= startTick && tick < endTick)
+        .map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })),
+      movePlayhead(seconds) {
+        if (renderer === api && !playing) api.timePosition = seconds * 1000 / speed;
+      },
+      async renderReference(signal) {
+        const alphaTab = await loadNotationEngine();
+        signal.throwIfAborted();
+        return renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), {
+          start, end, output: .65, advance: 0, transpose, metronome: false, metronomeVolume: 0,
+          tracks: channels, stems: [], playbackRange: { startTick, endTick }
+        }, signal);
+      }
+    };
+  }
+
+  async function closeTimingPreview() {
+    const score = selected;
+    timingPreview = null;
+    await tick();
+    if (selected === score && score && !audioDialog.open) audioDialog.showModal();
+  }
+
+  function recordingReference(url: string, manual: boolean, wholeScore = false) {
+    if (wholeScore) return tracks.filter((track) => !track.isPercussion && track.playbackInfo.primaryChannel !== 9).map(({ index }) => index);
+
     if (manual) return [...recordingParts(url)].sort((a, b) => a - b);
     const recording = scoreRecordings().find((item) => item.url === url);
     if (!recording) return [];
@@ -2477,11 +2559,11 @@
     }
   }
 
-  function analyzeRecording(url: string, force = false): Promise<void> {
+  function analyzeRecording(url: string, force = false, wholeScore = false): Promise<void> {
     const api = renderer;
     const score = selected;
     const signal = request?.signal;
-    const references = recordingReference(url, force);
+    const references = recordingReference(url, force, wholeScore);
     const features = references.join(",");
     const known = recordingAnalysis[url];
     if (!api?.score || !score || !signal || !ready || (!force && !references.length)) return Promise.resolve();
@@ -2492,7 +2574,7 @@
     const existing = analysisJobs.get(url);
     if (existing) return existing.job.then(() => {
       if (existing.features !== features && !signal.aborted) {
-        return analyzeRecording(url);
+        return analyzeRecording(url, force, wholeScore);
       }
     });
     analysisBusy = { ...analysisBusy, [url]: true };
@@ -2507,7 +2589,7 @@
           ? alignmentNotes(alphaTab.midi.MidiFileGenerator, api.score, references) : [];
         const { gain, timing } = await inspectRecording(await response.arrayBuffer(), notes, signal);
         signal.throwIfAborted();
-        if (recordingReference(url, force).join(",") !== features) return;
+        if (recordingReference(url, force, wholeScore).join(",") !== features) return;
         const advance = timing?.offsetMs == null ? undefined : timing.offsetMs - teachMeAdvance;
         const previous = selectedStems();
         if (playing && !backgroundListening && Object.values(previous).includes(url) && !deferredAdvances.has(url)) {
@@ -2517,7 +2599,7 @@
           gain, advance, timingChecked: notes.length > 0, features, timing: timing ?? undefined
         } };
         localStorage.setItem("sheetplayer-recording-analysis-v6:" + score.id, JSON.stringify(recordingAnalysis));
-        if (!force || references.join(",") === recordingReference(url, false).join(",")) {
+        if (!force || wholeScore || references.join(",") === recordingReference(url, false).join(",")) {
           shareAutomaticOffset(url, references, timing ?? undefined);
         }
         updateRecordingSources(previous);
@@ -2547,7 +2629,7 @@
     for (const { url } of managedRecordings) {
       if (signal?.aborted) break;
       if (unknownOnly && (canUseRecording(url) || settings.recordingUsage[url] === false)) continue;
-      await analyzeRecording(url, force);
+      await analyzeRecording(url, force, force && !recordingReference(url, true).length);
     }
   }
 
@@ -2577,8 +2659,46 @@
     if (engine === active) applyMix();
   }
 
+  async function refreshChoirVisibility() {
+    if (visibilityBusy || !groups.length) return;
+    const generation = ++visibilityRequest;
+    try {
+      const response = await fetch("/api/choirs/visibility");
+      if (!response.ok) return;
+      const next = await response.json();
+      if (generation !== visibilityRequest || JSON.stringify(next) === JSON.stringify(choirVisibility)) return;
+      const before = selectedStems();
+      choirVisibility = next;
+      await tick();
+      updateRecordingSources(before);
+    } catch { /* Retry on the next catalog refresh or poll. */ }
+  }
+
+  async function updateChoirVisibility(scoreId: string, recording: string, enabled: boolean, groupId?: string) {
+    if (visibilityBusy) return;
+    visibilityBusy = true;
+    visibilityRequest++;
+    visibilityMessage = "";
+    try {
+      const response = await fetch("/api/choirs/visibility", {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scoreId, recording, enabled, groupId })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Choir visibility could not be updated.");
+      const before = selectedStems();
+      choirVisibility = result;
+      await tick();
+      updateRecordingSources(before);
+    } catch (error) {
+      visibilityMessage = error instanceof Error ? error.message : "Choir visibility could not be updated.";
+    } finally {
+      visibilityBusy = false;
+    }
+  }
+
   function toggleHidden(id: string) {
-    settings.hiddenScores = hiddenScores.has(id) ? settings.hiddenScores.filter((key) => key !== id)
+    settings.hiddenScores = personalHidden.has(id) ? settings.hiddenScores.filter((key) => key !== id)
       : [...settings.hiddenScores, id];
     saveSettings();
   }
@@ -2604,18 +2724,36 @@
     sync = new BrowserSettings(settings, receiveSettings, (message) => { settingsError = message; });
   }
 
+  async function loadDevices() {
+    try {
+      const response = await fetch("/api/settings/pairing");
+      if (response.ok) {
+        devices = (await response.json()).devices;
+        if (devices.some((device) => !device.current)) {
+          deviceLinked = true;
+          localStorage.setItem("sheetplayer-setup-linked", "on");
+        }
+      }
+    } catch {
+      pairingMessage = "Linked devices are unavailable.";
+    }
+  }
+
+  async function openSetup(section: "singing" | "sync") {
+    if (!settingsOpen) void toggleSettings();
+    await tick();
+    const heading = document.getElementById("settings-" + section);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "nearest" });
+  }
+
   async function toggleSettings() {
     settingsOpen = !settingsOpen;
     if (!settingsOpen) return;
     catalogOpen = shortcutsOpen = false;
     closePlayerOverlays();
     capturing = null;
-    try {
-      const response = await fetch("/api/settings/pairing");
-      if (response.ok) devices = (await response.json()).devices;
-    } catch {
-      pairingMessage = "Linked devices are unavailable.";
-    }
+    await loadDevices();
   }
 
   async function pair(action: string, value: Record<string, string> = {}) {
@@ -2641,6 +2779,10 @@
         pairingMessage = "Settings are now linked.";
       }
       if (result.devices) devices = result.devices;
+      if (devices.some((device) => !device.current)) {
+        deviceLinked = true;
+        localStorage.setItem("sheetplayer-setup-linked", "on");
+      }
     } catch (error) {
       pairingMessage = error instanceof Error ? error.message : "Pairing could not be completed.";
     } finally {
@@ -3062,6 +3204,9 @@
   }
 
   onMount(() => {
+    setupDismissed = localStorage.getItem("sheetplayer-setup-dismissed") === "on";
+    deviceLinked = localStorage.getItem("sheetplayer-setup-linked") === "on";
+    if (!setupDismissed && !deviceLinked) void loadDevices();
     levelVolume = localStorage.getItem("sheetplayer-compress-recordings") === "on";
     const savedMetronomeVolume = localStorage.getItem("sheetplayer-metronome-volume");
     if (savedMetronomeVolume !== null && Number.isFinite(Number(savedMetronomeVolume))) {
@@ -3101,7 +3246,11 @@
     systemPalette.addEventListener("change", updateSystemPalette);
     startSync();
     const timingPoll = setInterval(() => {
-      if (!document.hidden) void loadSharedTiming();
+      if (!document.hidden) {
+        void loadSharedTiming();
+        void refreshChoirVisibility();
+        if (!selected && !setupDismissed && !deviceLinked && !pairingBusy) void loadDevices();
+      }
     }, 15_000);
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     const warm = !connection?.saveData && typeof window.requestIdleCallback === "function"
@@ -3175,23 +3324,19 @@
         </section>
         <section class="settings-group" aria-labelledby="settings-rehearsal">
           <h3 id="settings-rehearsal">Rehearsal</h3>
-          <label>Synthesized sound
-            <select value={synthProgram} disabled={preparing} on:change={(event) => changeInstrument(Number(event.currentTarget.value))}>
-              {#each synthSounds as { program, label }}<option value={program}>{label}</option>{/each}
-            </select>
-          </label>
-          <SingingPreferences {groups} {voiceGroups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
+          <h4 id="settings-singing" tabindex="-1">I sing</h4>
+          <SingingPreferences bind:configured={singingConfigured} {groups} {voiceGroups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
             tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
             on:selectionchange={updateSingingSelection} />
           <button type="button" aria-pressed={backgroundListening} on:click={() => setBackgroundListening(!backgroundListening)}>Background listening</button>
           {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
         </section>
-        <ChoirConcerts bind:groups bind:concerts {scores} {openScore} {title} updateCatalog={async () => {
+        <ChoirConcerts bind:groups bind:concerts {scores} {hiddenScores} {openScore} {title} updateCatalog={async () => {
           uploadGroups = uploadGroups.filter((id) => groups.some((group) => group.id === id));
           await loadCatalog(true);
         }} />
         <section class="settings-group pairing" aria-labelledby="settings-sync">
-          <h3 id="settings-sync">Sync settings</h3>
+          <h3 id="settings-sync" tabindex="-1">Sync settings</h3>
           <button type="button" data-command="pair" disabled={pairingBusy} on:click={() => pair("issue")}>Generate pairing code <ShortcutBadge binding={shortcutFor("pair", overrides)} /></button>
           {#if pairingCode}
             <label>One-time code <input readonly value={pairingCode} on:focus={(event) => event.currentTarget.select()} /></label>
@@ -3225,6 +3370,7 @@
       <h2 id="score-audio-title">Score audio</h2>
       <button type="button" class="primary" on:click={() => audioDialog.close()}>Done</button>
     </div>
+    {#if visibilityMessage}<p role="alert">{visibilityMessage}</p>{/if}
     {#if selected}
       <fieldset class="recording-upload">
         <legend>Upload recording</legend>
@@ -3275,9 +3421,21 @@
               <div class="toolbar">
                 <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" placeholder="Unknown" value={recordingOffset ?? ""}
                   on:change={(event) => setRecordingOffset(recording.url, event.currentTarget.valueAsNumber)} /></label>
+                <button type="button" disabled={!ready || preparing} on:click={() => openTimingPreview(recording.url, recording.name)}>Adjust timing</button>
                 <button type="button" aria-pressed={usable} on:click={() => setRecordingUsage(recording.url, !usable)}>Show in mixer</button>
+                {#if recording.shared && selected.groups?.length}
+                  {@const visibleForChoir = sharedRecordingUsage[recording.url] ?? (recordingOffset !== undefined)}
+                  <button type="button" disabled={visibilityBusy}
+                    on:click={() => updateChoirVisibility(selected!.id, recording.url, !visibleForChoir)}>
+                    {visibleForChoir ? "Hide in mixer for everyone" : "Show in mixer for everyone"}
+                  </button>
+                {/if}
                 <button type="button" disabled={!ready || analysisBusy[recording.url]}
-                  on:click={() => analyzeRecording(recording.url, true)}>Analyze</button>
+                  on:click={() => analyzeRecording(recording.url, true, !reference)}>Analyze</button>
+                {#if reference}
+                  <button type="button" disabled={!ready || analysisBusy[recording.url]}
+                    on:click={() => analyzeRecording(recording.url, true, true)}>Analyze as tutti</button>
+                {/if}
                 {#if recording.ownedId}
                   <button type="button" disabled={audioWorking}
                     on:click={() => { if (recording.ownedId && confirm("Remove " + recording.name + "?")) void removeRecording(recording.ownedId); }}>Remove upload</button>
@@ -3291,7 +3449,7 @@
                   {#if analysis.advance !== undefined}Estimated offset {(analysis.timing?.offsetMs ?? analysis.advance) > 0 ? "+" : ""}{analysis.timing?.offsetMs ?? analysis.advance} ms.
                   {:else if analysis.timing?.status === "drift"}Timing varies across this recording.
                   {:else if analysis.timingChecked}No clear timing match.
-                  {:else if !reference}Assign a voice to estimate timing.{/if}
+                  {:else if !reference}Use Analyze to compare against the full score.{/if}
                   {#if analysis.timing}
                     Match confidence {Math.round(analysis.timing.reliability * 100)}%.
                     {#if analysis.timing.deviationMs !== null}Segment deviation {analysis.timing.deviationMs} ms.{/if}
@@ -3307,6 +3465,11 @@
       {/if}
     {/if}
   </dialog>
+
+  {#if timingPreview}
+    <RecordingTiming {...timingPreview} scoreAdvance={teachMeAdvance}
+      save={(offset) => timingPreview && setRecordingOffset(timingPreview.url, offset)} close={closeTimingPreview} />
+  {/if}
 
   <dialog use:dismissOnBackdrop class="midi-track-editor" bind:this={midiTrackDialog} aria-labelledby="midi-track-title"
     on:close={() => { if (!midiTrackDialog.open) editingMidiTrack = null; }}>
@@ -3428,6 +3591,21 @@
     {#if !selected || catalogOpen}
     <aside class="catalog" class:catalog-menu={selected} aria-label="Score catalog">
       <h1>Scores</h1>
+      {#if !selected && !setupDismissed && (!singingConfigured || !deviceLinked)}
+        <section class="settings-group home-setup" aria-label="Set up Sheetplayer">
+          <div class="toolbar">
+            <h2>Set up Sheetplayer</h2>
+            <button type="button" on:click={() => {
+              setupDismissed = true;
+              localStorage.setItem("sheetplayer-setup-dismissed", "on");
+            }}>Dismiss setup</button>
+          </div>
+          <div class="toolbar">
+            {#if !singingConfigured}<button type="button" on:click={() => openSetup("singing")}>Choose what I sing</button>{/if}
+            {#if !deviceLinked}<button type="button" on:click={() => openSetup("sync")}>Link devices</button>{/if}
+          </div>
+        </section>
+      {/if}
       <div class="search">
         <label class="sr-only" for="filter">Filter scores</label>
         <input id="filter" type="search" bind:this={filter} bind:value={query} placeholder="Filter scores" />
@@ -3467,6 +3645,7 @@
           {#if uploadMessage}<p class="muted" role="status">{uploadMessage}</p>{/if}
         </form>
       {/if}
+      {#if visibilityMessage}<p role="alert">{visibilityMessage}</p>{/if}
       {#if catalogError}
         <p class="feedback" role="alert">{catalogError}</p>
         <button type="button" data-command="retry-catalog" on:click={() => loadCatalog()}>Retry catalog <ShortcutBadge binding={shortcutFor("retry", overrides)} /></button>
@@ -3480,17 +3659,25 @@
           <section class="score-group" aria-labelledby={`group-${group.id}`}>
             <h2 id={`group-${group.id}`}>{group.name}</h2>
             {#each group.scores as score (score.id)}
-              {@const hidden = hiddenScores.has(score.id)}
+              {@const hiddenForChoir = choirHidden.has(group.id + ":" + score.id)}
+              {@const hidden = personalHidden.has(score.id) || hiddenForChoir}
               <div class="score-row" class:dimmed={hidden}>
                 <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => openScore(score)}>
                   <span>{title(score)}</span>
                   <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
                 </button>
                 {#if showHidden}
-                  <button type="button" class="icon-button" aria-label={(hidden ? "Show " : "Hide ") + title(score)}
-                    title={hidden ? "Show score" : "Hide score"} on:click={() => toggleHidden(score.id)}>
+                  <button type="button" class="icon-button" aria-label={(personalHidden.has(score.id) ? "Show " : "Hide ") + title(score)}
+                    title={personalHidden.has(score.id) ? "Show score for me" : "Hide score for me"} on:click={() => toggleHidden(score.id)}>
                     <Icon name={hidden ? "eyeOff" : "eye"} />
                   </button>
+                  {#if groups.some(({ id }) => id === group.id)}
+                    <button type="button" disabled={visibilityBusy}
+                      aria-label={title(score) + " · " + (hiddenForChoir ? "Show for everyone" : "Hide for everyone")}
+                      on:click={() => updateChoirVisibility(score.id, "", hiddenForChoir, group.id)}>
+                      {hiddenForChoir ? "Show for everyone" : "Hide for everyone"}
+                    </button>
+                  {/if}
                 {/if}
               </div>
             {/each}
@@ -3646,11 +3833,16 @@
                 </button>
               {/each}
             </div>
-            {#if hasStems}
-              <div class="mixer-head">
+            <div class="mixer-head">
+              {#if hasStems}
                 <label>Default sound <select bind:value={settings.globalAudioSource} on:change={() => updateSource()}><option value="virtual">Synthesized</option><option value="recorded">TeachMe</option></select></label>
-              </div>
-            {/if}
+              {/if}
+              <label>Default instrument
+                <select aria-label="Default instrument" value={synthProgram} disabled={preparing} on:change={(event) => changeInstrument(Number(event.currentTarget.value))}>
+                  {#each synthSounds as { program, label }}<option value={program}>{label}</option>{/each}
+                </select>
+              </label>
+            </div>
             <div class="voice-strips" role="group" aria-label="Track controls">
               {#each tracks as track (track.index)}
                 {@const name = displayTrackName(track, midiVoiceAssignments)}
@@ -3695,6 +3887,15 @@
                       <option value="upload">Upload audio…</option>
                     </select>
                   </label>
+                  {#if !track.isPercussion && track.playbackInfo.primaryChannel !== 9}
+                    <label class="voice-source"><span class="sr-only">{name} instrument</span>
+                      <select value={trackInstruments[track.index] ?? -2} disabled={preparing}
+                        on:change={(event) => changeInstrument(Number(event.currentTarget.value), track.index)}>
+                        <option value={-2}>Default instrument</option>
+                        {#each synthSounds as { program, label }}<option value={program}>{label}</option>{/each}
+                      </select>
+                    </label>
+                  {/if}
                 </div>
               {/each}
               <div class="voice-strip metronome-strip">

@@ -81,6 +81,16 @@ export class AccessStore {
         id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
         name TEXT NOT NULL, date TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS choir_visibility (
+        group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        score_id TEXT NOT NULL, recording TEXT NOT NULL, enabled INTEGER NOT NULL,
+        PRIMARY KEY (group_id, score_id, recording)
+      );
+      CREATE TABLE IF NOT EXISTS concert_choirs (
+        concert_id TEXT NOT NULL REFERENCES concerts(id) ON DELETE CASCADE,
+        group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        PRIMARY KEY (concert_id, group_id)
+      );
       CREATE TABLE IF NOT EXISTS concert_scores (
         concert_id TEXT NOT NULL REFERENCES concerts(id) ON DELETE CASCADE,
         score_id TEXT NOT NULL, PRIMARY KEY (concert_id, score_id)
@@ -479,28 +489,65 @@ export class AccessStore {
     this.db.prepare("DELETE FROM memberships WHERE profile = ? AND group_id = ?").run(profile, groupId);
   }
 
+  choirVisibility(profile: string) {
+    return this.db.prepare(`SELECT group_id AS groupId, score_id AS scoreId, recording, enabled
+      FROM choir_visibility JOIN memberships USING (group_id) WHERE profile = ?`)
+      .all(profile) as { groupId: string; scoreId: string; recording: string; enabled: number }[];
+  }
+
+  updateChoirVisibility(profile: string, groupIds: string[], score: string, recording: string, enabled: boolean) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const update = this.db.prepare(`INSERT INTO choir_visibility (group_id, score_id, recording, enabled)
+        SELECT group_id, ?, ?, ? FROM memberships WHERE profile = ? AND group_id = ?
+        ON CONFLICT (group_id, score_id, recording) DO UPDATE SET enabled = excluded.enabled`);
+      for (const id of groupIds) update.run(score, recording, Number(enabled), profile, id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   concertsForProfile(profile: string) {
     const concerts = this.db.prepare(`
       SELECT concerts.id, group_id AS groupId, name, date, time FROM concerts
-      JOIN memberships USING (group_id) WHERE profile = ?
+      WHERE EXISTS (
+        SELECT 1 FROM memberships WHERE profile = ?
+        AND (memberships.group_id = concerts.group_id OR EXISTS (
+          SELECT 1 FROM concert_choirs WHERE concert_id = concerts.id AND group_id = memberships.group_id
+        ))
+      )
       ORDER BY date = '', date, time, name COLLATE NOCASE
     `).all(profile) as { id: string; groupId: string; name: string; date: string; time: string }[];
     const scores = this.db.prepare("SELECT score_id AS id FROM concert_scores WHERE concert_id = ? ORDER BY rowid");
-    return concerts.map((concert) => ({ ...concert, scoreIds: scores.all(concert.id).map((score) => String(score.id)) }));
+    const choirs = this.db.prepare("SELECT group_id FROM concert_choirs WHERE concert_id = ? ORDER BY group_id");
+    return concerts.map((concert) => ({
+      ...concert, groupIds: [concert.groupId, ...choirs.all(concert.id).map(({ group_id }) => String(group_id))],
+      scoreIds: scores.all(concert.id).map((score) => String(score.id))
+    }));
   }
 
-  createConcert(profile: string, groupId: string, name: string, date: string, time = "", copyFrom = "") {
+  createConcert(profile: string, groupId: string, name: string, date: string, time = "", copyFrom = "", add: string[] = [], remove: string[] = [], extraChoirs: string[] = []) {
     const concertId = id();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const inserted = this.db.prepare(`
         INSERT INTO concerts (id, group_id, name, date, time)
         SELECT ?, group_id, ?, ?, ? FROM memberships WHERE profile = ? AND group_id = ?
-        AND (? = '' OR EXISTS (SELECT 1 FROM concerts WHERE id = ? AND group_id = memberships.group_id))
+        AND (? = '' OR EXISTS (
+          SELECT 1 FROM concerts WHERE id = ? AND (concerts.group_id = memberships.group_id OR EXISTS (
+            SELECT 1 FROM concert_choirs WHERE concert_id = concerts.id AND group_id = memberships.group_id
+          ))
+        ))
       `).run(concertId, name, date, time, profile, groupId, copyFrom, copyFrom);
       if (inserted.changes && copyFrom) {
         this.db.prepare(`INSERT INTO concert_scores (concert_id, score_id)
           SELECT ?, score_id FROM concert_scores WHERE concert_id = ? ORDER BY rowid`).run(concertId, copyFrom);
+      }
+      if (inserted.changes) {
+        this.addConcertChoirs(profile, concertId, extraChoirs);
+        this.applyConcertScores(concertId, add, remove);
       }
       this.db.exec("COMMIT");
       return inserted.changes ? concertId : false;
@@ -510,17 +557,44 @@ export class AccessStore {
     }
   }
 
-  editConcert(profile: string, concertId: string, name: string, date: string, time: string) {
-    return this.db.prepare(`UPDATE concerts SET name = ?, date = ?, time = ?
-      WHERE id = ? AND group_id IN (SELECT group_id FROM memberships WHERE profile = ?)`)
-      .run(name, date, time, concertId, profile).changes > 0;
+  editConcert(profile: string, concertId: string, name: string, date: string, time: string, add: string[] = [], remove: string[] = [], extraChoirs: string[] = []) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const updated = this.db.prepare(`UPDATE concerts SET name = ?, date = ?, time = ?
+        WHERE id = ? AND EXISTS (
+          SELECT 1 FROM memberships WHERE profile = ? AND (memberships.group_id = concerts.group_id OR EXISTS (
+            SELECT 1 FROM concert_choirs WHERE concert_id = concerts.id AND group_id = memberships.group_id
+          ))
+        )`)
+        .run(name, date, time, concertId, profile).changes > 0;
+      if (updated) {
+        this.addConcertChoirs(profile, concertId, extraChoirs);
+        this.applyConcertScores(concertId, add, remove);
+      }
+      this.db.exec("COMMIT");
+      return updated;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private addConcertChoirs(profile: string, concertId: string, groupIds: string[]) {
+    const insert = this.db.prepare(`INSERT OR IGNORE INTO concert_choirs (concert_id, group_id)
+      SELECT ?, group_id FROM memberships WHERE profile = ? AND group_id = ?
+      AND group_id <> (SELECT group_id FROM concerts WHERE id = ?)`);
+    for (const groupId of groupIds) insert.run(concertId, profile, groupId, concertId);
+  }
+
+  private applyConcertScores(concertId: string, add: string[], remove: string[]) {
+    const insert = this.db.prepare("INSERT OR IGNORE INTO concert_scores VALUES (?, ?)");
+    const deleteScore = this.db.prepare("DELETE FROM concert_scores WHERE concert_id = ? AND score_id = ?");
+    for (const id of remove) deleteScore.run(concertId, id);
+    for (const id of add) insert.run(concertId, id);
   }
 
   updateConcertScore(profile: string, concertId: string, scoreId: string, remove: boolean) {
-    const concert = this.db.prepare(`
-      SELECT concerts.id FROM concerts JOIN memberships USING (group_id)
-      WHERE concerts.id = ? AND profile = ?
-    `).get(concertId, profile);
+    const concert = this.concertsForProfile(profile).find(({ id }) => id === concertId);
     if (!concert) return;
     this.db.prepare(remove
       ? "DELETE FROM concert_scores WHERE concert_id = ? AND score_id = ?"

@@ -1,0 +1,216 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { dismissOnBackdrop } from "$lib/client/dialog";
+  import { clickSamples, scheduleClick } from "$lib/client/playback-sounds";
+
+  export let name: string;
+  export let url: string;
+  export let start: number;
+  export let length: number;
+  export let scoreAdvance: number;
+  export let initialOffset: number;
+  export let beats: { time: number; accent: boolean }[];
+  export let movePlayhead: (seconds: number) => void;
+  export let renderReference: (signal: AbortSignal) => Promise<Blob>;
+  export let save: (offset: number) => void;
+  export let close: () => void;
+
+  let dialog: HTMLDialogElement;
+  let canvas: HTMLCanvasElement;
+  let reference: AudioBuffer;
+  let recording: AudioBuffer;
+  let audio: AudioContext;
+  let fixed: AudioBufferSourceNode | undefined;
+  let clickOutput: GainNode | undefined;
+  let take: { source: AudioBufferSourceNode; gain: GainNode } | undefined;
+  let rough = Math.round(initialOffset / 100) * 100;
+  let fine = initialOffset - rough;
+  let position = 0;
+  let started = 0;
+  let animation = 0;
+  let playing = false;
+  let message = "";
+  let controller: AbortController;
+
+  $: offset = Math.max(-10000, Math.min(10000, rough + fine));
+  $: if (canvas && reference && recording) draw(offset, position);
+
+  onMount(() => {
+    dialog.showModal();
+    controller = new AbortController();
+    const signal = controller.signal;
+    const decoder = new OfflineAudioContext(1, 1, 22050);
+    void Promise.all([
+      renderReference(signal).then((wave) => wave.arrayBuffer()).then((bytes) => decoder.decodeAudioData(bytes)),
+      fetch(url, { signal }).then((response) => {
+        if (!response.ok) throw new Error("Recording unavailable.");
+        return response.arrayBuffer();
+      }).then((bytes) => decoder.decodeAudioData(bytes))
+    ]).then(([synthesized, recorded]) => {
+      if (!signal.aborted) {
+        reference = synthesized;
+        recording = recorded;
+      }
+    }).catch(() => {
+      if (!signal.aborted) message = "Could not load audio for timing preview.";
+    });
+    return () => {
+      controller.abort();
+      stop();
+      void audio?.close();
+    };
+  });
+
+  function draw(advance: number, cursor: number) {
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    const { width, height } = canvas;
+    const colors = getComputedStyle(canvas);
+    context.clearRect(0, 0, width, height);
+    context.strokeStyle = colors.getPropertyValue("--line");
+    for (const { time, accent } of beats) {
+      const x = (time - start) * width / length;
+      context.lineWidth = accent ? 2 : 1;
+      context.beginPath();
+      context.moveTo(x, 0);
+      context.lineTo(x, height);
+      context.stroke();
+    }
+    function waveform(buffer: AudioBuffer, from: number, center: number, color: string) {
+      if (!context) return;
+      const data = buffer.getChannelData(0);
+      const samplesPerPixel = length * buffer.sampleRate / width;
+      context.strokeStyle = color;
+      context.lineWidth = 1;
+      context.beginPath();
+      for (let x = 0; x < width; x++) {
+        const first = Math.max(0, Math.floor(from * buffer.sampleRate + x * samplesPerPixel));
+        const last = Math.min(data.length, Math.ceil(from * buffer.sampleRate + (x + 1) * samplesPerPixel));
+        let low = 0;
+        let high = 0;
+        for (let sample = first; sample < last; sample++) {
+          low = Math.min(low, data[sample]);
+          high = Math.max(high, data[sample]);
+        }
+        context.moveTo(x, center + low * height * .23);
+        context.lineTo(x, center + high * height * .23);
+      }
+      context.stroke();
+    }
+    waveform(reference, 0, height / 4, colors.getPropertyValue("--accent"));
+    waveform(recording, start + (scoreAdvance + advance) / 1000, height * .75, colors.getPropertyValue("--secondary"));
+    context.strokeStyle = colors.color;
+    context.beginPath();
+    context.moveTo(cursor * width / length, 0);
+    context.lineTo(cursor * width / length, height);
+    context.stroke();
+  }
+
+  function shift(advance: number) {
+    if (!playing) return;
+    const now = audio.currentTime;
+    if (take) {
+      const { source, gain } = take;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setTargetAtTime(0, now, .005);
+      source.stop(now + .025);
+      take = undefined;
+    }
+    const source = audio.createBufferSource();
+    const gain = audio.createGain();
+    const cursor = Math.max(0, now - started);
+    const from = start + cursor + (scoreAdvance + advance) / 1000;
+    if (from >= recording.duration || cursor >= length) return;
+    source.buffer = recording;
+    gain.gain.value = 0;
+    source.connect(gain).connect(audio.destination);
+    const when = Math.max(now, started) + Math.max(0, -from);
+    gain.gain.setTargetAtTime(.35, when, .005);
+    source.start(when, Math.max(0, from));
+    take = { source, gain };
+  }
+
+  function stop() {
+    cancelAnimationFrame(animation);
+    clickOutput?.disconnect();
+    clickOutput = undefined;
+    fixed?.stop();
+    take?.source.stop();
+    fixed = undefined;
+    take = undefined;
+    playing = false;
+    position = 0;
+  }
+
+  async function play() {
+    if (playing) {
+      stop();
+      return;
+    }
+    audio ??= new AudioContext();
+    await audio.resume();
+    if (controller.signal.aborted || playing) return;
+    let lastSeek = -1;
+    started = audio.currentTime + .035;
+    fixed = audio.createBufferSource();
+    fixed.buffer = reference;
+    fixed.connect(audio.destination);
+    fixed.start(started);
+    playing = true;
+    shift(offset);
+    clickOutput = audio.createGain();
+    clickOutput.connect(audio.destination);
+    for (const { time, accent } of beats) {
+      scheduleClick(audio, clickSamples("wood", accent, audio.sampleRate), .55, started + time - start, clickOutput);
+    }
+    const frame = () => {
+      position = Math.max(0, audio.currentTime - started);
+      if (position >= length) stop();
+      else {
+        const step = Math.floor(position * 10);
+        if (step !== lastSeek) {
+          movePlayhead(start + position);
+          lastSeek = step;
+        }
+        animation = requestAnimationFrame(frame);
+      }
+    };
+    animation = requestAnimationFrame(frame);
+  }
+
+  function slide(event: Event, coarse: boolean) {
+    const value = Number((event.currentTarget as HTMLInputElement).value);
+    if (coarse) rough = value;
+    else fine = value;
+    shift(Math.max(-10000, Math.min(10000, rough + fine)));
+  }
+</script>
+
+<dialog bind:this={dialog} class="score-audio-dialog timing-dialog" aria-labelledby="recording-timing-title" use:dismissOnBackdrop={close}
+  on:cancel|preventDefault={close}>
+  <h2 id="recording-timing-title">Adjust recording timing</h2>
+  <p>{name}</p>
+  {#if message}
+    <p role="alert">{message}</p>
+  {:else if !reference || !recording}
+    <p role="status">Preparing timing preview…</p>
+  {:else}
+    <p class="muted">Preview from {Math.round(start)} s · Synthesized score above · Recording below</p>
+    <canvas bind:this={canvas} width="1000" height="180" aria-label="Score and recording waveforms with metronome beat lines"></canvas>
+    <button type="button" on:click={play}>{playing ? "Stop preview" : "Play preview"}</button>
+  {/if}
+  <label>Coarse advance <input type="range" min="-10000" max="10000" step="100" value={rough} on:input={(event) => slide(event, true)} /></label>
+  <label>Fine advance <input type="range" min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
+  <p>{offset} ms</p>
+  <div class="toolbar">
+    <button type="button" class="primary" on:click={() => { stop(); save(offset); close(); }}>Save timing</button>
+    <button type="button" on:click={close}>Cancel</button>
+  </div>
+</dialog>
+
+<style>
+  .timing-dialog { margin: auto auto .6rem; max-height: 65dvh; }
+  .timing-dialog::backdrop { background: #0004; }
+  canvas { display: block; width: 100%; margin-block: .6rem; border: 1px solid var(--line); }
+  label { display: grid; margin-block: .6rem; gap: .3rem; }
+</style>

@@ -48,9 +48,20 @@ export function uploadsForProfile(profile: string): Score[] {
 
 export function accessibleScore(sessionId: string, scoreId: string): Score | null {
   const shared = getCatalogSnapshot().scores.find((score) => score.id === scoreId);
-  if (shared) return canAccessScore(sessionId, shared) ? shared : null;
+  if (shared) return visibleScores([shared], accessibleGroups(sessionId))[0] ?? null;
   if (!scoreId.startsWith("upload-")) return null;
   const profile = settingsStore().profile(sessionId);
   const upload = accessStore().getUploadForProfile(profile, scoreId.slice("upload-".length));
   return upload ? scoreFromUpload(upload) : null;
+}
+
+
+export function visibleConcerts(profile: string, library: Score[]) {
+  const members = new Set(accessStore().groupsForProfile(profile).map(({ id }) => id));
+  const scores = new Map(library.map((score) => [score.id, score]));
+  return accessStore().concertsForProfile(profile).map((concert) => ({
+    ...concert,
+    scoreIds: concert.scoreIds.filter((id) => scores.get(id)?.groups?.some((group) =>
+      members.has(group.id) && concert.groupIds.includes(group.id)))
+  }));
 }

@@ -7,6 +7,7 @@
     singingVoiceForScope, type SingingPreferences as Preferences, type SingingTrack
   } from "$lib/client/singing-preferences";
 
+  export let configured = false;
   export let groups: { id: string; name: string }[] = [];
   export let scoreId: string | null = null;
   export let scoreGroups: { id: string; name: string }[] = [];
@@ -19,6 +20,7 @@
   let scope = allChoirsScope;
   let hydrated = false;
 
+  $: configured = Object.keys(preferences.defaults).length > 0 || Object.keys(preferences.scores).length > 0;
   $: scopeVoice = singingVoiceForScope(preferences, scope);
   $: inherited = scope !== allChoirsScope && !Object.hasOwn(preferences.defaults, scope);
   $: scoreGroupIds = scoreGroups.map((group) => group.id);

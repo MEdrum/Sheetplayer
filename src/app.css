@@ -641,3 +641,6 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
   text-align: center;
   pointer-events: none;
 }
+
+.home-setup { margin-block: .6rem; }
+.home-setup h2, #settings-singing { margin: 0; font: 600 1rem system-ui, sans-serif; }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount } from "svelte";
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { concertScoreDuration } from "$lib/client/concert-duration";
   import type { Concert, Score } from "$lib/types";
@@ -7,6 +7,7 @@
   export let groups: { id: string; name: string }[];
   export let concerts: Concert[];
   export let scores: Score[];
+  export let hiddenScores: Set<string>;
   export let openScore: (score: Score) => void;
   export let updateCatalog: () => Promise<void>;
   export let title: (score: Score) => string;
@@ -23,7 +24,11 @@
   let time = "";
   let showPast = false;
   let adding = false;
-  let picker: HTMLSelectElement;
+  let showHidden = false;
+  let form: HTMLFormElement;
+  let participating: string[] = [];
+  let originalScores: string[] = [];
+  let draftScores = new Set<string>();
   let durations: Record<string, number | null> = {};
   let durationRequest: AbortController | undefined;
   let now = new Date();
@@ -34,6 +39,10 @@
       durationRequest?.abort();
     };
   });
+
+  function belongsTo(concert: Concert, id: string) {
+    return (concert.groupIds ?? [concert.groupId]).includes(id);
+  }
 
   function upcoming(concert: Concert, current: Date) {
     if (!concert.date) return true;
@@ -46,12 +55,12 @@
   }
 
   $: choir = groups.find((group) => group.id === groupId);
-  $: choirScores = scores.filter((score) => score.groups?.some((group) => group.id === groupId));
+  $: choirScores = scores.filter((score) => score.groups?.some((group) => participating.includes(group.id) || (mode === "list" && all.some((concert) => belongsTo(concert, group.id)))));
   $: byId = new Map(choirScores.map((score) => [score.id, score]));
-  $: all = concerts.filter((concert) => concert.groupId === groupId);
+  $: all = concerts.filter((concert) => belongsTo(concert, groupId));
   $: visible = all.filter((concert) => showPast || upcoming(concert, now));
   $: current = all.find((concert) => concert.id === editing);
-  $: available = choirScores.filter((score) => !current?.scoreIds.includes(score.id));
+  $: available = choirScores.filter((score) => showHidden || !hiddenScores.has(score.id));
   $: if (groupId) loadDurations(mode === "list" ? visible : current ? [current] : [], byId);
 
   function loadDurations(items: Concert[], library: Map<string, Score>) {
@@ -83,7 +92,7 @@
     return "≈ " + total + (missing ? " · " + missing + " missing" : "");
   }
 
-  async function change(change: Record<string, string>) {
+  async function change(change: { action: string; groupId?: string; [key: string]: unknown }) {
     if (busy) return;
     busy = true;
     message = "";
@@ -122,21 +131,35 @@
     name = concert?.name ?? "";
     date = duplicate ? "" : concert?.date ?? "";
     time = concert?.time ?? "";
-    adding = false;
+    adding = showHidden = false;
+    participating = concert?.groupIds ?? [concert?.groupId ?? groupId];
+    originalScores = concert?.scoreIds ?? [];
+    draftScores = new Set(originalScores);
     message = "";
     dialog.scrollTop = 0;
   }
 
-  async function save() {
-    const result = await change({ action: mode, groupId, concertId: editing, name, date, time });
-    if (!result || !dialog.open) return;
-    if (result.createdId) edit(concerts.find((concert) => concert.id === result.createdId));
-    else mode = "list";
+  function toggleScore(id: string) {
+    const next = new Set(draftScores);
+    if (!next.delete(id)) next.add(id);
+    draftScores = next;
   }
 
-  async function addScore(scoreId: string) {
-    if (!scoreId) return;
-    if (await change({ action: "add", concertId: editing, scoreId })) adding = false;
+  async function finish() {
+    if (busy) return;
+    if (mode === "list") {
+      dialog.close();
+      return;
+    }
+    if (!form?.reportValidity() || !name.trim()) {
+      message = "Enter a concert name.";
+      return;
+    }
+    const add = choirScores.filter(({ id }) => draftScores.has(id) && !originalScores.includes(id)).map(({ id }) => id);
+    const remove = originalScores.filter((id) => !draftScores.has(id));
+    const groupIds = groups.filter(({ id }) => participating.includes(id)).map(({ id }) => id);
+    const result = await change({ action: mode, groupId, groupIds, concertId: editing, name, date, time, add, remove });
+    if (result && dialog.open) dialog.close();
   }
 </script>
 
@@ -145,7 +168,7 @@
     <h3 id="settings-choirs">Choirs and concerts</h3>
     <div class="cards">
       {#each groups as group (group.id)}
-        {@const next = concerts.find((concert) => concert.groupId === group.id && upcoming(concert, now))}
+        {@const next = concerts.find((concert) => belongsTo(concert, group.id) && upcoming(concert, now))}
         <section class="card">
           <h4>{group.name}</h4>
           {#if next}
@@ -172,11 +195,12 @@
   </section>
 {/if}
 
-<dialog bind:this={dialog} use:dismissOnBackdrop aria-labelledby="concert-heading"
+<dialog bind:this={dialog} use:dismissOnBackdrop={finish} on:cancel|preventDefault={finish} aria-labelledby="concert-heading"
   on:close={() => { durationRequest?.abort(); groupId = message = ""; }}>
   <div class="toolbar">
     <h2 id="concert-heading">{choir?.name} · Concerts</h2>
-    <button type="button" on:click={() => dialog.close()}>Done</button>
+    {#if mode !== "list"}<button type="button" disabled={busy} on:click={() => mode = "list"}>Cancel edit</button>{/if}
+    <button type="button" disabled={busy} on:click={finish}>Done</button>
   </div>
   {#if message}<p role="alert">{message}</p>{/if}
   {#if mode === "list"}
@@ -200,46 +224,55 @@
               <button class="song" type="button" on:click={() => { dialog.close(); openScore(score); }}>{title(score)}</button>
             {:else}<span>Unavailable score</span>{/if}
           {/each}
-          <button type="button" on:click={() => edit(concert, true)}>Duplicate</button>
+          {#if (concert.groupIds ?? [concert.groupId]).every((id) => groups.some((group) => group.id === id))}
+            <button type="button" on:click={() => edit(concert, true)}>Duplicate</button>
+          {/if}
         </section>
       {:else}<p>No upcoming concerts</p>{/each}
     </div>
   {:else}
-    <form on:submit|preventDefault={save}>
+    <form bind:this={form} on:submit|preventDefault={finish}>
       <h3>{mode === "edit" ? "Edit concert" : mode === "duplicate" ? "Duplicate concert" : "Add concert"}</h3>
-      <label>Concert name <input required maxlength="120" bind:value={name} /></label>
+      <label>Concert name <input required maxlength="120" bind:value={name} disabled={busy} /></label>
       <div class="toolbar">
-        <label>Date <input type="date" bind:value={date} /></label>
-        <label>Start time <input type="time" bind:value={time} /></label>
-      </div>
-      <div class="toolbar">
-        <button class="primary" type="submit" disabled={busy || !name.trim()}>{mode === "edit" ? "Save changes" : "Create concert"}</button>
-        <button type="button" disabled={busy} on:click={() => mode = "list"}>Back to concerts</button>
+        <label>Date <input type="date" bind:value={date} disabled={busy} /></label>
+        <label>Start time <input type="time" bind:value={time} disabled={busy} /></label>
       </div>
     </form>
-    {#if current}
-      <h3>Scores · {lengthLabel(current.scoreIds, durations)}</h3>
-      {#each current.scoreIds as id (id)}
+    {#if groups.length > 1}
+      <div class="toolbar" role="group" aria-label="Participating choirs">
+        {#each groups as group (group.id)}
+          {@const included = participating.includes(group.id)}
+          {@const fixed = group.id === groupId || (current && belongsTo(current, group.id))}
+          <button type="button" aria-pressed={included} disabled={busy || fixed} on:click={() => {
+            participating = included ? participating.filter((id) => id !== group.id) : [...participating, group.id];
+            if (included) {
+              draftScores = new Set([...draftScores].filter((id) =>
+                originalScores.includes(id) || byId.get(id)?.groups?.some((choir) => participating.includes(choir.id))));
+            }
+          }}>{group.name}</button>
+        {/each}
+      </div>
+    {/if}
+    <h3>Scores{#if current} · {lengthLabel(current.scoreIds, durations)}{/if}</h3>
+    {#if adding}
+      <button type="button" aria-pressed={showHidden} on:click={() => showHidden = !showHidden}>Show hidden scores</button>
+      {#each available as score (score.id)}
+        <button class="score-toggle" type="button" aria-pressed={draftScores.has(score.id)} disabled={busy}
+          on:click={() => toggleScore(score.id)}>{title(score)}</button>
+      {:else}
+        <p>No scores to show.</p>
+      {/each}
+    {:else}
+      {#each [...draftScores] as id (id)}
         {@const score = byId.get(id)}
         {@const label = score ? title(score) : "Unavailable score"}
         <div class="row">
           <span>{label}</span>
-          {#if mode === "edit"}
-            <button type="button" aria-label={"Remove " + label} disabled={busy}
-              on:click={() => change({ action: "remove", concertId: editing, scoreId: id })}>×</button>
-          {/if}
+          <button type="button" aria-label={"Remove " + label} disabled={busy} on:click={() => toggleScore(id)}>×</button>
         </div>
       {/each}
-      {#if mode === "edit" && available.length}
-        {#if adding}
-          <select bind:this={picker} aria-label="Add score" disabled={busy} on:change={(event) => addScore(event.currentTarget.value)}>
-            <option value="">Choose a score</option>
-            {#each available as score (score.id)}<option value={score.id}>{title(score)}</option>{/each}
-          </select>
-        {:else}
-          <button type="button" disabled={busy} on:click={async () => { adding = true; await tick(); picker?.focus(); }}>Add score</button>
-        {/if}
-      {/if}
+      <button type="button" disabled={busy || !choirScores.length} on:click={() => adding = true}>Add scores</button>
     {/if}
   {/if}
 </dialog>
@@ -270,9 +303,10 @@
   dialog .toolbar, form, dialog h3 { margin-bottom: .75rem; }
   form { max-width: 32rem; }
   form label { display: grid; gap: .3rem; margin-bottom: .5rem; }
-  input, select { min-width: 0; max-width: 100%; }
+  input { min-width: 0; max-width: 100%; }
   .concert-title { display: grid; gap: .35rem; padding: .65rem; }
   .concert-title strong { font-size: 1.1rem; }
+  .score-toggle { display: block; width: 100%; text-align: left; margin-block: .3rem; }
   .song { text-align: left; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .3rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 </style>

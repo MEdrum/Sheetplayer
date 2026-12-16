@@ -23,6 +23,7 @@ export interface Score {
 export interface Concert {
   id: string;
   groupId: string;
+  groupIds?: string[];
   name: string;
   date: string;
   time: string;

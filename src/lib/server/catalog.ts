@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { XMLParser } from "fast-xml-parser";
 import type { Score, ScoreFormat } from "$lib/types";
+import { sortScores } from "../sort-scores";
+
+export { sortScores };
 
 const formats: Record<string, ScoreFormat> = {
   ".musicxml": "musicxml",
@@ -75,13 +78,6 @@ export function scoreFromDavEntry(path: string, modifiedAt: string | null, size:
     ready: format !== "mscz",
     ...(sourceId ? { sourceId } : {})
   };
-}
-
-export function sortScores(scores: Score[]): Score[] {
-  return [...scores].sort((a, b) => {
-    const timestamp = (score: Score) => (score.modifiedAt && Date.parse(score.modifiedAt)) || 0;
-    return timestamp(b) - timestamp(a) || a.path.localeCompare(b.path);
-  });
 }
 
 function pathSegments(path: string): string[] {

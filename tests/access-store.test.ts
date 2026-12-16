@@ -217,6 +217,23 @@ it("shares multiple concerts and scores only with current choir members", () => 
     { id: copy, time: "19:00", scoreIds: ["score-a", "score-b"] },
     { id: spring.id }
   ]);
+
+  const secondChoir = access.createGroup("Second choir");
+  const secondInvite = access.createInvitation({
+    name: "Second invite", groupIds: [secondChoir.id], accent: "#000000", secondaryAccent: "#ffffff", expiresAt: null
+  });
+  access.acceptInvitation("bob", secondInvite.token);
+  access.acceptInvitation("carol", secondInvite.token);
+  expect(access.editConcert("bob", winter.id, "Joint concert", "2026-12-21", "18:30",
+    ["score-c"], ["score-b"], [secondChoir.id])).toBe(true);
+  expect(access.concertsForProfile("carol")).toMatchObject([
+    { id: winter.id, groupIds: [choir.id, secondChoir.id], scoreIds: ["score-a", "score-c"] }
+  ]);
+  access.updateChoirVisibility("outsider", [secondChoir.id], "score-c", "", false);
+  expect(access.choirVisibility("carol")).toEqual([]);
+  access.updateChoirVisibility("bob", [secondChoir.id], "score-c", "", false);
+  expect(access.choirVisibility("carol")).toMatchObject([{ groupId: secondChoir.id, scoreId: "score-c", enabled: 0 }]);
+  expect(access.choirVisibility("outsider")).toEqual([]);
 });
 
 it("keeps recordings isolated by profile and replaces only the selected part", () => {
