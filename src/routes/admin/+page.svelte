@@ -341,7 +341,7 @@
 
     <section>
       <h2>Musical voice groups</h2>
-      <p>Choose the voice groups available in MIDI track labels and “I sing”.</p>
+      <p>Choose the voice groups available in MIDI track labels and My singing voice.</p>
       <fieldset class="voice-groups">
         <legend>Visible voice groups</legend>
         {#each builtInVoiceGroups as voice (voice.id)}

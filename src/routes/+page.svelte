@@ -3318,7 +3318,8 @@
         </section>
         <section class="settings-group" aria-labelledby="settings-rehearsal">
           <h3 id="settings-rehearsal">Rehearsal</h3>
-          <h4 id="settings-singing" tabindex="-1">I sing</h4>
+          <h4 id="settings-singing" tabindex="-1">My singing voice</h4>
+          <p class="muted">Highlights your part in the score and can play your starting pitch during count-in.</p>
           <SingingPreferences bind:configured={singingConfigured} {groups} {voiceGroups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
             tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
             on:selectionchange={updateSingingSelection} />
@@ -3594,7 +3595,7 @@
             }}>Dismiss setup</button>
           </div>
           <div class="toolbar">
-            {#if !singingConfigured}<button type="button" on:click={() => openSetup("singing")}>Choose what I sing</button>{/if}
+            {#if !singingConfigured}<button type="button" on:click={() => openSetup("singing")}>Choose my singing voice</button>{/if}
             {#if !deviceLinked}<button type="button" on:click={() => openSetup("sync")}>Link devices</button>{/if}
           </div>
         </section>

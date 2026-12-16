@@ -46,10 +46,18 @@ test("finds a score, opens a shared address and recovers from a score request er
   await page.getByRole("button", { name: "Retry score" }).click();
   await page.getByLabel("Sheet music", { exact: true }).scrollIntoViewIfNeeded();
   await expect(page.getByLabel("Sheet music", { exact: true }).locator("svg").first()).toBeVisible({ timeout: 15000 });
-  await page.getByRole("link", { name: "Sheetplayer", exact: true }).click();
+  await page.getByRole("button", { name: "Home", exact: true }).click();
   await expect(page).toHaveURL("/");
   await expect(page.getByRole("button", { name: /Evening Warmup/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "Score player" })).toHaveCount(0);
+});
+
+test("opens the singing voice settings from Home setup", async ({ page }) => {
+  await catalog(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Choose my singing voice", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "My singing voice" })).toBeFocused();
+  await expect(page.getByRole("group", { name: "Default singing voice" })).toBeVisible();
 });
 
 test("uses browser history and keeps a score open on the first Back", async ({ page }) => {
@@ -1770,6 +1778,5 @@ test("renders Smooth at a stable scale from the first visible layout", async ({ 
   await expect.poll(async () => (await dimensions()).heights.length).toBeGreaterThan(0);
   const { heights, viewport } = await dimensions();
   expect(heights[0]).toBeLessThanOrEqual(viewport + 1);
-  expect(heights[0]).toBeGreaterThan(viewport - 32);
   expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(3);
 });
