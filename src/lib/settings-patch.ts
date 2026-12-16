@@ -1,6 +1,8 @@
 import type { AudioSource, Settings } from "./types";
 
 export interface SettingsPatch {
+  hiddenScores?: Record<string, boolean>;
+  recordingUsage?: Record<string, boolean | null>;
   tempo?: number;
   globalAudioSource?: Settings["globalAudioSource"];
   voiceVolumes?: Record<string, number | null>;
@@ -27,6 +29,10 @@ export function diffSettings(before: Settings, after: Settings): SettingsPatch {
   const patch: SettingsPatch = {};
   if (before.tempo !== after.tempo) patch.tempo = after.tempo;
   if (before.globalAudioSource !== after.globalAudioSource) patch.globalAudioSource = after.globalAudioSource;
+  const hidden = flags(before.hiddenScores ?? [], after.hiddenScores ?? []);
+  const usage = changes(before.recordingUsage ?? {}, after.recordingUsage ?? {});
+  if (Object.keys(hidden).length) patch.hiddenScores = hidden;
+  if (Object.keys(usage).length) patch.recordingUsage = usage;
   const volume = changes(before.voiceVolumes, after.voiceVolumes);
   const mix = changes(before.voiceMixes, after.voiceMixes);
   const muted = flags(before.mutedVoices, after.mutedVoices);
@@ -54,6 +60,8 @@ function applyFlags(source: string[], patch?: Record<string, boolean>): string[]
 
 export function applySettingsPatch(settings: Settings, patch: SettingsPatch): Settings {
   return {
+    hiddenScores: applyFlags(settings.hiddenScores ?? [], patch.hiddenScores),
+    recordingUsage: applyValues(settings.recordingUsage ?? {}, patch.recordingUsage),
     tempo: patch.tempo ?? settings.tempo,
     globalAudioSource: patch.globalAudioSource ?? settings.globalAudioSource,
     voiceVolumes: applyValues(settings.voiceVolumes, patch.voiceVolumes),
@@ -66,6 +74,8 @@ export function applySettingsPatch(settings: Settings, patch: SettingsPatch): Se
 export function mergeSettingsPatches(previous: SettingsPatch, next: SettingsPatch): SettingsPatch {
   return {
     ...previous, ...next,
+    hiddenScores: { ...previous.hiddenScores, ...next.hiddenScores },
+    recordingUsage: { ...previous.recordingUsage, ...next.recordingUsage },
     voiceVolumes: { ...previous.voiceVolumes, ...next.voiceVolumes },
     voiceMixes: { ...previous.voiceMixes, ...next.voiceMixes },
     mutedVoices: { ...previous.mutedVoices, ...next.mutedVoices },

@@ -3,6 +3,8 @@ import { join } from "node:path";
 import type { Settings } from "$lib/types";
 
 export const defaultSettings: Settings = {
+  hiddenScores: [],
+  recordingUsage: {},
   voiceVolumes: {},
   emphasizedVoices: [],
   mutedVoices: [],
@@ -18,6 +20,11 @@ export function isSettings(value: unknown): value is Settings {
     && settings.tempo >= 20
     && settings.tempo <= 300
     && (settings.globalAudioSource === "virtual" || settings.globalAudioSource === "recorded")
+    && (settings.hiddenScores === undefined || (Array.isArray(settings.hiddenScores)
+      && settings.hiddenScores.every((key) => typeof key === "string" && scoreKey.test(key))))
+    && (settings.recordingUsage === undefined || (!!settings.recordingUsage && typeof settings.recordingUsage === "object"
+      && !Array.isArray(settings.recordingUsage) && Object.entries(settings.recordingUsage)
+        .every(([url, flag]) => recordingKey.test(url) && typeof flag === "boolean")))
     && !!settings.voiceVolumes
     && typeof settings.voiceVolumes === "object"
     && Object.values(settings.voiceVolumes).every((volume) => typeof volume === "number" && volume >= 0 && volume <= 1)
@@ -56,6 +63,8 @@ export class SettingsStore {
   }
 }
 
+const scoreKey = /^[a-z\d_-]{1,160}$/i;
+const recordingKey = /^\/api\/scores\/[a-z\d_-]{1,160}\/(?:audio\/|recordings\?audio=)[a-z\d_-]{1,160}$/i;
 const voiceKey = /^[a-z\d][a-z\d:_-]{0,95}$/i;
 
 export function isSettingsPatch(value: unknown): value is import("../settings-patch").SettingsPatch {
@@ -66,6 +75,8 @@ export function isSettingsPatch(value: unknown): value is import("../settings-pa
     if (!field || typeof field !== "object" || Array.isArray(field)) return false;
     const entries = Object.entries(field);
     if (entries.length > 500) return false;
+    if (key === "hiddenScores") return entries.every(([id, flag]) => scoreKey.test(id) && typeof flag === "boolean");
+    if (key === "recordingUsage") return entries.every(([url, flag]) => recordingKey.test(url) && (flag === null || typeof flag === "boolean"));
     return entries.every(([name, item]) => {
       if (!voiceKey.test(name) || ["constructor", "prototype"].includes(name)) return false;
       switch (key) {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  export let name: "play" | "pause" | "stop" | "loop" | "mixer" | "fullscreen" | "exitFullscreen" | "settings" | "home" | "scores" | "copy" | "edit" | "loading";
+  export let name: "eye" | "eyeOff" | "play" | "pause" | "stop" | "loop" | "mixer" | "fullscreen" | "exitFullscreen" | "settings" | "home" | "scores" | "copy" | "edit" | "loading";
 </script>
 
 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -25,6 +25,10 @@
     <circle cx="12" cy="12" r="3.3" />
   {:else if name === "home"}
     <path d="m3 10 9-7 9 7M5 9v12h5v-6h4v6h5V9" />
+  {:else if name === "eye" || name === "eyeOff"}
+    <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
+    <circle cx="12" cy="12" r="3" />
+    {#if name === "eyeOff"}<path d="M3 3l18 18" />{/if}
   {:else if name === "scores"}
     <path d="M9 5h11M9 12h11M9 19h11M4 5h.01M4 12h.01M4 19h.01" />
   {:else if name === "copy"}

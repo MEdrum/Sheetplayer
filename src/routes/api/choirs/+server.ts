@@ -10,13 +10,23 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   const change = await request.json().catch(() => null);
   const store = accessStore();
   const profile = settingsStore().profile(locals.sessionId);
+  let createdId: string | false = false;
+  const time = change?.time ?? "";
   if (change?.action === "leave" && typeof change.groupId === "string") {
     store.leaveGroup(profile, change.groupId);
-  } else if (change?.action === "create" && typeof change.groupId === "string" &&
+  } else if (["create", "edit", "duplicate"].includes(change?.action) &&
+      typeof time === "string" && (time === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(time)) &&
       typeof change.name === "string" && change.name.trim() && change.name.trim().length <= 120 &&
       typeof change.date === "string" && (change.date === "" || /^\d{4}-\d{2}-\d{2}$/.test(change.date) &&
         Number.isFinite(Date.parse(change.date)) && new Date(change.date).toISOString().slice(0, 10) === change.date)) {
-    if (!store.createConcert(profile, change.groupId, change.name.trim(), change.date)) throw error(404, "Choir not found.");
+    if (change.action === "edit" && typeof change.concertId === "string") {
+      if (!store.editConcert(profile, change.concertId, change.name.trim(), change.date, time)) throw error(404, "Concert not found.");
+    } else if (typeof change.groupId === "string" && (change.action === "create" ||
+        (change.action === "duplicate" && typeof change.concertId === "string" && change.concertId))) {
+      createdId = store.createConcert(profile, change.groupId, change.name.trim(), change.date, time,
+        change.action === "duplicate" ? change.concertId : "");
+      if (!createdId) throw error(404, "Choir or concert not found.");
+    } else throw error(400, "Invalid concert details.");
   } else if (["add", "remove"].includes(change?.action) &&
       typeof change.concertId === "string" && typeof change.scoreId === "string") {
     const concert = store.concertsForProfile(profile).find(({ id }) => id === change.concertId);
@@ -30,5 +40,5 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   } else {
     throw error(400, "Invalid choir action.");
   }
-  return json({ concerts: store.concertsForProfile(profile) });
+  return json({ createdId, concerts: store.concertsForProfile(profile) });
 };

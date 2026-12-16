@@ -25,6 +25,7 @@ export interface Concert {
   groupId: string;
   name: string;
   date: string;
+  time: string;
   scoreIds: string[];
 }
 
@@ -40,6 +41,8 @@ export interface Voice {
 export type AudioSource = "virtual" | "recorded" | "muted";
 
 export interface Settings {
+  hiddenScores: string[];
+  recordingUsage: Record<string, boolean>;
   voiceVolumes: Record<string, number>;
   emphasizedVoices: string[];
   mutedVoices: string[];

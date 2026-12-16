@@ -4,6 +4,7 @@
   import type { AlphaTabApi, model, synth } from "@coderline/alphatab";
   import type { PageData } from "./$types";
   import type { AudioSource, Concert, Score, Settings } from "$lib/types";
+  import { dismissOnBackdrop } from "$lib/client/dialog";
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { clickSamples, metronomeSounds, scheduleClick, synthSounds, type MetronomeSound } from "$lib/client/playback-sounds";
   import { playCountIn } from "$lib/client/count-in";
@@ -96,7 +97,8 @@
   let unavailableRecordings = new Set<string>();
   let audioChoices: Record<number, string> = {};
   let audioOffsets: Record<string, number> = {};
-  let recordingUsage: Record<string, boolean> = {};
+  let showHidden = false;
+  let preview: HTMLAudioElement | undefined;
   let uploads: { part: number; id: string; name: string; shared: boolean; owned: boolean }[] = [];
   let audioWorking = false;
   let alignmentMessage = "";
@@ -171,6 +173,7 @@
   let metronomeSound: MetronomeSound = "default";
   let synthProgram = -1;
   let liveSynthProgram = -1;
+  let instrumentChanges: { automation: model.Automation; original: number; bank: boolean }[] = [];
   let originalInstruments = new Map<number, { program: number; bank: number }>();
   let clickContext: AudioContext | undefined;
   let metronomeTicks: { tick: number; accent: boolean }[] = [];
@@ -241,7 +244,8 @@
 
   $: activeConcert = concerts.find((concert) => concert.id === concertFilter);
   $: concertScoreIds = activeConcert ? new Set(activeConcert.scoreIds) : null;
-  $: visibleScores = scores.filter((score) => (!concertScoreIds || concertScoreIds.has(score.id)) &&
+  $: hiddenScores = new Set(settings.hiddenScores);
+  $: visibleScores = scores.filter((score) => (showHidden || !hiddenScores.has(score.id)) && (!concertScoreIds || concertScoreIds.has(score.id)) &&
     score.name.toLowerCase().includes(query.trim().toLowerCase()));
   $: visibleScoreGroups = (() => {
     const groups = new Map<string, { id: string; name: string; scores: Score[] }>();
@@ -258,7 +262,7 @@
   })();
   $: managedRecordings = scoreRecordings(selected, uploads);
   $: usableRecordings = new Set(managedRecordings.filter(({ url }) =>
-    canUseRecording(url, recordingUsage, audioOffsets, recordingAnalysis, sharedTiming.recordings)).map(({ url }) => url));
+    canUseRecording(url, settings.recordingUsage, audioOffsets, recordingAnalysis, sharedTiming.recordings)).map(({ url }) => url));
   $: hasStems = tracks.some((track) => sourceRecordingOptions(
     track, selected, uploads, midiVoiceAssignments, recordingAssignments, usableRecordings
   ).length > 0);
@@ -461,6 +465,7 @@
   });
 
   async function openScore(score: Score) {
+    settingsOpen = shortcutsOpen = false;
     if (selected?.id === score.id) {
       void loadScore(score, true);
       return;
@@ -472,8 +477,7 @@
   }
 
   function closeScorePanels() {
-    midiTrackDialog?.close();
-    audioDialog?.close();
+    document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((dialog) => dialog.close());
     editingMidiTrack = null;
     voiceAction = null;
     capturing = null;
@@ -496,6 +500,25 @@
         new URL(location.href).searchParams.get("score") !== selected.id) return;
     closeScorePanels();
     playerHeading?.focus({ preventScroll: true });
+  }
+
+  function closePlayerOverlays() {
+    if (loopOpen) toggleLoopControls();
+    if (mixerOpen) void setMixerOpen(false);
+  }
+
+  function togglePlayerTools(panel: "view" | "practice") {
+    viewOpen = panel === "view" && !viewOpen;
+    practiceOpen = panel === "practice" && !practiceOpen;
+    if (viewOpen || practiceOpen) closePlayerOverlays();
+  }
+
+  function dismissPanels(event: PointerEvent) {
+    const target = event.target;
+    if (!(target instanceof Element) || target.closest("dialog")) return;
+    if (!target.closest(".catalog-menu, [aria-label='Scores']")) catalogOpen = false;
+    if (selected && !target.closest(".preferences, button[aria-label='Settings']")) settingsOpen = false;
+    if (shortcutsOpen && !target.closest(".shortcut-settings, .shortcut-toggle")) toggleShortcutSettings();
   }
 
   function rearmScoreBackStep(event: PointerEvent | KeyboardEvent) {
@@ -523,6 +546,7 @@
     renderer?.destroy();
     engine?.destroy();
     renderer = null;
+    instrumentChanges = [];
     engine = null;
     playbackMix = undefined;
     pitchPreview.stop();
@@ -545,10 +569,18 @@
     const controller = new AbortController();
     request = controller;
     selected = score;
+    showHidden = false;
     pdfView = false;
     audioChoices = readScoreSettings("recordings", score.id);
     audioOffsets = readScoreSettings("recording-offsets", score.id);
-    recordingUsage = readScoreSettings("recording-usage", score.id);
+    const legacyUsage = readScoreSettings("recording-usage", score.id);
+    const migrated = Object.entries(legacyUsage).filter((entry): entry is [string, boolean] =>
+      entry[0].startsWith("/api/scores/" + score.id + "/") && typeof entry[1] === "boolean");
+    if (migrated.length) {
+      settings.recordingUsage = { ...Object.fromEntries(migrated), ...settings.recordingUsage };
+      saveSettings();
+      localStorage.removeItem("sheetplayer-recording-usage:" + score.id);
+    }
     uploads = [];
     audioWorking = false;
     alignmentMessage = "";
@@ -841,6 +873,20 @@
       tracks = parsed.tracks;
       originalInstruments = new Map(tracks.map(({ index, playbackInfo }) =>
         [index, { program: playbackInfo.program, bank: playbackInfo.bank }]));
+      instrumentChanges = [];
+      const { Instrument, Bank } = alphaTab.model.AutomationType;
+      for (const track of tracks) {
+        if (track.playbackInfo.primaryChannel === 9 || track.isPercussion) continue;
+        for (const staff of track.staves) for (const bar of staff.bars) {
+          for (const voice of bar.voices) for (const beat of voice.beats) {
+            for (const automation of beat.automations) {
+              if (automation.type === Instrument || automation.type === Bank) {
+                instrumentChanges.push({ automation, original: automation.value, bank: automation.type === Bank });
+              }
+            }
+          }
+        }
+      }
       setScoreInstruments();
       liveSynthProgram = synthProgram;
       if (score.format === "midi") {
@@ -1122,10 +1168,27 @@
     activateClick();
   }
 
+  function changeInstrument(program: number) {
+    synthProgram = program;
+    localStorage.setItem("sheetplayer-synth-program", String(program));
+    if (!renderer || !ready || !playing || preparing) return;
+    if (backgroundListening) {
+      refreshListeningRange(renderer);
+      return;
+    }
+    renderer.pause();
+    playing = false;
+    void togglePlayback(true);
+  }
+
   function setScoreInstruments() {
+    // AlphaTab also emits the score's original instrument on the first beat.
+    for (const { automation, original, bank } of instrumentChanges) {
+      automation.value = synthProgram < 0 ? original : bank ? 0 : synthProgram;
+    }
     for (const track of tracks) {
       const original = originalInstruments.get(track.index);
-      if (!original || track.playbackInfo.primaryChannel === 9 || track.staves.some((staff) => staff.isPercussion)) continue;
+      if (!original || track.playbackInfo.primaryChannel === 9 || track.isPercussion) continue;
       track.playbackInfo.program = synthProgram < 0 ? original.program : synthProgram;
       track.playbackInfo.bank = synthProgram < 0 ? original.bank : 0;
     }
@@ -1143,10 +1206,17 @@
         api.midiLoaded.off(loaded);
         signal.removeEventListener("abort", aborted);
       };
-      const loaded = () => { cleanup(); resolve(); };
+      // Registration synchronously replays the last load, before the new request.
+      let requested = false;
+      const loaded = () => {
+        if (!requested) return;
+        cleanup();
+        resolve();
+      };
       const aborted = () => { cleanup(); reject(signal.reason); };
       api.midiLoaded.on(loaded);
       signal.addEventListener("abort", aborted, { once: true });
+      requested = true;
       api.loadMidiForScore();
     });
     if (api !== renderer) return;
@@ -1163,7 +1233,7 @@
     if (!backgroundListening) countIn = !countIn;
   }
 
-  async function togglePlayback() {
+  async function togglePlayback(resuming = false) {
     const api = renderer;
     if (!api || !ready) return;
     if (countInPending) {
@@ -1191,7 +1261,7 @@
       reachedEnd = false;
       api.timePosition = secondsAtTick(api, api.playbackRange?.startTick ?? 0) * 1000 / speed;
     }
-    const count = countIn ? new AbortController() : null;
+    const count = countIn && !resuming ? new AbortController() : null;
     countInAbort = count;
     countInPending = Boolean(count);
     try {
@@ -2173,7 +2243,7 @@
       Object.entries(offsets).find(([key]) => key.endsWith(":" + url))?.[1] ?? analysis[url]?.advance;
   }
 
-  function canUseRecording(url: string, usage = recordingUsage, offsets = audioOffsets, analysis = recordingAnalysis, shared = sharedTiming.recordings) {
+  function canUseRecording(url: string, usage = settings.recordingUsage, offsets = audioOffsets, analysis = recordingAnalysis, shared = sharedTiming.recordings) {
     return usage[url] ?? Number.isFinite(knownRecordingOffset(url, offsets, analysis, shared));
   }
 
@@ -2185,8 +2255,8 @@
 
   function setRecordingUsage(url: string, enabled: boolean) {
     if (!selected) return;
-    recordingUsage = { ...recordingUsage, [url]: enabled };
-    localStorage.setItem("sheetplayer-recording-usage:" + selected.id, JSON.stringify(recordingUsage));
+    settings.recordingUsage = { ...settings.recordingUsage, [url]: enabled };
+    saveSettings();
     void updateSource(false);
   }
 
@@ -2476,7 +2546,7 @@
     const signal = request?.signal;
     for (const { url } of managedRecordings) {
       if (signal?.aborted) break;
-      if (unknownOnly && (canUseRecording(url) || recordingUsage[url] === false)) continue;
+      if (unknownOnly && (canUseRecording(url) || settings.recordingUsage[url] === false)) continue;
       await analyzeRecording(url, force);
     }
   }
@@ -2507,6 +2577,12 @@
     if (engine === active) applyMix();
   }
 
+  function toggleHidden(id: string) {
+    settings.hiddenScores = hiddenScores.has(id) ? settings.hiddenScores.filter((key) => key !== id)
+      : [...settings.hiddenScores, id];
+    saveSettings();
+  }
+
   function saveSettings() {
     sync?.change(settings);
   }
@@ -2531,6 +2607,9 @@
   async function toggleSettings() {
     settingsOpen = !settingsOpen;
     if (!settingsOpen) return;
+    catalogOpen = shortcutsOpen = false;
+    closePlayerOverlays();
+    capturing = null;
     try {
       const response = await fetch("/api/settings/pairing");
       if (response.ok) devices = (await response.json()).devices;
@@ -2609,7 +2688,10 @@
   }
 
   async function showCatalog(selectSearch = false) {
+    settingsOpen = shortcutsOpen = false;
+    capturing = null;
     catalogOpen = !catalogOpen;
+    if (catalogOpen) closePlayerOverlays();
     if (!selected || catalogOpen) {
       await tick();
       filter?.focus();
@@ -2690,7 +2772,8 @@
     capturing = null;
     captureKey = shortcutError = "";
     if (shortcutsOpen) {
-      if (loopOpen) toggleLoopControls();
+      settingsOpen = catalogOpen = false;
+      closePlayerOverlays();
       void tick().then(() => document.getElementById("shortcut-title")?.focus({ preventScroll: true }));
     }
   }
@@ -2712,15 +2795,19 @@
       case "link": if (settingsOpen) document.querySelector<HTMLElement>('[data-field="link"]')?.focus(); return;
       case "scores":
         if (selected && !catalogOpen) void showCatalog(true);
-        else { filter?.focus(); filter?.select(); }
+        else { settingsOpen = false; filter?.focus(); filter?.select(); }
         return;
     }
     if (!selected) return;
+    if (["view", "practice", "follow", "mixer", "loop", "pick", "mute", "solo", "focus"].includes(command)) {
+      catalogOpen = settingsOpen = false;
+    }
     switch (command) {
       case "view": case "practice": case "fullscreen": click(command); return;
       case "copy": void copyScoreLink(); return;
       case "mixer": toggleMixerControls(); return;
       case "follow":
+        closePlayerOverlays();
         viewOpen = true;
         practiceOpen = false;
         void tick().then(() => document.querySelector<HTMLElement>('[data-field="follow"]')?.focus());
@@ -2742,7 +2829,7 @@
       case "loop": toggleLoopControls(); break;
       case "repeat": if (loop) clearLoop(); else applyLoop(!playing && !preparing); break;
       case "current": loopCurrentMeasure(); break;
-      case "pick": loopOpen = true; pickMeasures(); break;
+      case "pick": if (!loopOpen) toggleLoopControls(); pickMeasures(); break;
       case "loopStart": setPointAtPlayhead("start"); break;
       case "loopEnd": setPointAtPlayhead("end"); break;
       case "startBack": shiftLoopPoint("start", -1); break;
@@ -2866,11 +2953,10 @@
     voiceReturnFocus = null;
   }
 
-  function dismissVoiceChooserOnBackdrop(event: MouseEvent) {
-    if (event.target !== voiceDialog) return;
-    const bounds = voiceDialog.getBoundingClientRect();
-    if (event.clientX < bounds.left || event.clientX > bounds.right ||
-        event.clientY < bounds.top || event.clientY > bounds.bottom) closeVoiceChooser();
+  function previewRecording(audio: HTMLAudioElement) {
+    if (preview !== audio) preview?.pause();
+    preview = audio;
+    if (playing || countInPending) void togglePlayback();
   }
 
   function voiceChoiceKey(event: KeyboardEvent) {
@@ -2923,7 +3009,7 @@
   }
 
   function keyboard(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || voiceAction || midiTrackDialog?.open || audioDialog?.open) return;
+    if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
     if (event.key === "Escape") {
       if (capturing) { capturing = null; captureKey = shortcutError = ""; }
       else if (shortcutsOpen) toggleShortcutSettings();
@@ -2931,8 +3017,8 @@
       else if (loopOpen) toggleLoopControls();
       else if (mixerOpen) { void setMixerOpen(false); mixerToggle?.focus({ preventScroll: true }); }
       else if (catalogOpen) catalogOpen = false;
-      else if (viewOpen || practiceOpen) viewOpen = practiceOpen = false;
       else if (settingsOpen) settingsOpen = false;
+      else if (viewOpen || practiceOpen) viewOpen = practiceOpen = false;
       return;
     }
     if (capturing) {
@@ -3047,7 +3133,7 @@
   <meta name="theme-color" content={themeColors[activeTheme]} />
 </svelte:head>
 
-<svelte:window on:popstate={scoreBackStep} on:pointerdown={rearmScoreBackStep} on:wheel|capture|nonpassive={zoomScoreWithWheel}
+<svelte:window on:popstate={scoreBackStep} on:pointerdown={rearmScoreBackStep} on:pointerdown={dismissPanels} on:wheel|capture|nonpassive={zoomScoreWithWheel}
   on:keydown|capture={zoomScoreWithKeyboard} on:keydown={rearmScoreBackStep} on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
 <svelte:document on:visibilitychange={watchListeningPosition} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
@@ -3090,7 +3176,7 @@
         <section class="settings-group" aria-labelledby="settings-rehearsal">
           <h3 id="settings-rehearsal">Rehearsal</h3>
           <label>Synthesized sound
-            <select bind:value={synthProgram} on:change={(event) => localStorage.setItem("sheetplayer-synth-program", event.currentTarget.value)}>
+            <select value={synthProgram} disabled={preparing} on:change={(event) => changeInstrument(Number(event.currentTarget.value))}>
               {#each synthSounds as { program, label }}<option value={program}>{label}</option>{/each}
             </select>
           </label>
@@ -3134,7 +3220,7 @@
     {/if}
   </div>
 
-  <dialog class="score-audio-dialog" bind:this={audioDialog} aria-labelledby="score-audio-title">
+  <dialog use:dismissOnBackdrop on:close={() => { preview?.pause(); preview = undefined; }} class="score-audio-dialog" bind:this={audioDialog} aria-labelledby="score-audio-title">
     <div class="toolbar score-audio-heading">
       <h2 id="score-audio-title">Score audio</h2>
       <button type="button" class="primary" on:click={() => audioDialog.close()}>Done</button>
@@ -3159,7 +3245,7 @@
           <h3>Recordings</h3>
           <button type="button" disabled={!ready || Object.values(analysisBusy).some(Boolean)} on:click={() => analyzeScoreRecordings()}>Analyze all</button>
         </div>
-        <p class="muted">Volume is balanced automatically. Positive advance plays a recording earlier. Score timing and timing for shared recordings are shared. Recordings without a known offset stay out of the mixer unless you enable them here. Voice assignments, mixer availability, and private recording timing are saved on this device. Shared changes take effect on the next play if a score is already playing.</p>
+        <p class="muted">Volume is balanced automatically. Positive advance plays a recording earlier. Score timing and timing for shared recordings are shared. Recordings without a known offset stay out of the mixer unless you enable them here. Mixer visibility syncs across linked devices. Voice assignments and private timing are saved on this device. Shared changes take effect on the next play if a score is already playing.</p>
         <label class="score-audio-advance">Score advance (ms)
           <input type="number" min="-250" max="250" step="5" value={teachMeAdvance}
             on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} />
@@ -3173,6 +3259,8 @@
             {@const analysis = recordingAnalysis[recording.url]}
             <section class="score-recording" aria-label={recording.name}>
               <h4>{recording.name}</h4>
+              <audio controls preload="none" src={recording.url} aria-label={"Preview " + recording.name}
+                on:play={(event) => previewRecording(event.currentTarget)}></audio>
               <fieldset>
                 <legend>Voices</legend>
                 <div class="score-recording-voices">
@@ -3187,7 +3275,7 @@
               <div class="toolbar">
                 <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" placeholder="Unknown" value={recordingOffset ?? ""}
                   on:change={(event) => setRecordingOffset(recording.url, event.currentTarget.valueAsNumber)} /></label>
-                <button type="button" aria-pressed={usable} on:click={() => setRecordingUsage(recording.url, !usable)}>Use as track audio</button>
+                <button type="button" aria-pressed={usable} on:click={() => setRecordingUsage(recording.url, !usable)}>Show in mixer</button>
                 <button type="button" disabled={!ready || analysisBusy[recording.url]}
                   on:click={() => analyzeRecording(recording.url, true)}>Analyze</button>
                 {#if recording.ownedId}
@@ -3195,6 +3283,7 @@
                     on:click={() => { if (recording.ownedId && confirm("Remove " + recording.name + "?")) void removeRecording(recording.ownedId); }}>Remove upload</button>
                 {/if}
               </div>
+              {#if usable && !parts.length}<p class="muted">Select a voice to show this recording in its mixer menu.</p>{/if}
               {#if analysisBusy[recording.url]}
                 <p class="muted" role="status">Analyzing recording…</p>
               {:else if analysis}
@@ -3219,7 +3308,7 @@
     {/if}
   </dialog>
 
-  <dialog class="midi-track-editor" bind:this={midiTrackDialog} aria-labelledby="midi-track-title"
+  <dialog use:dismissOnBackdrop class="midi-track-editor" bind:this={midiTrackDialog} aria-labelledby="midi-track-title"
     on:close={() => { if (!midiTrackDialog.open) editingMidiTrack = null; }}>
     <h2 id="midi-track-title">Edit MIDI track</h2>
     {#if editingMidiTrack}
@@ -3287,7 +3376,7 @@
 
   {#if voiceAction}
     <dialog class="voice-chooser" bind:this={voiceDialog} aria-labelledby="voice-chooser-title"
-      on:keydown={voiceChoiceKey} on:click={dismissVoiceChooserOnBackdrop} on:cancel|preventDefault={() => closeVoiceChooser()}>
+      on:keydown={voiceChoiceKey} use:dismissOnBackdrop={closeVoiceChooser} on:cancel|preventDefault={() => closeVoiceChooser()}>
       <h2 id="voice-chooser-title" tabindex="-1">{voiceActionLabels[voiceAction]}</h2>
       <p class="muted keyboard-hint">Changes apply immediately. Use S, M, A, T, or B for a voice group, or enter a track number to toggle an individual part.</p>
       <div class="toolbar" role="group" aria-label="Individual parts">
@@ -3343,13 +3432,15 @@
         <label class="sr-only" for="filter">Filter scores</label>
         <input id="filter" type="search" bind:this={filter} bind:value={query} placeholder="Filter scores" />
         <ShortcutBadge binding={shortcutFor("scores", overrides)} />
+        <button type="button" class="icon-button" aria-label="Show hidden scores" title="Show hidden scores"
+          aria-pressed={showHidden} on:click={() => showHidden = !showHidden}><Icon name="eye" /></button>
       </div>
       {#if concerts.length}
         <label>Concert
           <select bind:value={concertFilter}>
             <option value="">All concerts</option>
             {#each concerts as concert (concert.id)}
-              <option value={concert.id}>{concert.name}{concert.date ? " · " + concert.date : ""} · {groups.find(({ id }) => id === concert.groupId)?.name ?? ""}</option>
+              <option value={concert.id}>{concert.name}{concert.date ? " · " + concert.date : ""}{concert.time ? " · " + concert.time : ""} · {groups.find(({ id }) => id === concert.groupId)?.name ?? ""}</option>
             {/each}
           </select>
         </label>
@@ -3389,10 +3480,19 @@
           <section class="score-group" aria-labelledby={`group-${group.id}`}>
             <h2 id={`group-${group.id}`}>{group.name}</h2>
             {#each group.scores as score (score.id)}
-              <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => openScore(score)}>
-                <span>{title(score)}</span>
-                <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
-              </button>
+              {@const hidden = hiddenScores.has(score.id)}
+              <div class="score-row" class:dimmed={hidden}>
+                <button type="button" class="score-item" class:selected={selected?.id === score.id} aria-current={selected?.id === score.id ? "true" : undefined} on:pointerenter={prepareNotation} on:focus={prepareNotation} on:click={() => openScore(score)}>
+                  <span>{title(score)}</span>
+                  <small>{score.format.toUpperCase()}{score.path.includes("/") ? ` · ${score.path.split("/").slice(0, -1).join(" / ")}` : ""}</small>
+                </button>
+                {#if showHidden}
+                  <button type="button" class="icon-button" aria-label={(hidden ? "Show " : "Hide ") + title(score)}
+                    title={hidden ? "Show score" : "Hide score"} on:click={() => toggleHidden(score.id)}>
+                    <Icon name={hidden ? "eyeOff" : "eye"} />
+                  </button>
+                {/if}
+              </div>
             {/each}
           </section>
         {/each}
@@ -3404,8 +3504,8 @@
     <section class="player" aria-label="Score player" bind:this={player}>
       {#if fullscreen}
         <div class="fullscreen-controls fullscreen-controls-left toolbar" role="group" aria-label="Fullscreen view controls">
-          <button type="button" aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view</button>
-          <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools</button>
+          <button type="button" aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => togglePlayerTools("view")}>Score view</button>
+          <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => togglePlayerTools("practice")}>Practice tools</button>
         </div>
         <div class="fullscreen-controls fullscreen-controls-right" role="group" aria-label="Fullscreen controls">
           <button class="icon-button" type="button" aria-label="Exit fullscreen" title="Exit fullscreen" data-command="fullscreen" on:click={toggleFullscreen}><Icon name="exitFullscreen" /></button>
@@ -3425,8 +3525,8 @@
 
 
       <div class="toolbar score-tools">
-        <button type="button" bind:this={scoreViewToggle} aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => { viewOpen = !viewOpen; practiceOpen = false; }}>Score view <ShortcutBadge binding={shortcutFor("view", overrides)} /></button>
-        <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => { practiceOpen = !practiceOpen; viewOpen = false; }}>Practice tools <ShortcutBadge binding={shortcutFor("practice", overrides)} /></button>
+        <button type="button" bind:this={scoreViewToggle} aria-expanded={viewOpen} aria-controls="score-view-options" data-command="view" on:click={() => togglePlayerTools("view")}>Score view <ShortcutBadge binding={shortcutFor("view", overrides)} /></button>
+        <button type="button" aria-expanded={practiceOpen} aria-controls="practice-options" data-command="practice" on:click={() => togglePlayerTools("practice")}>Practice tools <ShortcutBadge binding={shortcutFor("practice", overrides)} /></button>
         <form class="measure-jump" on:submit|preventDefault={submitMeasureJump}>
           <label>Measure <input type="number" min="1" max={measureCount || 1} required disabled={!ready}
             bind:this={measureInput} bind:value={jumpMeasure}
@@ -3485,7 +3585,7 @@
         <div class="transport">
           <div class="transport-buttons">
             <button type="button" aria-label="Return to start" title={loop ? "Jump to the loop start without changing playback" : "Jump to the score start without changing playback"} disabled={!ready} on:click={restart}>↤ <ShortcutBadge binding={shortcutFor("restart", overrides)} /></button>
-            <button class="icon-button primary" type="button" aria-label={countInPending ? "Pause" : preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={countInPending ? "Pause" : preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || (preparing && !countInPending)} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={togglePlayback}><Icon name={countInPending ? "pause" : preparing ? "loading" : playing ? "pause" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
+            <button class="icon-button primary" type="button" aria-label={countInPending ? "Pause" : preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={countInPending ? "Pause" : preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || (preparing && !countInPending)} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={() => togglePlayback()}><Icon name={countInPending ? "pause" : preparing ? "loading" : playing ? "pause" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
             <button class="icon-button" type="button" aria-label="Stop" title={loop ? "Stop playback and return to the loop start" : "Stop playback and return to the score start"} disabled={!ready} on:click={stop}><Icon name="stop" /><ShortcutBadge binding={shortcutFor("stop", overrides)} /></button>
             <button class="icon-button" type="button" bind:this={loopToggle} aria-label="Loop" title="Loop controls" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} aria-keyshortcuts={shortcutFor("loop", overrides)} on:click={toggleLoopControls}><Icon name="loop" /><ShortcutBadge binding={shortcutFor("loop", overrides)} /></button>
             {#if tracks.length}<button class="icon-button" type="button" bind:this={mixerToggle} aria-label="Voice mixer" title="Voice mixer" aria-controls="voice-mixer-controls" aria-expanded={mixerOpen} aria-keyshortcuts={shortcutFor("mixer", overrides)} on:click={toggleMixerControls}><Icon name="mixer" /><ShortcutBadge binding={shortcutFor("mixer", overrides)} /></button>{/if}

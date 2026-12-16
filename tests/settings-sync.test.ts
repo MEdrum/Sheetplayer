@@ -34,6 +34,13 @@ describe("device pairing", () => {
     expect(await store.get("browser-a")).toMatchObject({
       tempo: 75, voiceVolumes: { soprano: 0.6, tenor: 0.8 }, mutedVoices: ["soprano"]
     });
+    const url = "/api/scores/warmup/audio/file-1";
+    const choices = { hiddenScores: { warmup: true }, recordingUsage: { [url]: false } };
+    expect(isSettingsPatch(choices)).toBe(true);
+    await store.update("browser-a", choices);
+    expect(await store.get("browser-b")).toMatchObject({ hiddenScores: ["warmup"], recordingUsage: { [url]: false } });
+    await store.update("browser-b", { hiddenScores: { warmup: false }, recordingUsage: { [url]: true } });
+    expect(await store.get("browser-a")).toMatchObject({ hiddenScores: [], recordingUsage: { [url]: true } });
     const next = await store.issue("browser-a", 500);
     expect(await store.redeem("browser-c", next.code, next.expires)).toBeNull();
   });

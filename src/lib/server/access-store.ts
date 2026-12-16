@@ -128,6 +128,9 @@ export class AccessStore {
         score_id TEXT PRIMARY KEY, track_names TEXT NOT NULL, assignments TEXT NOT NULL
       );
     `);
+    if (!this.db.prepare("PRAGMA table_info(concerts)").all().some((column) => column.name === "time")) {
+      this.db.exec("ALTER TABLE concerts ADD COLUMN time TEXT NOT NULL DEFAULT ''");
+    }
     const audioColumns = this.db.prepare("PRAGMA table_info(personal_audio)").all();
     if (audioColumns.some(({ name, pk }) => name === "part" && pk)) {
       const shared = audioColumns.some(({ name }) => name === "shared") ? "shared" : "0";
@@ -478,18 +481,39 @@ export class AccessStore {
 
   concertsForProfile(profile: string) {
     const concerts = this.db.prepare(`
-      SELECT concerts.id, group_id AS groupId, name, date FROM concerts
+      SELECT concerts.id, group_id AS groupId, name, date, time FROM concerts
       JOIN memberships USING (group_id) WHERE profile = ?
-      ORDER BY date = '', date, name COLLATE NOCASE
-    `).all(profile) as { id: string; groupId: string; name: string; date: string }[];
+      ORDER BY date = '', date, time, name COLLATE NOCASE
+    `).all(profile) as { id: string; groupId: string; name: string; date: string; time: string }[];
     const scores = this.db.prepare("SELECT score_id AS id FROM concert_scores WHERE concert_id = ? ORDER BY rowid");
     return concerts.map((concert) => ({ ...concert, scoreIds: scores.all(concert.id).map((score) => String(score.id)) }));
   }
 
-  createConcert(profile: string, groupId: string, name: string, date: string) {
-    return this.db.prepare(`
-      INSERT INTO concerts SELECT ?, group_id, ?, ? FROM memberships WHERE profile = ? AND group_id = ?
-    `).run(id(), name, date, profile, groupId).changes > 0;
+  createConcert(profile: string, groupId: string, name: string, date: string, time = "", copyFrom = "") {
+    const concertId = id();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const inserted = this.db.prepare(`
+        INSERT INTO concerts (id, group_id, name, date, time)
+        SELECT ?, group_id, ?, ?, ? FROM memberships WHERE profile = ? AND group_id = ?
+        AND (? = '' OR EXISTS (SELECT 1 FROM concerts WHERE id = ? AND group_id = memberships.group_id))
+      `).run(concertId, name, date, time, profile, groupId, copyFrom, copyFrom);
+      if (inserted.changes && copyFrom) {
+        this.db.prepare(`INSERT INTO concert_scores (concert_id, score_id)
+          SELECT ?, score_id FROM concert_scores WHERE concert_id = ? ORDER BY rowid`).run(concertId, copyFrom);
+      }
+      this.db.exec("COMMIT");
+      return inserted.changes ? concertId : false;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  editConcert(profile: string, concertId: string, name: string, date: string, time: string) {
+    return this.db.prepare(`UPDATE concerts SET name = ?, date = ?, time = ?
+      WHERE id = ? AND group_id IN (SELECT group_id FROM memberships WHERE profile = ?)`)
+      .run(name, date, time, concertId, profile).changes > 0;
   }
 
   updateConcertScore(profile: string, concertId: string, scoreId: string, remove: boolean) {

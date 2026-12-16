@@ -601,9 +601,10 @@ test("auditions notes and starting pitches with synthesis and dims silenced stav
   const mute = page.getByRole("button", { name: "Mute Sopran", exact: true });
   const solo = page.getByRole("button", { name: "Solo Alt", exact: true });
   const dimmed = page.locator(".dimmed-staff");
+  const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
+  await mixer.click();
   await mute.click();
   await expect(dimmed).toHaveCount(1);
-  const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
   await mixer.click();
   await starting.click();
   await expect.poll(async () => (await references()).slice(4).map(({ pitch }) => pitch)).toEqual([64, 64]);
@@ -908,6 +909,7 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   await expect.poll(() => page.evaluate(() => localStorage.getItem("sheetplayer-recording-analysis-v6:warmup"))).toContain("/audio/alto");
   await expect.poll(gain).toBeGreaterThan(0.1);
   const level = await gain();
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   await page.getByRole("slider", { name: "Alt volume" }).fill("0.5");
   await expect.poll(gain).toBeLessThan(level * 0.75);
   await page.getByRole("slider", { name: "Output volume" }).fill("0");
@@ -969,7 +971,7 @@ test("keeps the player fixed while the score scrolls and resizes", async ({ page
   await expect.poll(() => score.evaluate((element) => element.scrollTop)).toBe(closedY);
   const mixerBounds = (await mixer.boundingBox())!;
   expect(mixerBounds.y + mixerBounds.height).toBeLessThanOrEqual(resizedDock.y);
-  expect(await mixer.evaluate((element) => getComputedStyle(element).overflowY)).toBe("visible");
+  expect(await mixer.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
   expect(await mixer.locator(".voice-strips").evaluate((element) => getComputedStyle(element).overflowY)).toBe("hidden");
   const openScrollExtent = await score.evaluate((element) => element.scrollHeight - element.clientHeight);
   expect(openScrollExtent - closedScrollExtent).toBeGreaterThan(mixerBounds.height - 4);
@@ -1421,14 +1423,22 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   await timingSaved;
   expect(savedTiming.recordings["/api/scores/warmup/audio/file-1"]).toBe(125);
   await expect(alternate.getByLabel("Advance (ms)")).toHaveValue("");
-  await expect(alternate.getByRole("button", { name: "Use as track audio" })).toHaveAttribute("aria-pressed", "false");
+  await expect(alternate.getByRole("button", { name: "Show in mixer" })).toHaveAttribute("aria-pressed", "false");
+  const player = alternate.locator("audio");
+  await player.evaluate((audio: HTMLAudioElement) => audio.play());
+  await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(0);
+  const preview = await player.elementHandle();
+  await page.mouse.click(3, 3);
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => preview!.evaluate((audio) => (audio as HTMLAudioElement).paused)).toBe(true);
+  await page.getByRole("button", { name: "Score audio", exact: true }).click();
   await alternate.getByLabel("Advance (ms)").fill("0");
   await alternate.getByLabel("Advance (ms)").blur();
-  await expect(alternate.getByRole("button", { name: "Use as track audio" })).toHaveAttribute("aria-pressed", "true");
+  await expect(alternate.getByRole("button", { name: "Show in mixer" })).toHaveAttribute("aria-pressed", "true");
   await expect(alto.getByLabel("Advance (ms)")).toHaveValue("125");
   const soprano = dialog.getByRole("region", { name: "Rehearsal/Sopran.wav" });
   await soprano.getByRole("button", { name: "Alto", exact: true }).click();
-  await soprano.getByRole("button", { name: "Use as track audio" }).click();
+  await soprano.getByRole("button", { name: "Show in mixer" }).click();
   await dialog.getByRole("button", { name: "Done" }).click();
   await expect(choice.locator("option")).toContainText(["Rehearsal/Alt langsam.wav", "Rehearsal/Sopran.wav"]);
   await choice.selectOption({ label: "Upload audio…" });
@@ -1439,9 +1449,31 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   await page.getByLabel("Audio file").setInputFiles({ name: "Live.wav", mimeType: "audio/wav", buffer: Buffer.from("RIFF") });
   await request;
   const uploaded = dialog.getByRole("region", { name: "Live.wav (shared)" });
-  await expect(uploaded.getByRole("button", { name: "Use as track audio" })).toHaveAttribute("aria-pressed", "false");
+  await expect(uploaded.getByRole("button", { name: "Show in mixer" })).toHaveAttribute("aria-pressed", "false");
   await dialog.getByRole("button", { name: "Done" }).click();
   await expect(choice.getByRole("option", { name: "Live.wav (shared)" })).toHaveCount(0);
+});
+
+test("hides scores across reloads and closes the catalog when opening settings", async ({ page }) => {
+  await catalog(page);
+  await page.goto("/");
+  const show = page.getByRole("button", { name: "Show hidden scores" });
+  const score = page.locator(".score-item").first();
+  await show.click();
+  const saved = page.waitForResponse((response) => response.url().endsWith("/api/settings") && response.request().method() === "PATCH" && response.ok());
+  await page.getByRole("button", { name: "Hide Evening Warmup" }).click();
+  await saved;
+  await expect(score).toHaveCSS("opacity", "0.55");
+  await page.reload();
+  await expect(page.getByText("No matching scores.")).toBeVisible();
+  await show.click();
+  await page.getByRole("button", { name: "Show Evening Warmup" }).click();
+  await score.click();
+  await page.getByRole("button", { name: "Scores", exact: true }).click();
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await settings.click();
+  await expect(page.getByRole("complementary", { name: "Score catalog" })).toHaveCount(0);
+  await expect(settings).toHaveAttribute("aria-expanded", "true");
 });
 
 test("filters score search by concert and puts management in Settings", async ({ page }) => {
@@ -1463,8 +1495,12 @@ test("filters score search by concert and puts management in Settings", async ({
   await expect(search.getByText("Choirs and concerts")).toHaveCount(0);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Choirs and concerts", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add concert", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Leave choir", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Manage concerts" }).click();
+  await expect(page.getByRole("button", { name: "Add concert", exact: true })).toBeVisible();
+  await expect(page.getByText("≈ 0:06")).toBeVisible();
+  await page.mouse.click(3, 3);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("dismisses a successful invitation notice after five seconds", async ({ page, context, baseURL }) => {
@@ -1605,6 +1641,8 @@ test("uses the chosen instrument and metronome sound during playback", async ({ 
   await page.getByRole("slider", { name: "Metronome volume", exact: true }).fill("0.4");
   await page.getByRole("button", { name: "Practice tools", exact: true }).click();
   await page.getByRole("button", { name: "Metronome", exact: true }).click();
+  await expect(mixer).toHaveAttribute("aria-expanded", "false");
+  await mixer.click();
   const focus = page.getByRole("button", { name: "Focus Metronome", exact: true });
   const mute = page.getByRole("button", { name: "Mute Metronome", exact: true });
   const solo = page.getByRole("button", { name: "Solo Metronome", exact: true });
@@ -1622,7 +1660,7 @@ test("uses the chosen instrument and metronome sound during playback", async ({ 
   await expect.poll(voicePeak).toBe(0);
   await play.click();
 
-  await expect.poll(async () => (await sound()).programs).toContain(73);
+  await expect.poll(async () => [...new Set((await sound()).programs)]).toEqual([73]);
   await expect.poll(async () => (await sound()).clicks).toBeGreaterThan(0);
   expect((await sound()).clickGain).toBeCloseTo(0.4);
   await expect.poll(async () => (await sound()).synthInMix).toBe(true);
@@ -1635,10 +1673,17 @@ test("uses the chosen instrument and metronome sound during playback", async ({ 
   expect((await sound()).clicks).toBe(mutedClicks);
   await mute.click();
   await expect.poll(async () => (await sound()).clicks).toBeGreaterThan(mutedClicks);
+  await solo.click();
+  await settings.click();
+  const beforeChange = Number(await position.inputValue());
+  await page.getByLabel("Synthesized sound").selectOption("11");
+  await expect.poll(async () => [...new Set((await sound()).programs)]).toEqual([11]);
+  await expect.poll(async () => Number(await position.inputValue())).toBeGreaterThan(beforeChange);
+  await settings.click();
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await page.reload();
   await settings.click();
-  await expect(page.getByLabel("Synthesized sound")).toHaveValue("73");
+  await expect(page.getByLabel("Synthesized sound")).toHaveValue("11");
   await settings.click();
   await mixer.click();
   await expect(soundSelect).toHaveValue("rim");

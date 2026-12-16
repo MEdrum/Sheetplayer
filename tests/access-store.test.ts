@@ -197,8 +197,8 @@ it("shares multiple concerts and scores only with current choir members", () => 
   access.acceptInvitation("alice", invite.token);
   access.acceptInvitation("bob", invite.token);
   expect(access.createConcert("outsider", choir.id, "Winter", "")).toBe(false);
-  expect(access.createConcert("alice", choir.id, "Winter", "2026-12-20")).toBe(true);
-  expect(access.createConcert("bob", choir.id, "Spring", "2027-04-04")).toBe(true);
+  expect(access.createConcert("alice", choir.id, "Winter", "2026-12-20")).toBeTruthy();
+  expect(access.createConcert("bob", choir.id, "Spring", "2027-04-04")).toBeTruthy();
   const [winter, spring] = access.concertsForProfile("alice");
   access.updateConcertScore("alice", winter.id, "score-a", false);
   access.updateConcertScore("bob", winter.id, "score-b", false);
@@ -209,6 +209,14 @@ it("shares multiple concerts and scores only with current choir members", () => 
   expect(access.groupsForProfile("alice")).toEqual([]);
   expect(access.concertsForProfile("alice")).toEqual([]);
   expect(access.concertsForProfile("bob")).toHaveLength(2);
+  expect(access.editConcert("alice", winter.id, "Changed", "", "")).toBe(false);
+  expect(access.editConcert("bob", winter.id, "Winter tour", "2026-12-21", "18:30")).toBe(true);
+  const copy = access.createConcert("bob", choir.id, "Encore", "2026-12-22", "19:00", winter.id);
+  expect(access.concertsForProfile("bob")).toMatchObject([
+    { name: "Winter tour", time: "18:30" },
+    { id: copy, time: "19:00", scoreIds: ["score-a", "score-b"] },
+    { id: spring.id }
+  ]);
 });
 
 it("keeps recordings isolated by profile and replaces only the selected part", () => {
