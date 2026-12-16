@@ -1615,6 +1615,15 @@ test("estimates and displays a score recording offset using note timing", async 
 
 test("shows a quiet right-channel recording in the timing editor", async ({ page }) => {
   await catalog(page, true, "Alto.wav");
+  await page.addInitScript(() => {
+    const starts: number[] = [];
+    Object.assign(window, { timingTakeStarts: starts });
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args: Parameters<typeof start>) {
+      if (this.buffer?.numberOfChannels === 2 && this.buffer.sampleRate === 22050) starts.push(args[1] ?? 0);
+      Reflect.apply(start, this, args);
+    };
+  });
   const mono = toneWave(8);
   const stereo = Buffer.alloc(44 + (mono.length - 44) * 2);
   mono.copy(stereo, 0, 0, 44);
@@ -1640,6 +1649,17 @@ test("shows a quiet right-channel recording in the timing editor", async ({ page
     const row = element.getContext("2d")!.getImageData(0, Math.round(element.height * .87), element.width, 1).data;
     return row.filter((value, index) => index % 4 === 3 && value > 0).length;
   })).toBeGreaterThan(100);
+  const starts = () => page.evaluate(() => (window as Window & { timingTakeStarts?: number[] }).timingTakeStarts ?? []);
+  await editor.getByRole("button", { name: "Play preview" }).click();
+  await expect.poll(async () => (await starts()).length).toBe(1);
+  await editor.getByRole("slider", { name: "Fine advance" }).evaluate((slider: HTMLInputElement) => {
+    for (let advance = 1; advance <= 80; advance++) {
+      slider.value = String(advance);
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  await expect.poll(async () => (await starts()).length).toBe(2);
+  await expect(editor.getByText("80 ms", { exact: true })).toBeVisible();
 });
 
 test("uses the chosen instrument and metronome sound during playback", async ({ page }) => {

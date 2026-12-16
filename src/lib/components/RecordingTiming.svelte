@@ -23,7 +23,12 @@
   let audio: AudioContext;
   let fixed: AudioBufferSourceNode | undefined;
   let clickOutput: GainNode | undefined;
-  let take: { source: AudioBufferSourceNode; gain: GainNode } | undefined;
+  const takeLevel = .35;
+  const fadeSeconds = .035;
+  let take: { source: AudioBufferSourceNode; gain: GainNode; startsAt: number } | undefined;
+  let takeOutput: GainNode | undefined;
+  let pendingAdvance: number | undefined;
+  let nextShiftAt = 0;
   let rough = Math.round(initialOffset / 100) * 100;
   let fine = initialOffset - rough;
   let position = 0;
@@ -134,33 +139,42 @@
   }
 
   function shift(advance: number) {
-    if (!playing) return;
     const now = audio.currentTime;
+    const when = Math.max(now + .012, started);
+    // Let each crossfade finish before replacing the incoming source.
+    nextShiftAt = when + fadeSeconds;
     if (take) {
-      const { source, gain } = take;
-      gain.gain.cancelScheduledValues(now);
-      gain.gain.setTargetAtTime(0, now, .005);
-      source.stop(now + .025);
+      const { source, gain, startsAt } = take;
+      const level = takeLevel * Math.max(0, Math.min(1, (when - startsAt) / fadeSeconds));
+      gain.gain.cancelScheduledValues(when);
+      gain.gain.setValueAtTime(level, when);
+      gain.gain.linearRampToValueAtTime(0, nextShiftAt);
+      source.stop(nextShiftAt);
       take = undefined;
     }
-    const source = audio.createBufferSource();
-    const gain = audio.createGain();
-    const cursor = Math.max(0, now - started);
+    const cursor = when - started;
     const from = start + cursor + (scoreAdvance + advance) / 1000 - recordingStart;
     if (from >= recording.duration || cursor >= length) return;
+    const source = audio.createBufferSource();
+    const gain = audio.createGain();
     source.buffer = recording;
     gain.gain.value = 0;
-    source.connect(gain).connect(audio.destination);
-    const when = Math.max(now, started) + Math.max(0, -from);
-    gain.gain.setTargetAtTime(.35, when, .005);
-    source.start(when, Math.max(0, from));
-    take = { source, gain };
+    source.connect(gain).connect(takeOutput!);
+    source.onended = () => { source.disconnect(); gain.disconnect(); };
+    const startsAt = when + Math.max(0, -from);
+    gain.gain.setValueAtTime(0, startsAt);
+    gain.gain.linearRampToValueAtTime(takeLevel, startsAt + fadeSeconds);
+    source.start(startsAt, Math.max(0, from));
+    take = { source, gain, startsAt };
   }
 
   function stop() {
     cancelAnimationFrame(animation);
     clickOutput?.disconnect();
     clickOutput = undefined;
+    takeOutput?.disconnect();
+    takeOutput = undefined;
+    pendingAdvance = undefined;
     fixed?.stop();
     take?.source.stop();
     fixed = undefined;
@@ -186,6 +200,8 @@
     fixed.connect(guideVolume).connect(audio.destination);
     fixed.start(started);
     playing = true;
+    takeOutput = audio.createGain();
+    takeOutput.connect(audio.destination);
     shift(offset);
     clickOutput = audio.createGain();
     clickOutput.connect(audio.destination);
@@ -196,6 +212,10 @@
       position = Math.max(0, audio.currentTime - started);
       if (position >= length) stop();
       else {
+        if (pendingAdvance !== undefined && audio.currentTime >= nextShiftAt) {
+          shift(pendingAdvance);
+          pendingAdvance = undefined;
+        }
         const step = Math.floor(position * 10);
         if (step !== lastSeek) {
           movePlayhead(start + position);
@@ -211,7 +231,7 @@
     const value = Number((event.currentTarget as HTMLInputElement).value);
     if (coarse) rough = value;
     else fine = value;
-    shift(Math.max(-10000, Math.min(10000, rough + fine)));
+    if (playing) pendingAdvance = Math.max(-10000, Math.min(10000, rough + fine));
   }
 </script>
 
