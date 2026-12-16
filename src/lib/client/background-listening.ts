@@ -63,6 +63,7 @@ interface ListeningMix {
   advance: number;
   output: number;
   metronome: boolean;
+  metronomeVolume: number;
   levelVolume?: boolean;
   metronomeSound?: MetronomeSound;
   clicks?: { time: number; accent: boolean }[];
@@ -87,7 +88,7 @@ export async function renderListeningMix(
     options.sampleRate = sampleRate * 2;
     options.useSyncPoints = false;
     options.masterVolume = 0.45;
-    options.metronomeVolume = nativeClick ? 1 : 0;
+    options.metronomeVolume = nativeClick ? mix.metronomeVolume : 0;
     options.trackVolume = mix.tracks;
     options.trackTranspositionPitches = new Map([...mix.tracks.keys()].map((index) => [index, mix.transpose]));
     options.playbackRange = mix.playbackRange;
@@ -114,7 +115,7 @@ export async function renderListeningMix(
       const offset = Math.round((time - mix.start) * sampleRate);
       if (offset < 0 || offset >= length) continue;
       const click = accent ? accented : normal;
-      for (let i = 0; i < Math.min(click.length, length - offset); i++) samples[offset + i] += click[i];
+      for (let i = 0; i < Math.min(click.length, length - offset); i++) samples[offset + i] += click[i] * mix.metronomeVolume;
     }
   }
 

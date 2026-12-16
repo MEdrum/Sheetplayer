@@ -162,6 +162,7 @@
   let loopToggle: HTMLButtonElement;
   let mixerToggle: HTMLButtonElement;
   let metronome = false;
+  let metronomeVolume = 1;
   let metronomeSound: MetronomeSound = "default";
   let synthProgram = -1;
   let liveSynthProgram = -1;
@@ -720,12 +721,12 @@
       });
       api.midiEventsPlayed.on(({ events }) => {
         if (controller.signal.aborted || backgroundListening || !playing || !metronome ||
-            metronomeSound === "default" || !outputVolume) return;
+            metronomeSound === "default" || !outputVolume || !metronomeVolume) return;
         const context = playbackMix?.context ?? clickContext;
         if (context?.state !== "running") return;
         const event = events.find((event) => event.type === metronomeEvent) as import("@coderline/alphatab").midi.AlphaTabMetronomeEvent | undefined;
         if (event) scheduleClick(context, clickSamples(metronomeSound, event.metronomeNumerator === 0, context.sampleRate),
-          playbackMix ? 1 : outputVolume, context.currentTime, playbackMix?.input);
+          metronomeVolume * (playbackMix ? 1 : outputVolume), context.currentTime, playbackMix?.input);
       });
       api.playerReady.on(() => {
         if (controller.signal.aborted) return;
@@ -980,7 +981,7 @@
     const end = exportRange ? secondsAtTick(api, exportRange.endTick) : scoreEnd;
     setScoreInstruments();
     const mix = {
-      start, end, advance: teachMeAdvance, output: outputVolume, metronome, metronomeSound, synthProgram, levelVolume,
+      start, end, advance: teachMeAdvance, output: outputVolume, metronome, metronomeVolume, metronomeSound, synthProgram, levelVolume,
       clicks: metronome && metronomeSound !== "default"
         ? metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })) : [],
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
@@ -1080,7 +1081,7 @@
   }
 
   function applyMetronome(api = renderer) {
-    if (api) api.metronomeVolume = metronome && metronomeSound === "default" ? 1 : 0;
+    if (api) api.metronomeVolume = metronome && metronomeSound === "default" ? metronomeVolume : 0;
   }
 
   function activateClick() {
@@ -1190,7 +1191,7 @@
         : [];
       await Promise.all([
         prepare,
-        count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal, pitches, metronomeSound)
+        count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal, pitches, metronomeSound, metronomeVolume)
       ]);
       if (attempt !== playAttempt || api !== renderer) return;
       if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
@@ -2058,6 +2059,12 @@
     saveSettings();
   }
 
+  function setMetronomeVolume(level: number) {
+    metronomeVolume = level;
+    localStorage.setItem("sheetplayer-metronome-volume", String(level));
+    applyMetronome();
+  }
+
   function setOutputVolume(level: number) {
     outputVolume = level;
     localStorage.setItem("sheetplayer-output-volume", String(level));
@@ -2914,6 +2921,10 @@
 
   onMount(() => {
     levelVolume = localStorage.getItem("sheetplayer-compress-recordings") === "on";
+    const savedMetronomeVolume = localStorage.getItem("sheetplayer-metronome-volume");
+    if (savedMetronomeVolume !== null && Number.isFinite(Number(savedMetronomeVolume))) {
+      metronomeVolume = Math.max(0, Math.min(1, Number(savedMetronomeVolume)));
+    }
     const savedClick = localStorage.getItem("sheetplayer-metronome-sound");
     metronomeSound = metronomeSounds.find(({ id }) => id === savedClick)?.id ?? "default";
     const savedProgram = localStorage.getItem("sheetplayer-synth-program");
@@ -3543,6 +3554,12 @@
                   localStorage.setItem("sheetplayer-compress-recordings", levelVolume ? "on" : "off");
                   applyMix();
                 }}>Even out volume</button>
+              </div>
+              <div class="voice-strip metronome-strip">
+                <strong>Metronome</strong>
+                <div class="voice-volume" role="group" aria-label="Metronome volume control" on:pointerdown={(event) => startFaderDrag(event, setMetronomeVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
+                  <input type="range" aria-label="Metronome volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={metronomeVolume} on:input={(event) => setMetronomeVolume(event.currentTarget.valueAsNumber)} />
+                </div>
               </div>
             </div>
           </section>

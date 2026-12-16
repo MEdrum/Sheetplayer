@@ -1,7 +1,7 @@
 import { clickSamples, scheduleClick, type MetronomeSound } from "./playback-sounds";
 
 /** Schedule a count-in independently of the score transport so it can be canceled. */
-export async function playCountIn(beats: number, interval: number, volume: number, signal: AbortSignal, pitches: readonly number[] = [], sound: MetronomeSound = "default") {
+export async function playCountIn(beats: number, interval: number, volume: number, signal: AbortSignal, pitches: readonly number[] = [], sound: MetronomeSound = "default", metronomeVolume = 1) {
   const audio = new AudioContext();
   try {
     await audio.resume();
@@ -11,12 +11,13 @@ export async function playCountIn(beats: number, interval: number, volume: numbe
     const gain = audio.createGain();
     gain.gain.value = 0;
     oscillator.connect(gain).connect(audio.destination);
+    const clickVolume = volume * metronomeVolume;
     for (let beat = 0; beat < beats; beat++) {
       const time = start + beat * interval;
       oscillator.frequency.setValueAtTime(beat ? 880 : 1320, time);
-      if (volume > 0 && sound !== "default") scheduleClick(audio, clickSamples(sound, beat === 0, audio.sampleRate), volume, time);
-      if (volume > 0 && sound === "default") {
-        gain.gain.setValueAtTime(volume * 0.18, time);
+      if (clickVolume > 0 && sound !== "default") scheduleClick(audio, clickSamples(sound, beat === 0, audio.sampleRate), clickVolume, time);
+      if (clickVolume > 0 && sound === "default") {
+        gain.gain.setValueAtTime(clickVolume * 0.18, time);
         gain.gain.exponentialRampToValueAtTime(0.0001, time + Math.min(0.07, interval / 2));
         gain.gain.setValueAtTime(0, time + Math.min(0.08, interval * 0.75));
       }

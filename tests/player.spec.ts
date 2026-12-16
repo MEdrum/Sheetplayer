@@ -669,7 +669,7 @@ test("edits a MIDI track from its compact mixer label", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Copy link" })).toHaveCount(0);
   await mixer.click();
   const panel = page.getByRole("region", { name: "Voice mixer" });
-  const strips = panel.locator(".voice-strip:not(.output-strip)");
+  const strips = panel.locator(".voice-strip:not(.output-strip):not(.metronome-strip)");
   await expect(strips).toHaveCount(2);
   const outputStrip = panel.locator(".output-strip");
   await expect(outputStrip).toHaveCount(1);
@@ -1543,13 +1543,15 @@ test("estimates and displays a score recording offset using note timing", async 
 test("uses the chosen instrument and metronome sound during playback", async ({ page }) => {
   await catalog(page);
   await page.addInitScript(() => {
-    const sound = { programs: [] as number[], clicks: 0, synthInMix: false };
+    const sound = { programs: [] as number[], clicks: 0, clickGain: 0, synthInMix: false };
     Object.assign(window, { rehearsalSound: sound });
     const inputs = new WeakSet<AudioNode>();
     const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (...args: [AudioNode | AudioParam, number?, number?]) {
       const destination: unknown = args[0];
       if (destination instanceof DynamicsCompressorNode) inputs.add(this);
+      if (this instanceof AudioBufferSourceNode && destination instanceof GainNode &&
+          Math.abs((this.buffer?.duration ?? 0) - 0.045) < 0.001) sound.clickGain = destination.gain.value;
       if (destination instanceof AudioNode && inputs.has(destination) &&
           (this instanceof AudioWorkletNode || this instanceof ScriptProcessorNode)) sound.synthInMix = true;
       return Reflect.apply(connect, this, args);
@@ -1583,22 +1585,27 @@ test("uses the chosen instrument and metronome sound during playback", async ({ 
   const mixer = page.getByRole("button", { name: "Voice mixer", exact: true });
   await mixer.click();
   await page.getByRole("button", { name: "Even out volume", exact: true }).click();
+  await page.getByRole("slider", { name: "Metronome volume", exact: true }).fill("0.4");
   await mixer.click();
   await page.getByRole("button", { name: "Practice tools", exact: true }).click();
   await page.getByRole("button", { name: "Metronome", exact: true }).click();
   await play.click();
 
   const sound = () => page.evaluate(() => (window as Window & {
-    rehearsalSound?: { programs: number[]; clicks: number; synthInMix: boolean };
+    rehearsalSound?: { programs: number[]; clicks: number; clickGain: number; synthInMix: boolean };
   }).rehearsalSound!);
   await expect.poll(async () => (await sound()).programs).toContain(73);
   await expect.poll(async () => (await sound()).clicks).toBeGreaterThan(0);
+  expect((await sound()).clickGain).toBeCloseTo(0.4);
   await expect.poll(async () => (await sound()).synthInMix).toBe(true);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await page.reload();
   await settings.click();
   await expect(page.getByLabel("Metronome sound")).toHaveValue("wood");
   await expect(page.getByLabel("Synthesized sound")).toHaveValue("73");
+  await settings.click();
+  await mixer.click();
+  await expect(page.getByRole("slider", { name: "Metronome volume", exact: true })).toHaveValue("0.4");
 });
 
 test("aligns a recording selected while another recording is playing", async ({ page }) => {
