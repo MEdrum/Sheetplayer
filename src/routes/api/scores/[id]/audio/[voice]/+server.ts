@@ -8,9 +8,10 @@ import { queueRecordingTiming } from "$lib/server/recording-timing";
 import { recordingPreview } from "$lib/server/recording-preview";
 import { sharedAudioFile } from "$lib/server/share-media";
 import { shareCache } from "$lib/server/share-source";
+import { warpedRecording } from "$lib/server/recording-warp";
 import type { RequestHandler } from "./$types";
 
-export const GET: RequestHandler = async ({ params, request, locals, url }) => {
+const handleAudio: RequestHandler = async ({ params, request, locals, url }) => {
   if (!/^[a-z0-9-]+$/.test(params.voice)) throw error(400, "Invalid voice name.");
   if (!getCatalogSnapshot().refreshedAt) await refreshCatalog();
   const score = getCatalogSnapshot().scores.find((item) => item.id === params.id);
@@ -24,6 +25,10 @@ export const GET: RequestHandler = async ({ params, request, locals, url }) => {
   const name = option?.name ?? path;
   const file = sharedAudioFile(score, name, path);
   const cache = shareCache();
+  if (url.searchParams.get("warp") === "1") {
+    return warpedRecording(score, { key: file.key, name, load: async () => (await cache.get(file)).bytes }, request, url);
+  }
+  if (request.method !== "GET") throw error(405, "This action requires a time-warp request.");
   const analyze = () => { void queueRecordingTiming(score, name, path, { load: () => cache.peek(file) }, params.voice); };
   const local = await cache.locate(file);
   if (local) {
@@ -39,3 +44,6 @@ export const GET: RequestHandler = async ({ params, request, locals, url }) => {
   analyze();
   return await recordingPreview(url, request, cached.bytes) ?? serveRecording(cached, request);
 };
+
+export const GET = handleAudio;
+export const POST = handleAudio;

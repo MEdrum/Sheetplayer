@@ -97,6 +97,10 @@ export class ShareFileCache {
     return Boolean(this.entry(file).filename);
   }
 
+  fingerprint(key: string) {
+    return this.db.prepare("SELECT hash FROM files WHERE key=?").get(key)?.hash ?? null;
+  }
+
   async warm(file: ShareFile, force = false): Promise<void> {
     const entry = this.entry(file);
     const now = Date.now();

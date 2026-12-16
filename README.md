@@ -72,7 +72,7 @@ Set `NEXTCLOUD_AUDIO_MAP` to a JSON object when discovery needs an override. The
 }
 ```
 
-Only listed files within the configured WebDAV tree are accepted. Use exports made from the same score revision, starting at the same musical position. Tempo or edit discrepancies in rehearsal recordings need an explicit alignment workflow.
+Only listed files within the configured WebDAV tree are accepted. Use exports made from the same score revision. In **Score audio**, use **Time warp** on a recording whose tempo varies. Sheetplayer prepares a separate pitch-preserving copy if the fit improves on a fixed offset. The choice applies on the current device, and turning it off restores the original recording and offset. Time warp currently supports scores up to 4 minutes 20 seconds.
 
 ## Configuration and deployment
 

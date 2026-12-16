@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -7,6 +8,7 @@ import { env } from "$env/dynamic/private";
 import { error, json } from "@sveltejs/kit";
 import { recordingCacheControl } from "$lib/server/recording-cache";
 import { recordingPreview } from "$lib/server/recording-preview";
+import { warpedRecording } from "$lib/server/recording-warp";
 import { audioRange } from "$lib/server/audio-range";
 import { accessStore } from "$lib/server/access-instance";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
@@ -80,10 +82,13 @@ export const PUT: RequestHandler = async ({ locals, params, url, request }) => {
   return json({ id, name, part, shared, owned: true }, { headers: { "cache-control": "private, no-store" } });
 };
 
-export const GET: RequestHandler = async ({ locals, params, url, request, setHeaders }) => {
+const handleAudio: RequestHandler = async ({ locals, params, url, request, setHeaders }) => {
   const profile = await requireScore(locals.sessionId, params.id);
   const recordings = accessStore().accessibleAudio(profile, params.id);
   const id = url.searchParams.get("audio");
+  if (request.method === "POST" && (id === null || url.searchParams.get("warp") !== "1")) {
+    throw error(405, "This action requires a time-warp request.");
+  }
   if (id === null) {
     setHeaders({ "cache-control": "private, no-store" });
     return json(recordings.map(({ part, id, name, shared, owned }) => ({ part, id, name, shared: Boolean(shared), owned: Boolean(owned) })));
@@ -92,6 +97,11 @@ export const GET: RequestHandler = async ({ locals, params, url, request, setHea
   if (!recording) throw error(404, "Recording not found.");
   const path = audioPath(recording.id);
   const { size } = await stat(path).catch(() => { throw error(404, "Recording not found."); });
+  if (url.searchParams.get("warp") === "1") {
+    const score = accessibleScore(locals.sessionId, params.id);
+    if (!score) throw error(404, "Score not found.");
+    return warpedRecording(score, { key: recording.id, name: recording.name, load: () => readFile(path) }, request, url);
+  }
   const preview = await recordingPreview(url, request, path);
   if (preview) return preview;
   const tag = '"' + recording.id + '"';
@@ -108,6 +118,9 @@ export const GET: RequestHandler = async ({ locals, params, url, request, setHea
   const body = Readable.toWeb(createReadStream(path, { start, end })) as ReadableStream<Uint8Array>;
   return new Response(body, { status, headers });
 };
+
+export const GET = handleAudio;
+export const POST = handleAudio;
 
 export const DELETE: RequestHandler = async ({ locals, params, url }) => {
   const profile = await requireScore(locals.sessionId, params.id);

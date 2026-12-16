@@ -16,8 +16,8 @@ function features(frames: number): PitchFeatures {
   return { activity: channels(), onsets: channels(), frames };
 }
 
-export function scoreFeatures(notes: readonly AlignmentNote[]): PitchFeatures {
-  const frames = Math.min(alignmentSeconds * 1000 / alignmentFrameMs,
+export function scoreFeatures(notes: readonly AlignmentNote[], maxSeconds = alignmentSeconds): PitchFeatures {
+  const frames = Math.min(maxSeconds * 1000 / alignmentFrameMs,
     Math.ceil(notes.reduce((end, note) => Math.max(end, note.end), 0) / alignmentFrameMs));
   const result = features(frames);
   for (const { pitch, start, end } of notes) {
@@ -91,9 +91,9 @@ function spectralPeaks(magnitude: Float64Array): Peak[] {
   return peaks.sort((a, b) => b.amplitude - a.amplitude).slice(0, 24);
 }
 
-export function recordingFeatures(channels: readonly Float32Array[]): PitchFeatures {
+export function recordingFeatures(channels: readonly Float32Array[], maxSeconds = alignmentSeconds + alignmentSearchSeconds): PitchFeatures {
   const frames = Math.min(Math.ceil((channels[0]?.length ?? 0) / hop),
-    (alignmentSeconds + alignmentSearchSeconds) * 1000 / alignmentFrameMs);
+    maxSeconds * 1000 / alignmentFrameMs);
   const result = features(frames);
   const fft = new AlignmentFFT(spectrumSize);
   const real = new Float64Array(spectrumSize);

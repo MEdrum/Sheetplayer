@@ -122,6 +122,8 @@
   let audioDialog: HTMLDialogElement;
   let recordingPart = 0;
   let recordingAssignments: Record<string, number[]> = {};
+  let warpedRecordings: Record<string, boolean> = {};
+  let warpBusy: string | null = null;
   let deferredAdvances = new Map<string, number>();
   let recordingAnalysis: Record<string, { gain: number; advance?: number; timingChecked: boolean; features?: string; timing?: AlignmentResult }> = {};
   let analysisBusy: Record<string, boolean> = {};
@@ -290,7 +292,7 @@
   })();
   $: managedRecordings = scoreRecordings(selected, uploads);
   $: usableRecordings = new Set(managedRecordings.filter(({ url }) =>
-    canUseRecording(url, { ...sharedRecordingUsage, ...settings.recordingUsage }, audioOffsets, recordingAnalysis, sharedTiming.recordings)).map(({ url }) => url));
+    canUseRecording(url, { ...sharedRecordingUsage, ...settings.recordingUsage }, audioOffsets, recordingAnalysis, sharedTiming.recordings, warpedRecordings)).map(({ url }) => url));
   $: hasStems = tracks.some((track) => sourceRecordingOptions(
     track, selected, uploads, midiVoiceAssignments, recordingAssignments, usableRecordings
   ).length > 0);
@@ -427,7 +429,7 @@
     }
     if (renderer && ready) renderer.masterVolume = (playbackMix ? 1 : outputVolume) * 0.45;
     playbackMix?.update(outputVolume, levelVolume);
-    engine?.setGains(Object.fromEntries(Object.entries(recordingAnalysis).map(([url, analysis]) => [url, analysis.gain])));
+    engine?.setGains(Object.fromEntries(Object.entries(recordingAnalysis).map(([url, analysis]) => [playbackRecordingUrl(url), analysis.gain])));
     engine?.setOffsets(Object.fromEntries(tracks.map((track) => {
       const url = recordedUrl(track);
       return [track.index, trackOffset(track, url, audioOffsets, recordingAnalysis, url ? deferredAdvances.get(url) : undefined)];
@@ -615,11 +617,12 @@
     const nextEngine = new RecordedVoiceEngine((voice, url, reason) => {
       if (engine !== nextEngine) return;
       const track = tracks.find(({ index }) => String(index) === voice);
-      if (!track || recordedUrl(track) !== url) return;
-      unavailableRecordings = new Set([...unavailableRecordings, voice + ":" + url]);
+      const original = track && recordedUrl(track);
+      if (!track || !original || playbackRecordingUrl(original) !== url) return;
+      unavailableRecordings = new Set([...unavailableRecordings, voice + ":" + original]);
       const name = displayTrackName(track, midiVoiceAssignments);
-      const recording = recordingOptions(track).find((option) => option.url === url);
-      audioError = `Using synthesized audio for ${name}. ${recording?.name ?? "The recording"} could not play. ${reason}`;
+      const recording = recordingOptions(track).find((option) => option.url === original);
+      audioError = `Using synthesized audio for ${name}. ${recording?.name ?? "The recording"} could not play. ${warpedRecordings[original] ? "Prepare time warp again or switch to the original in Score audio." : reason}`;
       applyMix();
     });
     engine = nextEngine;
@@ -631,6 +634,8 @@
     trackInstruments = readScoreSettings("track-instruments", score.id);
     audioChoices = readScoreSettings("recordings", score.id);
     audioOffsets = readScoreSettings("recording-offsets", score.id);
+    warpedRecordings = readScoreSettings("warped-recordings", score.id);
+    warpBusy = null;
     const legacyUsage = readScoreSettings("recording-usage", score.id);
     const migrated = Object.entries(legacyUsage).filter((entry): entry is [string, boolean] =>
       entry[0].startsWith("/api/scores/" + score.id + "/") && typeof entry[1] === "boolean");
@@ -980,7 +985,7 @@
   function selectedStems() {
     return Object.fromEntries(tracks.flatMap((track) => {
       const url = recordedUrl(track);
-      return url && sourceFor(track) === "recorded" ? [[String(track.index), url]] : [];
+      return url && sourceFor(track) === "recorded" ? [[String(track.index), playbackRecordingUrl(url)]] : [];
     }));
   }
 
@@ -1110,7 +1115,7 @@
       stems: tracks.flatMap((track) => {
         const url = recordedUrl(track);
         const level = recordedLevels[track.index];
-        return url && level > 0 ? [{ url, level, advance: trackOffset(track) }] : [];
+        return url && level > 0 ? [{ url: playbackRecordingUrl(url), level, advance: trackOffset(track) }] : [];
       })
     };
     const leadIn = Boolean(loopLeadIn);
@@ -2311,8 +2316,44 @@
       Object.entries(offsets).find(([key]) => key.endsWith(":" + url))?.[1] ?? analysis[url]?.advance;
   }
 
-  function canUseRecording(url: string, usage = settings.recordingUsage, offsets = audioOffsets, analysis = recordingAnalysis, shared = sharedTiming.recordings) {
-    return usage[url] ?? sharedRecordingUsage[url] ?? Number.isFinite(knownRecordingOffset(url, offsets, analysis, shared));
+  function canUseRecording(url: string, usage = settings.recordingUsage, offsets = audioOffsets, analysis = recordingAnalysis, shared = sharedTiming.recordings, warped = warpedRecordings) {
+    return usage[url] ?? sharedRecordingUsage[url] ?? (warped[url] || Number.isFinite(knownRecordingOffset(url, offsets, analysis, shared)));
+  }
+
+  function warpUrl(url: string) {
+    return url + (url.includes("?") ? "&" : "?") + "warp=1";
+  }
+
+  function playbackRecordingUrl(url: string, warped = warpedRecordings) {
+    return warped[url] ? warpUrl(url) : url;
+  }
+
+  async function toggleRecordingWarp(url: string) {
+    const score = selected;
+    const signal = request?.signal;
+    if (!score || !signal || warpBusy) return;
+    const enable = !warpedRecordings[url];
+    alignmentMessage = "";
+    warpBusy = url;
+    try {
+      if (enable) {
+        const response = await fetch(warpUrl(url), { method: "POST", signal });
+        if (!response.ok) {
+          const result = await response.json().catch(() => null);
+          throw new Error(result?.message ?? "Could not prepare time-warped audio.");
+        }
+      }
+      if (signal.aborted || selected !== score) return;
+      warpedRecordings = { ...warpedRecordings, [url]: enable };
+      localStorage.setItem("sheetplayer-warped-recordings:" + score.id, JSON.stringify(warpedRecordings));
+      unavailableRecordings = new Set([...unavailableRecordings].filter((key) => !key.endsWith(":" + url)));
+      await tick();
+      await updateSource(false);
+    } catch (error) {
+      if (!signal.aborted) alignmentMessage = error instanceof Error ? error.message : "Could not prepare time-warped audio.";
+    } finally {
+      if (!signal.aborted) warpBusy = null;
+    }
   }
 
   function sourceRecordingOptions(track: model.Track, score = selected, personal = uploads,
@@ -2451,6 +2492,7 @@
 
   function trackOffset(track: model.Track, url = recordedUrl(track), offsets = audioOffsets, analysis = recordingAnalysis, automatic?: number, shared = sharedTiming.recordings) {
     if (!url) return 0;
+    if (warpedRecordings[url]) return -teachMeAdvance;
     return shared[url] ?? offsets[url] ?? offsets[track.index + ":" + url] ?? automatic ?? analysis[url]?.advance ?? 0;
   }
 
@@ -2642,9 +2684,9 @@
 
   async function analyzeActiveRecordings() {
     const signal = request?.signal;
-    for (const url of new Set(Object.values(selectedStems()))) {
+    for (const url of new Set(tracks.filter((track) => sourceFor(track) === "recorded").map((track) => recordedUrl(track)))) {
       if (signal?.aborted) break;
-      await analyzeRecording(url);
+      if (url) await analyzeRecording(url);
     }
   }
 
@@ -3437,7 +3479,7 @@
             {@const analysis = recordingAnalysis[recording.url]}
             <section class="score-recording" aria-label={recording.name}>
               <h4>{recording.name}</h4>
-              <audio controls preload="none" src={recording.url} aria-label={"Preview " + recording.name}
+              <audio controls preload="none" src={playbackRecordingUrl(recording.url, warpedRecordings)} aria-label={"Preview " + recording.name}
                 on:play={(event) => previewRecording(event.currentTarget)}></audio>
               <fieldset>
                 <legend>Voices</legend>
@@ -3453,7 +3495,13 @@
               <div class="toolbar">
                 <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" placeholder="Unknown" value={recordingOffset ?? ""}
                   on:change={(event) => setRecordingOffset(recording.url, event.currentTarget.valueAsNumber)} /></label>
-                <button type="button" disabled={!ready || preparing} on:click={() => openTimingPreview(recording.url, recording.name)}>Adjust timing</button>
+                <button type="button" disabled={!ready || preparing} on:click={() => openTimingPreview(recording.url, recording.name)}>
+                  {warpedRecordings[recording.url] ? "Adjust original timing" : "Adjust timing"}
+                </button>
+                <button type="button" aria-pressed={Boolean(warpedRecordings[recording.url])} disabled={!ready || warpBusy !== null}
+                  on:click={() => toggleRecordingWarp(recording.url)}>
+                  {warpBusy === recording.url ? "Preparing time warp…" : "Time warp"}
+                </button>
                 <button type="button" aria-pressed={usable} on:click={() => setRecordingUsage(recording.url, !usable)}>Show in mixer</button>
                 {#if recording.shared && selected.groups?.length}
                   {@const visibleForChoir = sharedRecordingUsage[recording.url] ?? (recordingOffset !== undefined)}
@@ -3473,6 +3521,7 @@
                     on:click={() => { if (recording.ownedId && confirm("Remove " + recording.name + "?")) void removeRecording(recording.ownedId); }}>Remove upload</button>
                 {/if}
               </div>
+              {#if warpedRecordings[recording.url]}<p class="muted">Using time-warped audio on this device. The original and its offset are preserved.</p>{/if}
               {#if usable && !parts.length}<p class="muted">Select a voice to show this recording in its mixer menu.</p>{/if}
               {#if analysisBusy[recording.url]}
                 <p class="muted" role="status">Analyzing recording…</p>
@@ -3912,7 +3961,7 @@
                       {#if settings.voiceMixes[key] === "muted"}<option value="muted">Muted</option>{/if}
                       {#if transpose === 0}
                         {#each options as option (option.url)}
-                          <option value={option.url}>{option.name}</option>
+                          <option value={option.url}>{option.name}{warpedRecordings[option.url] ? " (time warped)" : ""}</option>
                         {/each}
                       {/if}
                       <option value="upload">Upload audio…</option>

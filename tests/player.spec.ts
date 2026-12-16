@@ -1613,6 +1613,37 @@ test("estimates and displays a score recording offset using note timing", async 
   await expect(dialog.getByText(/Estimated offset/)).toBeVisible();
 });
 
+test("opts a recording into time warp and keeps its original offset", async ({ page }) => {
+  await catalog(page, true, "Alto.wav");
+  await page.route(/\/api\/scores\/warmup\/audio\/alto(?:\?|$)/, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ json: { ready: true } })
+      : route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  const scoreAudio = page.getByRole("button", { name: "Score audio", exact: true });
+  await scoreAudio.click();
+  const recording = page.getByRole("region", { name: "Alto.wav" });
+  const toggle = recording.getByRole("button", { name: "Time warp", exact: true });
+  const player = recording.locator("audio");
+  const offset = recording.getByLabel("Advance (ms)", { exact: true });
+  await expect(offset).toHaveValue("0");
+  const prepared = page.waitForRequest((request) =>
+    request.method() === "POST" && request.url().endsWith("/audio/alto?warp=1"));
+  await toggle.click();
+  await prepared;
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(player).toHaveAttribute("src", /\?warp=1$/);
+  await expect(offset).toHaveValue("0");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await scoreAudio.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await toggle.click();
+  await expect(player).toHaveAttribute("src", /\/audio\/alto$/);
+  await expect(offset).toHaveValue("0");
+});
+
 test("shows a quiet right-channel recording in the timing editor", async ({ page }) => {
   await catalog(page, true, "Alto.wav");
   await page.addInitScript(() => {
