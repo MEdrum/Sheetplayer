@@ -1505,6 +1505,12 @@ test("filters score search by concert and puts management in Settings", async ({
   await page.getByRole("button", { name: "Manage concerts" }).click();
   await expect(page.getByRole("button", { name: "Add concert", exact: true })).toBeVisible();
   await expect(page.getByText("≈ 0:06")).toBeVisible();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "Duplicate" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(dialog.getByRole("heading", { name: "Edit concert" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Add scores" })).toBeEnabled();
+  await dialog.getByRole("button", { name: "Cancel edit" }).click();
   await page.mouse.click(3, 3);
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });

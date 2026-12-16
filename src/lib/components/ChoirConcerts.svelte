@@ -224,9 +224,12 @@
               <button class="song" type="button" on:click={() => { dialog.close(); openScore(score); }}>{title(score)}</button>
             {:else}<span>Unavailable score</span>{/if}
           {/each}
-          {#if (concert.groupIds ?? [concert.groupId]).every((id) => groups.some((group) => group.id === id))}
-            <button type="button" on:click={() => edit(concert, true)}>Duplicate</button>
-          {/if}
+          <div class="concert-actions">
+            <button type="button" on:click={() => edit(concert)}>Edit</button>
+            {#if (concert.groupIds ?? [concert.groupId]).every((id) => groups.some((group) => group.id === id))}
+              <button type="button" on:click={() => edit(concert, true)}>Duplicate</button>
+            {/if}
+          </div>
         </section>
       {:else}<p>No upcoming concerts</p>{/each}
     </div>
@@ -304,6 +307,8 @@
   form { max-width: 32rem; }
   form label { display: grid; gap: .3rem; margin-bottom: .5rem; }
   input { min-width: 0; max-width: 100%; }
+  .concert-actions { display: flex; gap: .45rem; margin-top: auto; }
+  .concert-actions button { flex: 1; }
   .concert-title { display: grid; gap: .35rem; padding: .65rem; }
   .concert-title strong { font-size: 1.1rem; }
   .score-toggle { display: block; width: 100%; text-align: left; margin-block: .3rem; }
