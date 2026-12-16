@@ -1480,7 +1480,7 @@ test("filters score search by concert and puts management in Settings", async ({
   await catalog(page);
   await page.route("**/api/catalog", (route) => route.fulfill({ json: {
     groups: [{ id: "choir", name: "Test Choir" }],
-    concerts: [{ id: "winter", groupId: "choir", name: "Winter", scoreIds: ["warmup"] }],
+    concerts: [{ id: "winter", groupId: "choir", name: "Winter", date: "2099-12-10", time: "19:30", scoreIds: ["warmup"] }],
     scores: [
       { id: "warmup", name: "Evening Warmup.musicxml", path: "Evening Warmup.musicxml", format: "musicxml", groups: [{ id: "choir", name: "Test Choir" }] },
       { id: "other", name: "Other Song.musicxml", path: "Other Song.musicxml", format: "musicxml", groups: [{ id: "choir", name: "Test Choir" }] }
@@ -1495,6 +1495,12 @@ test("filters score search by concert and puts management in Settings", async ({
   await expect(search.getByText("Choirs and concerts")).toHaveCount(0);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Choirs and concerts", exact: true })).toBeVisible();
+  const next = page.locator(".next-concert");
+  await expect(next.getByText("Next concert")).toBeVisible();
+  const name = (await next.getByText("Winter", { exact: true }).boundingBox())!;
+  const date = (await next.getByText(/2099.*19:30/).boundingBox())!;
+  expect(date.x).toBeGreaterThan(name.x);
+  expect(Math.abs(date.y - name.y)).toBeLessThan(4);
   await expect(page.getByRole("button", { name: "Leave choir", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Manage concerts" }).click();
   await expect(page.getByRole("button", { name: "Add concert", exact: true })).toBeVisible();

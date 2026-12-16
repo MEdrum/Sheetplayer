@@ -149,8 +149,11 @@
         <section class="card">
           <h4>{group.name}</h4>
           {#if next}
-            <strong>{next.name}</strong>
-            <span class="muted">{when(next)}</span>
+            <div class="next-concert">
+              <span class="next-label">Next concert</span>
+              <span>{next.name}</span>
+              <span class="next-date">{when(next)}</span>
+            </div>
           {:else}
             <span class="muted">No upcoming concerts</span>
           {/if}
@@ -247,6 +250,17 @@
   .card { display: flex; flex-direction: column; gap: .45rem; flex: 0 0 min(100%, 17rem); min-width: 0;
     padding: .6rem; border: 1px solid var(--line); border-radius: .6rem; overflow-wrap: anywhere; }
   .card h4 { margin: 0; }
+  .next-concert {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(52%);
+    align-items: baseline;
+    gap: .2rem .65rem;
+    border-top: 1px solid var(--line);
+    padding-block: .45rem .2rem;
+    font-size: .92rem;
+  }
+  .next-label { grid-column: 1 / -1; color: var(--muted); font-size: .8rem; font-weight: 600; }
+  .next-date { color: var(--muted); font-size: .85rem; text-align: right; }
   .card button { white-space: normal; overflow-wrap: anywhere; }
   .choir-settings .card:only-child { flex-basis: 100%; }
   dialog { width: min(58rem, calc(100vw - 1.5rem)); max-height: 88dvh; overflow: auto; overscroll-behavior: contain;
