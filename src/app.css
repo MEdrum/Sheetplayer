@@ -289,7 +289,7 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
   border: 1px solid var(--line);
   border-radius: .5rem;
 }
-.output-strip, .metronome-strip { grid-template-rows: 2rem auto 1fr; }
+.output-strip { grid-template-rows: 2rem auto 1fr; }
 .metronome-strip strong { font-size: .875rem; }
 .output-leveling { align-self: end; padding: .2rem .25rem; font-size: .73rem; line-height: 1.15; }
 .voice-strip strong {

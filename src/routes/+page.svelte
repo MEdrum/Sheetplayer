@@ -163,7 +163,11 @@
   let loopToggle: HTMLButtonElement;
   let mixerToggle: HTMLButtonElement;
   let metronome = false;
+  let metronomeSolo = false;
+  let metronomeMuted = false;
+  let metronomeFocused = false;
   let metronomeVolume = 1;
+  let effectiveMetronomeVolume = 0;
   let metronomeSound: MetronomeSound = "default";
   let synthProgram = -1;
   let liveSynthProgram = -1;
@@ -334,7 +338,7 @@
   }
 
   function isSilenced(track: model.Track) {
-    return (soloParts.size > 0 && !soloParts.has(track.index)) || flagEnabled(track, "mutedVoices", settings);
+    return ((metronomeSolo || soloParts.size > 0) && !soloParts.has(track.index)) || flagEnabled(track, "mutedVoices", settings);
   }
 
   function audibleLevel(track: model.Track): number {
@@ -363,9 +367,14 @@
       track, mode: sourceFor(track), level: audibleLevel(track),
       focused: flagEnabled(track, "emphasizedVoices", settings)
     }));
-    const focusing = levels.some(({ mode, level, focused }) => mode !== "muted" && level > 0 && focused);
-    let originalPower = 0;
-    let focusedPower = 0;
+    const clickLevel = (metronome || metronomeSolo) && !metronomeMuted && (!soloParts.size || metronomeSolo)
+      ? metronomeVolume : 0;
+    const focusing = (clickLevel > 0 && metronomeFocused)
+      || levels.some(({ mode, level, focused }) => mode !== "muted" && level > 0 && focused);
+    const focusedClickLevel = focusing && !metronomeFocused ? clickLevel * 0.25 : clickLevel;
+    // The short clicks contribute less average power than sustained parts.
+    let originalPower = 0.25 * clickLevel ** 2;
+    let focusedPower = 0.25 * focusedClickLevel ** 2;
     for (const entry of levels) {
       if (entry.mode === "muted") continue;
       originalPower += entry.level ** 2;
@@ -373,6 +382,8 @@
       focusedPower += entry.level ** 2;
     }
     const balance = focusedPower > 0 ? Math.sqrt(originalPower / focusedPower) : 1;
+    effectiveMetronomeVolume = focusedClickLevel * balance;
+    applyMetronome();
     for (const { track, mode, level } of levels) {
       const volume = level * balance;
       const synth = mode === "virtual" ? volume : 0;
@@ -591,6 +602,7 @@
     tracks = [];
     notationPart = "all";
     soloParts = new Set();
+    metronomeSolo = false;
     synthLevels.clear();
     transpose = 0;
     if (reveal) {
@@ -726,13 +738,13 @@
           : []);
       });
       api.midiEventsPlayed.on(({ events }) => {
-        if (controller.signal.aborted || backgroundListening || !playing || !metronome ||
-            metronomeSound === "default" || !outputVolume || !metronomeVolume) return;
+        if (controller.signal.aborted || backgroundListening || !playing ||
+            metronomeSound === "default" || !outputVolume || !effectiveMetronomeVolume) return;
         const context = playbackMix?.context ?? clickContext;
         if (context?.state !== "running") return;
         const event = events.find((event) => event.type === metronomeEvent) as import("@coderline/alphatab").midi.AlphaTabMetronomeEvent | undefined;
         if (event) scheduleClick(context, clickSamples(metronomeSound, event.metronomeNumerator === 0, context.sampleRate),
-          metronomeVolume * (playbackMix ? 1 : outputVolume), context.currentTime, playbackMix?.input);
+          effectiveMetronomeVolume * (playbackMix ? 1 : outputVolume), context.currentTime, playbackMix?.input);
       });
       api.playerReady.on(() => {
         if (controller.signal.aborted) return;
@@ -741,7 +753,6 @@
         ready = true;
         synthLevels.clear();
         api.playbackSpeed = speed;
-        applyMetronome(api);
         nextEngine.preload(selectedStems());
         applyMix();
       });
@@ -987,8 +998,9 @@
     const end = exportRange ? secondsAtTick(api, exportRange.endTick) : scoreEnd;
     setScoreInstruments();
     const mix = {
-      start, end, advance: teachMeAdvance, output: outputVolume, metronome, metronomeVolume, metronomeSound, synthProgram, levelVolume,
-      clicks: metronome && metronomeSound !== "default"
+      start, end, advance: teachMeAdvance, output: outputVolume, metronome: effectiveMetronomeVolume > 0,
+      metronomeVolume: effectiveMetronomeVolume, metronomeSound, synthProgram, levelVolume,
+      clicks: effectiveMetronomeVolume > 0 && metronomeSound !== "default"
         ? metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })) : [],
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
       stems: tracks.flatMap((track) => {
@@ -1086,19 +1098,20 @@
     countInPending = false;
   }
 
-  function applyMetronome(api = renderer) {
-    if (api) api.metronomeVolume = metronome && metronomeSound === "default" ? metronomeVolume : 0;
+  function applyMetronome() {
+    const volume = metronomeSound === "default" ? effectiveMetronomeVolume : 0;
+    if (renderer && renderer.metronomeVolume !== volume) renderer.metronomeVolume = volume;
   }
 
   function activateClick() {
-    if (!metronome || metronomeSound === "default" || backgroundListening || playbackMix) return;
+    if (!(metronome || metronomeSolo) || metronomeSound === "default" || backgroundListening || playbackMix) return;
     clickContext ??= new AudioContext();
     if (clickContext.state !== "running") void clickContext.resume().catch(() => undefined);
   }
 
   function toggleMetronome() {
     metronome = !metronome;
-    applyMetronome();
+    applyMix();
     activateClick();
   }
 
@@ -1197,7 +1210,8 @@
         : [];
       await Promise.all([
         prepare,
-        count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal, pitches, metronomeSound, metronomeVolume)
+        count && playCountIn(bar?.timeSignatureNumerator || 4, Math.max(0.08, interval), outputVolume, count.signal,
+          pitches, metronomeSound, metronomeMuted ? 0 : metronomeVolume)
       ]);
       if (attempt !== playAttempt || api !== renderer) return;
       if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
@@ -2068,7 +2082,8 @@
   function setMetronomeVolume(level: number) {
     metronomeVolume = level;
     localStorage.setItem("sheetplayer-metronome-volume", String(level));
-    applyMetronome();
+    applyMix();
+    activateClick();
   }
 
   function setOutputVolume(level: number) {
@@ -3074,11 +3089,6 @@
         </section>
         <section class="settings-group" aria-labelledby="settings-rehearsal">
           <h3 id="settings-rehearsal">Rehearsal</h3>
-          <label>Metronome sound
-            <select value={metronomeSound} on:change={(event) => setMetronomeSound(event.currentTarget.value as MetronomeSound)}>
-              {#each metronomeSounds as { id, label }}<option value={id}>{label}</option>{/each}
-            </select>
-          </label>
           <label>Synthesized sound
             <select bind:value={synthProgram} on:change={(event) => localStorage.setItem("sheetplayer-synth-program", event.currentTarget.value)}>
               {#each synthSounds as { program, label }}<option value={program}>{label}</option>{/each}
@@ -3592,6 +3602,26 @@
                 <div class="voice-volume" role="group" aria-label="Metronome volume control" on:pointerdown={(event) => startFaderDrag(event, setMetronomeVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
                   <input type="range" aria-label="Metronome volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={metronomeVolume} on:input={(event) => setMetronomeVolume(event.currentTarget.valueAsNumber)} />
                 </div>
+                <div class="voice-strip-actions">
+                  <button type="button" aria-label="Solo Metronome" title="Solo Metronome" aria-pressed={metronomeSolo} on:click={() => {
+                    metronomeSolo = !metronomeSolo;
+                    applyMix();
+                    activateClick();
+                  }}>S</button>
+                  <button type="button" aria-label="Mute Metronome" title="Mute Metronome" aria-pressed={metronomeMuted} on:click={() => {
+                    metronomeMuted = !metronomeMuted;
+                    applyMix();
+                  }}>M</button>
+                  <button type="button" aria-label="Focus Metronome" title="Focus Metronome" aria-pressed={metronomeFocused} on:click={() => {
+                    metronomeFocused = !metronomeFocused;
+                    applyMix();
+                  }}>F</button>
+                </div>
+                <label class="voice-source"><span class="sr-only">Metronome sound</span>
+                  <select value={metronomeSound} on:change={(event) => setMetronomeSound(event.currentTarget.value as MetronomeSound)}>
+                    {#each metronomeSounds as { id, label }}<option value={id}>{label}</option>{/each}
+                  </select>
+                </label>
               </div>
               <div class="voice-strip output-strip">
                 <strong>Output</strong>
