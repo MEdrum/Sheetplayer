@@ -3544,6 +3544,12 @@
                   </label>
                 </div>
               {/each}
+              <div class="voice-strip metronome-strip">
+                <strong>Metronome</strong>
+                <div class="voice-volume" role="group" aria-label="Metronome volume control" on:pointerdown={(event) => startFaderDrag(event, setMetronomeVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
+                  <input type="range" aria-label="Metronome volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={metronomeVolume} on:input={(event) => setMetronomeVolume(event.currentTarget.valueAsNumber)} />
+                </div>
+              </div>
               <div class="voice-strip output-strip">
                 <strong>Output</strong>
                 <div class="voice-volume" role="group" aria-label="Output volume control" on:pointerdown={(event) => startFaderDrag(event, setOutputVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
@@ -3554,12 +3560,6 @@
                   localStorage.setItem("sheetplayer-compress-recordings", levelVolume ? "on" : "off");
                   applyMix();
                 }}>Even out volume</button>
-              </div>
-              <div class="voice-strip metronome-strip">
-                <strong>Metronome</strong>
-                <div class="voice-volume" role="group" aria-label="Metronome volume control" on:pointerdown={(event) => startFaderDrag(event, setMetronomeVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
-                  <input type="range" aria-label="Metronome volume" aria-orientation="vertical" min="0" max="1" step="0.05" value={metronomeVolume} on:input={(event) => setMetronomeVolume(event.currentTarget.valueAsNumber)} />
-                </div>
               </div>
             </div>
           </section>
