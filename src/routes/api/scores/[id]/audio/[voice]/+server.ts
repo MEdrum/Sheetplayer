@@ -36,7 +36,7 @@ export const GET: RequestHandler = async ({ params, fetch, request, locals }) =>
   const source = davFileUrl(share, path);
   const key = "nextcloud:" + source.href;
   const cached = cachedRecording(key);
-  const analyze = () => { void queueRecordingTiming(score, option?.name ?? path, path, { key }); };
+  const analyze = () => { void queueRecordingTiming(score, option?.name ?? path, path, { key }, params.voice); };
   if (cached) {
     analyze();
     return serveRecording(cached, request);

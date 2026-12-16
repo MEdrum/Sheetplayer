@@ -8,7 +8,6 @@ import workerSource from "virtual:recording-timing-worker";
 import { env } from "$env/dynamic/private";
 import { alignmentRate, alignmentSeconds } from "../client/alignment-features";
 import type { AlignmentResult } from "../client/alignment-match";
-import { recordingHasVoiceName } from "../client/recording-voices";
 import { voiceGroupOptions } from "../voice-groups";
 import type { Score } from "../types";
 import { accessStore } from "./access-instance";
@@ -51,11 +50,11 @@ async function match(path: string, xml: string, name: string, score: Score, grou
 }
 
 export function queueRecordingTiming(
-  score: Score, name: string, sourceId: string, cached: { path: string } | { key: string }
+  score: Score, name: string, sourceId: string, cached: { path: string } | { key: string },
+  route = "file-" + audioOptionId(sourceId)
 ): Promise<void> {
   const groups = voiceGroupOptions(accessStore().getVoiceGroupConfig());
-  if (!recordingHasVoiceName(name, groups)) return Promise.resolve();
-  const recording = `/api/scores/${score.id}/audio/file-${audioOptionId(sourceId)}`;
+  const recording = `/api/scores/${score.id}/audio/${route}`;
   const existing = running.get(recording);
   if (existing) return existing;
   if (running.size >= 16 || (attempted.get(recording) ?? 0) > Date.now()) return Promise.resolve();

@@ -3,7 +3,8 @@ import { alignmentSeconds, type AlignmentNote } from "./alignment-features";
 
 /** Extract the note and tempo events used by playback, including repeats and ties. */
 export function alignmentNotes(
-  Generator: typeof midi.MidiFileGenerator, score: model.Score, trackIndexes: readonly number[]
+  Generator: typeof midi.MidiFileGenerator, score: model.Score, trackIndexes: readonly number[],
+  throughSeconds = alignmentSeconds
 ): AlignmentNote[] {
   const selected = new Set(trackIndexes);
   const rows: { pitch: number; tick: number; length: number }[] = [];
@@ -36,7 +37,7 @@ export function alignmentNotes(
   };
   return rows.flatMap(({ pitch, tick, length }) => {
     const start = Math.max(0, milliseconds(tick));
-    const end = Math.min(alignmentSeconds * 1000, milliseconds(tick + length));
+    const end = Math.min(throughSeconds * 1000, milliseconds(tick + length));
     return end > start ? [{ pitch, start, end }] : [];
   });
 }

@@ -1600,6 +1600,9 @@ test("estimates and displays a score recording offset using note timing", async 
   const result = Number(await dialog.getByLabel("Advance (ms)", { exact: true }).inputValue());
   expect(Math.abs(result - 237)).toBeLessThan(20);
   await expect(dialog.getByText(/Match confidence/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Alt", exact: true }).click();
+  await expect(dialog.getByLabel("Advance (ms)", { exact: true })).toHaveValue(String(result));
+  await expect(dialog.getByText(/Estimated offset/)).toBeVisible();
 });
 
 test("uses the chosen instrument and metronome sound during playback", async ({ page }) => {

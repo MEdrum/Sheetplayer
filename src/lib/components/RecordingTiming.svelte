@@ -11,7 +11,7 @@
   export let initialOffset: number;
   export let beats: { time: number; accent: boolean }[];
   export let movePlayhead: (seconds: number) => void;
-  export let renderReference: (signal: AbortSignal) => Promise<Blob>;
+  export let renderReference: (signal: AbortSignal) => Promise<AudioBuffer>;
   export let save: (offset: number) => void;
   export let close: () => void;
 
@@ -33,27 +33,25 @@
   let controller: AbortController;
 
   $: offset = Math.max(-10000, Math.min(10000, rough + fine));
-  $: if (canvas && reference && recording) draw(offset, position);
+  $: if (canvas && (reference || recording)) draw(offset, reference, recording);
 
   onMount(() => {
     dialog.showModal();
     controller = new AbortController();
     const signal = controller.signal;
     const decoder = new OfflineAudioContext(1, 1, 22050);
-    void Promise.all([
-      renderReference(signal).then((wave) => wave.arrayBuffer()).then((bytes) => decoder.decodeAudioData(bytes)),
-      fetch(url, { signal }).then((response) => {
-        if (!response.ok) throw new Error("Recording unavailable.");
-        return response.arrayBuffer();
-      }).then((bytes) => decoder.decodeAudioData(bytes))
-    ]).then(([synthesized, recorded]) => {
-      if (!signal.aborted) {
-        reference = synthesized;
-        recording = recorded;
-      }
-    }).catch(() => {
+    const fail = () => {
       if (!signal.aborted) message = "Could not load audio for timing preview.";
-    });
+    };
+    void renderReference(signal).then((buffer) => {
+      if (!signal.aborted) reference = buffer;
+    }).catch(fail);
+    void fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) }).then((response) => {
+      if (!response.ok) throw new Error("Recording unavailable.");
+      return response.arrayBuffer();
+    }).then((bytes) => decoder.decodeAudioData(bytes)).then((buffer) => {
+      if (!signal.aborted) recording = buffer;
+    }).catch(fail);
     return () => {
       controller.abort();
       stop();
@@ -61,7 +59,7 @@
     };
   });
 
-  function draw(advance: number, cursor: number) {
+  function draw(advance: number, synthesized?: AudioBuffer, recorded?: AudioBuffer) {
     const context = canvas.getContext("2d");
     if (!context) return;
     const { width, height } = canvas;
@@ -97,13 +95,8 @@
       }
       context.stroke();
     }
-    waveform(reference, 0, height / 4, colors.getPropertyValue("--accent"));
-    waveform(recording, start + (scoreAdvance + advance) / 1000, height * .75, colors.getPropertyValue("--secondary"));
-    context.strokeStyle = colors.color;
-    context.beginPath();
-    context.moveTo(cursor * width / length, 0);
-    context.lineTo(cursor * width / length, height);
-    context.stroke();
+    if (synthesized) waveform(synthesized, 0, height / 4, colors.getPropertyValue("--accent"));
+    if (recorded) waveform(recorded, start + (scoreAdvance + advance) / 1000, height * .75, colors.getPropertyValue("--secondary"));
   }
 
   function shift(advance: number) {
@@ -154,7 +147,9 @@
     started = audio.currentTime + .035;
     fixed = audio.createBufferSource();
     fixed.buffer = reference;
-    fixed.connect(audio.destination);
+    const guideVolume = audio.createGain();
+    guideVolume.gain.value = .45;
+    fixed.connect(guideVolume).connect(audio.destination);
     fixed.start(started);
     playing = true;
     shift(offset);
@@ -190,13 +185,16 @@
   on:cancel|preventDefault={close}>
   <h2 id="recording-timing-title">Adjust recording timing</h2>
   <p>{name}</p>
+  <p class="muted">Preview from {Math.round(start)} s · Synthesized guide above · Recording below</p>
+  <div class="waveforms">
+    <canvas bind:this={canvas} width="1000" height="180" aria-label="Score and recording waveforms with metronome beat lines"></canvas>
+    <span class="cursor" style:left={100 * position / length + "%"} aria-hidden="true"></span>
+  </div>
   {#if message}
     <p role="alert">{message}</p>
   {:else if !reference || !recording}
     <p role="status">Preparing timing preview…</p>
   {:else}
-    <p class="muted">Preview from {Math.round(start)} s · Synthesized score above · Recording below</p>
-    <canvas bind:this={canvas} width="1000" height="180" aria-label="Score and recording waveforms with metronome beat lines"></canvas>
     <button type="button" on:click={play}>{playing ? "Stop preview" : "Play preview"}</button>
   {/if}
   <label>Coarse advance <input type="range" min="-10000" max="10000" step="100" value={rough} on:input={(event) => slide(event, true)} /></label>
@@ -211,6 +209,8 @@
 <style>
   .timing-dialog { margin: auto auto .6rem; max-height: 65dvh; }
   .timing-dialog::backdrop { background: #0004; }
-  canvas { display: block; width: 100%; margin-block: .6rem; border: 1px solid var(--line); }
+  .waveforms { position: relative; margin-block: .6rem; }
+  canvas { display: block; width: 100%; height: clamp(5rem, 14vh, 11rem); border: 1px solid var(--line); }
+  .cursor { position: absolute; inset-block: 0; width: 1px; background: currentColor; pointer-events: none; }
   label { display: grid; margin-block: .6rem; gap: .3rem; }
 </style>

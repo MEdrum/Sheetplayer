@@ -18,5 +18,6 @@ const indexes = score.tracks.filter(({ name: label, index }) => {
     ? part.register + (part.division ? "-" + part.division : "") : voiceId(label, index, groups);
   return recordingMatchesVoice(name, voice, groups);
 }).map(({ index }) => index);
-const notes = indexes.length ? alignmentNotes(midi.MidiFileGenerator, score, indexes) : [];
+const reference = indexes.length ? indexes : score.tracks.map(({ index }) => index);
+const notes = alignmentNotes(midi.MidiFileGenerator, score, reference);
 parentPort!.postMessage(notes.length ? matchPitchFeatures(scoreFeatures(notes), recordingFeatures(channels)) : null);

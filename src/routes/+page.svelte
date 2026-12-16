@@ -11,6 +11,7 @@
   import { playCountIn } from "$lib/client/count-in";
   import { inspectRecording } from "$lib/client/audio-alignment";
   import { emptyScoreTiming, type SharedScoreTiming } from "$lib/score-timing";
+  import { renderTimingGuide } from "$lib/client/timing-guide";
   import { alignmentNotes } from "$lib/client/alignment-score";
   import type { AlignmentResult } from "$lib/client/alignment-match";
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
@@ -109,7 +110,7 @@
   let timingPreview: {
     url: string; name: string; start: number; length: number; initialOffset: number;
     beats: { time: number; accent: boolean }[];
-    renderReference: (signal: AbortSignal) => Promise<Blob>;
+    renderReference: (signal: AbortSignal) => Promise<AudioBuffer>;
     movePlayhead: (seconds: number) => void;
   } | null = null;
   let uploads: { part: number; id: string; name: string; shared: boolean; owned: boolean }[] = [];
@@ -2418,12 +2419,6 @@
     else parts.delete(track.index);
     recordingAssignments = { ...recordingAssignments, [url]: [...parts] };
     localStorage.setItem("sheetplayer-recording-assignments:" + selected.id, JSON.stringify(recordingAssignments));
-    const analysis = recordingAnalysis[url];
-    if (analysis) {
-      recordingAnalysis = { ...recordingAnalysis, [url]: { gain: analysis.gain, timingChecked: false } };
-      localStorage.setItem("sheetplayer-recording-analysis-v6:" + selected.id, JSON.stringify(recordingAnalysis));
-    }
-    void analyzeRecording(url);
     void updateSource(false);
   }
 
@@ -2503,7 +2498,8 @@
   function openTimingPreview(url: string, name: string) {
     const api = renderer;
     const bars = api?.tickCache?.masterBars;
-    if (!api || !bars?.length) return;
+    const score = api?.score;
+    if (!api || !score || !bars?.length) return;
     if (playing || countInPending) void togglePlayback();
     preview?.pause();
     const startTick = barAtTick(api, api.tickPosition)?.start ?? 0;
@@ -2512,8 +2508,7 @@
       ?? bars[bars.length - 1].end;
     const end = secondsAtTick(api, endTick);
     if (end <= start) return;
-    const indexes = recordingReference(url, true);
-    const channels = new Map(tracks.map(({ index }) => [index, !indexes.length || indexes.includes(index) ? 1 : 0]));
+    const indexes = recordingReference(url);
     audioDialog.close();
     timingPreview = {
       url, name, start, length: end - start, initialOffset: knownRecordingOffset(url) ?? 0,
@@ -2525,10 +2520,8 @@
       async renderReference(signal) {
         const alphaTab = await loadNotationEngine();
         signal.throwIfAborted();
-        return renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), {
-          start, end, output: .65, advance: 0, transpose, metronome: false, metronomeVolume: 0,
-          tracks: channels, stems: [], playbackRange: { startTick, endTick }
-        }, signal);
+        const notes = alignmentNotes(alphaTab.midi.MidiFileGenerator, score, indexes, end);
+        return renderTimingGuide(notes, start, end, transpose);
       }
     };
   }
@@ -2540,14 +2533,17 @@
     if (selected === score && score && !audioDialog.open) audioDialog.showModal();
   }
 
-  function recordingReference(url: string, manual: boolean, wholeScore = false) {
-    if (wholeScore) return tracks.filter((track) => !track.isPercussion && track.playbackInfo.primaryChannel !== 9).map(({ index }) => index);
+  function tuttiReference() {
+    return tracks.filter((track) => !track.isPercussion && track.playbackInfo.primaryChannel !== 9).map(({ index }) => index);
+  }
 
-    if (manual) return [...recordingParts(url)].sort((a, b) => a - b);
+  function recordingReference(url: string, wholeScore = false) {
+    if (wholeScore) return tuttiReference();
     const recording = scoreRecordings().find((item) => item.url === url);
     if (!recording) return [];
-    return tracks.filter((track) => recordingMatchesVoice(recording.name, recordingVoice(track, sharedMidiVoices), voiceGroups))
+    const parts = tracks.filter((track) => recordingMatchesVoice(recording.name, recordingVoice(track, sharedMidiVoices), voiceGroups))
       .map(({ index }) => index).sort((a, b) => a - b);
+    return parts.length ? parts : tuttiReference();
   }
 
   function shareAutomaticOffset(url: string, references: number[], timing?: AlignmentResult) {
@@ -2563,12 +2559,12 @@
     const api = renderer;
     const score = selected;
     const signal = request?.signal;
-    const references = recordingReference(url, force, wholeScore);
+    const references = recordingReference(url, wholeScore);
     const features = references.join(",");
     const known = recordingAnalysis[url];
-    if (!api?.score || !score || !signal || !ready || (!force && !references.length)) return Promise.resolve();
-    if (!force && known?.features === features) {
-      shareAutomaticOffset(url, references, known.timing);
+    if (!api?.score || !score || !signal || !ready || !references.length) return Promise.resolve();
+    if (!force && (known?.advance !== undefined || known?.features === features)) {
+      if (known.features === features) shareAutomaticOffset(url, references, known.timing);
       return Promise.resolve();
     }
     const existing = analysisJobs.get(url);
@@ -2589,7 +2585,7 @@
           ? alignmentNotes(alphaTab.midi.MidiFileGenerator, api.score, references) : [];
         const { gain, timing } = await inspectRecording(await response.arrayBuffer(), notes, signal);
         signal.throwIfAborted();
-        if (recordingReference(url, force, wholeScore).join(",") !== features) return;
+        if (recordingReference(url, wholeScore).join(",") !== features) return;
         const advance = timing?.offsetMs == null ? undefined : timing.offsetMs - teachMeAdvance;
         const previous = selectedStems();
         if (playing && !backgroundListening && Object.values(previous).includes(url) && !deferredAdvances.has(url)) {
@@ -2599,9 +2595,7 @@
           gain, advance, timingChecked: notes.length > 0, features, timing: timing ?? undefined
         } };
         localStorage.setItem("sheetplayer-recording-analysis-v6:" + score.id, JSON.stringify(recordingAnalysis));
-        if (!force || wholeScore || references.join(",") === recordingReference(url, false).join(",")) {
-          shareAutomaticOffset(url, references, timing ?? undefined);
-        }
+        shareAutomaticOffset(url, references, timing ?? undefined);
         updateRecordingSources(previous);
       } catch {
         if (force && !signal.aborted) alignmentMessage = "The recording could not be analyzed.";
@@ -2629,7 +2623,7 @@
     for (const { url } of managedRecordings) {
       if (signal?.aborted) break;
       if (unknownOnly && (canUseRecording(url) || settings.recordingUsage[url] === false)) continue;
-      await analyzeRecording(url, force, force && !recordingReference(url, true).length);
+      await analyzeRecording(url, force);
     }
   }
 
@@ -3399,7 +3393,7 @@
         <div class="score-recordings">
           {#each managedRecordings as recording (recording.url)}
             {@const parts = recordingParts(recording.url, tracks, recordingAssignments, selected, uploads, midiVoiceAssignments)}
-            {@const reference = tracks.find(({ index }) => index === parts[0])}
+            {@const hasVoiceReference = recordingReference(recording.url).join(",") !== tuttiReference().join(",")}
             {@const recordingOffset = knownRecordingOffset(recording.url, audioOffsets, recordingAnalysis, sharedTiming.recordings)}
             {@const usable = usableRecordings.has(recording.url)}
             {@const analysis = recordingAnalysis[recording.url]}
@@ -3431,8 +3425,8 @@
                   </button>
                 {/if}
                 <button type="button" disabled={!ready || analysisBusy[recording.url]}
-                  on:click={() => analyzeRecording(recording.url, true, !reference)}>Analyze</button>
-                {#if reference}
+                  on:click={() => analyzeRecording(recording.url, true)}>Analyze</button>
+                {#if hasVoiceReference}
                   <button type="button" disabled={!ready || analysisBusy[recording.url]}
                     on:click={() => analyzeRecording(recording.url, true, true)}>Analyze as tutti</button>
                 {/if}
@@ -3448,8 +3442,7 @@
                 <p class="muted">Volume adjusted {Math.round(20 * Math.log10(analysis.gain))} dB.
                   {#if analysis.advance !== undefined}Estimated offset {(analysis.timing?.offsetMs ?? analysis.advance) > 0 ? "+" : ""}{analysis.timing?.offsetMs ?? analysis.advance} ms.
                   {:else if analysis.timing?.status === "drift"}Timing varies across this recording.
-                  {:else if analysis.timingChecked}No clear timing match.
-                  {:else if !reference}Use Analyze to compare against the full score.{/if}
+                  {:else if analysis.timingChecked}No clear timing match.{/if}
                   {#if analysis.timing}
                     Match confidence {Math.round(analysis.timing.reliability * 100)}%.
                     {#if analysis.timing.deviationMs !== null}Segment deviation {analysis.timing.deviationMs} ms.{/if}
