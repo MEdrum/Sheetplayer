@@ -9,13 +9,21 @@ import { recordingCacheControl } from "./recording-cache";
 const execute = promisify(execFile);
 let active = 0;
 
-/** Slice an authorized local recording. Returning undefined lets the caller serve the original. */
-export async function recordingPreview(url: URL, request: Request, source: string | Buffer) {
+export function recordingPreviewWindow(url: URL) {
   const range = /^(\d+),(\d+)$/.exec(url.searchParams.get("preview") ?? "");
-  if (!range || active >= 4) return;
+  if (!range) return;
   const start = Number(range[1]);
   const duration = Number(range[2]);
   if (!Number.isSafeInteger(start) || duration < 1 || duration > 45) return;
+  return { start, duration };
+}
+
+/** Slice an authorized local recording. Returning undefined lets the caller serve the original. */
+export async function recordingPreview(url: URL, request: Request, source: string | Buffer) {
+  const window = recordingPreviewWindow(url);
+  if (!window || active >= 4) return;
+  const { start, duration } = window;
+  const opus = url.searchParams.get("codec") === "opus";
   active++;
   let temporary: string | undefined;
   try {
@@ -29,10 +37,12 @@ export async function recordingPreview(url: URL, request: Request, source: strin
     const { stdout } = await execute(env.FFMPEG_BIN || "ffmpeg", [
       "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", "wav,mp3,mov,ogg,flac",
       "-threads", "1", "-ss", String(start), "-i", path, "-map", "0:a:0", "-t", String(duration),
-      "-ac", "2", "-ar", "16000", "-threads", "1", "-f", "flac", "pipe:1"
+      "-ac", "2", "-ar", "16000", "-threads", "1",
+      ...(opus ? ["-c:a", "libopus", "-b:a", "32k", "-f", "ogg"] : ["-f", "flac"]), "pipe:1"
     ], { encoding: "buffer", timeout: 5000, signal: request.signal, maxBuffer: 3 * 1024 * 1024 });
     return new Response(new Uint8Array(stdout), { headers: {
-      "content-type": "audio/flac", "cache-control": recordingCacheControl, "x-sheetplayer-preview-start": String(start)
+      "content-type": opus ? "audio/ogg" : "audio/flac",
+      "cache-control": recordingCacheControl, "x-sheetplayer-preview-start": String(start)
     } });
   } catch {
     request.signal.throwIfAborted();

@@ -2530,7 +2530,10 @@
     const score = selected;
     timingPreview = null;
     await tick();
-    if (selected === score && score && !audioDialog.open) audioDialog.showModal();
+    if (selected === score && score && !audioDialog.open) {
+      audioDialog.showModal();
+      void analyzeScoreRecordings(false);
+    }
   }
 
   function tuttiReference() {
@@ -2576,7 +2579,7 @@
     analysisBusy = { ...analysisBusy, [url]: true };
     const job = (async () => {
       try {
-        const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) });
+        const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), priority: "low" });
         if (!response.ok) throw new Error("The recording could not be analyzed.");
         const alphaTab = await loadNotationEngine();
         signal.throwIfAborted();
@@ -2621,7 +2624,7 @@
   async function analyzeScoreRecordings(force = true, unknownOnly = false) {
     const signal = request?.signal;
     for (const { url } of managedRecordings) {
-      if (signal?.aborted) break;
+      if (signal?.aborted || timingPreview) break;
       if (unknownOnly && (canUseRecording(url) || settings.recordingUsage[url] === false)) continue;
       await analyzeRecording(url, force);
     }

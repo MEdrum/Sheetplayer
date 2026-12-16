@@ -53,8 +53,9 @@
     const first = Math.max(0, Math.floor(start + scoreAdvance / 1000 - 10));
     const duration = Math.ceil(start + scoreAdvance / 1000 + length + 10 - first);
     previewUrl.searchParams.set("preview", `${first},${duration}`);
+    if (new Audio().canPlayType('audio/ogg; codecs="opus"')) previewUrl.searchParams.set("codec", "opus");
     async function loadRecording(preview: boolean): Promise<void> {
-      const response = await fetch(preview ? previewUrl : url, { signal: fetchSignal });
+      const response = await fetch(preview ? previewUrl : url, { signal: fetchSignal, priority: "high" });
       if (!response.ok) throw new Error("Recording unavailable.");
       const clipStart = response.headers.get("x-sheetplayer-preview-start");
       try {
@@ -65,7 +66,10 @@
         }
       } catch (error) {
         if (!preview || clipStart === null || fetchSignal.aborted) throw error;
-        await loadRecording(false);
+        if (previewUrl.searchParams.has("codec")) {
+          previewUrl.searchParams.delete("codec");
+          await loadRecording(true);
+        } else await loadRecording(false);
       }
     }
     void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);

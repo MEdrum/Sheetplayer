@@ -1,13 +1,13 @@
 import { error } from "@sveltejs/kit";
 import { env } from "$env/dynamic/private";
 import { audioOptionId, davFileUrl } from "$lib/server/catalog";
-import { cachedRecording, cacheCompleteStream, recordingCacheControl, serveRecording } from "$lib/server/recording-cache";
+import { cachedRecording, cacheCompleteStream, recordingCacheControl, recordingLimit, rememberRecording, serveRecording } from "$lib/server/recording-cache";
 import { driveCache } from "$lib/server/drive-cache-instance";
 import { serveAudioFile } from "$lib/server/audio-range";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { canAccessScore } from "$lib/server/score-access";
 import { queueRecordingTiming } from "$lib/server/recording-timing";
-import { recordingPreview } from "$lib/server/recording-preview";
+import { recordingPreview, recordingPreviewWindow } from "$lib/server/recording-preview";
 import type { RequestHandler } from "./$types";
 
 const audioMime: Record<string, string> = {
@@ -66,5 +66,14 @@ export const GET: RequestHandler = async ({ params, fetch, request, locals, url 
   }
   const length = response.headers.get("content-length");
   if (length && !response.headers.get("content-encoding")) headers.set("content-length", length);
+  if (recordingPreviewWindow(url) && response.status === 200 && !response.headers.get("content-encoding") &&
+      Number(length) > 0 && Number(length) <= recordingLimit) {
+    // Keep the cloud download on the server even when this is the first request for the file.
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const stored = rememberRecording(key, bytes, headers.get("content-type")!);
+    const preview = await recordingPreview(url, request, bytes);
+    analyze();
+    return preview ?? serveRecording(stored, request);
+  }
   return new Response(cacheCompleteStream(key, response, headers.get("content-type")!, analyze), { status: response.status, headers });
 };
