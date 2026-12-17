@@ -8,7 +8,7 @@ import { accessStore } from "./access-instance";
 import { fetchDriveCatalog, googleDriveLink } from "./google-drive";
 import { sharedAudioFile, sharedPdfFile } from "./share-media";
 import { shareCache, shareCacheRoot } from "./share-source";
-import { queueRecordingTiming } from "./recording-timing";
+import { queueRecordingAlignment } from "./recording-warp";
 import type { ShareFile } from "./share-file-cache";
 import type { Score } from "$lib/types";
 
@@ -82,7 +82,7 @@ async function warmShares(scores: Score[], force: boolean) {
   await cache.trim();
   analyzing = analyzing.then(async () => {
     for (const { score, option, file } of recordings) {
-      if (cache.has(file)) await queueRecordingTiming(score, option.name, option.url, { load: () => cache.peek(file) });
+      if (cache.has(file)) await queueRecordingAlignment(score, { key: file.key, name: option.name, load: () => cache.peek(file) });
     }
   }).catch(() => console.warn("Share recording analysis did not complete."));
 }

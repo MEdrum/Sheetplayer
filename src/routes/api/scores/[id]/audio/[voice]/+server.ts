@@ -4,11 +4,10 @@ import { serveRecording } from "$lib/server/recording-cache";
 import { serveAudioFile } from "$lib/server/audio-range";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { canAccessScore } from "$lib/server/score-access";
-import { queueRecordingTiming } from "$lib/server/recording-timing";
 import { recordingPreview } from "$lib/server/recording-preview";
 import { sharedAudioFile } from "$lib/server/share-media";
 import { shareCache } from "$lib/server/share-source";
-import { warpedRecording } from "$lib/server/recording-warp";
+import { queueRecordingAlignment, serveRecordingRendition } from "$lib/server/recording-warp";
 import type { RequestHandler } from "./$types";
 
 const handleAudio: RequestHandler = async ({ params, request, locals, url }) => {
@@ -25,11 +24,12 @@ const handleAudio: RequestHandler = async ({ params, request, locals, url }) => 
   const name = option?.name ?? path;
   const file = sharedAudioFile(score, name, path);
   const cache = shareCache();
-  if (url.searchParams.get("warp") === "1") {
-    return warpedRecording(score, { key: file.key, name, load: async () => (await cache.get(file)).bytes }, request, url);
+  const source = { key: file.key, name, load: () => cache.peek(file) };
+  const version = url.searchParams.get("processed");
+  if (version === "speed" || version === "warp" || url.searchParams.get("warp") === "1") {
+    return serveRecordingRendition(score, source, request, version === "speed" ? "speed" : "warp");
   }
-  if (request.method !== "GET") throw error(405, "This action requires a time-warp request.");
-  const analyze = () => { void queueRecordingTiming(score, name, path, { load: () => cache.peek(file) }, params.voice); };
+  const analyze = () => { void queueRecordingAlignment(score, source); };
   const local = await cache.locate(file);
   if (local) {
     try {
@@ -46,4 +46,3 @@ const handleAudio: RequestHandler = async ({ params, request, locals, url }) => 
 };
 
 export const GET = handleAudio;
-export const POST = handleAudio;

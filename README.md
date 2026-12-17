@@ -72,7 +72,7 @@ Set `NEXTCLOUD_AUDIO_MAP` to a JSON object when discovery needs an override. The
 }
 ```
 
-Only listed files within the configured WebDAV tree are accepted. Use exports made from the same score revision. In **Score audio**, use **Time warp** on a recording whose tempo varies. Sheetplayer prepares a separate pitch-preserving copy if the fit improves on a fixed offset. The choice applies on the current device, and turning it off restores the original recording and offset. Time warp currently supports scores up to 4 minutes 20 seconds.
+Only listed files within the configured WebDAV tree are accepted. Use exports made from the same score revision. Sheetplayer automatically estimates an offset and prepares pitch-preserving speed or warp versions when they improve the fit. **Score audio** shows the pitch-match scores and lets you switch between cached versions. Clear a manual adjustment with **Use detected offset**. Speed correction and time warp currently support scores up to 4 minutes 20 seconds.
 
 Use **+** in the voice mixer to play a full choir recording or another take alongside the score. The source menu lists recordings available in the mixer. Each added recording has its own fader and can be removed with **×**. Added recordings follow the same playback speed, seek position, and loops as the score. They are silent while the score is transposed.
 
@@ -88,9 +88,9 @@ The bottom of Settings shows the revision baked into the running build. Full Git
 
 Share listings for Nextcloud and Google Drive are stored on disk and refreshed daily. Use **Settings → Shared files → Refresh shared files** to check immediately. Listed scores, recordings associated with scores, and companion PDFs are warmed in the background if created, changed, or used in the last 92 days. When a listing has no dates, the server uses when it first discovered the file and checks the content hash for changes. A cache miss fetches the file on demand.
 
-Shared MIDI and MuseScore sources are cached as compressed MusicXML with a fingerprint of the original. WAV files are compressed to AAC, and M4A files are arranged for streaming when FFmpeg is available. The **Share cache** section in Admin reports usage and the largest files. An optional limit evicts PDFs first, then recordings, then scores. The limit is off by default.
+Shared MIDI and MuseScore sources are cached as compressed MusicXML with a fingerprint of the original. WAV files are compressed to AAC, and M4A files are arranged for streaming when FFmpeg is available. The **Share cache** section in Admin reports usage and the largest files. An optional limit evicts PDFs first, then original recordings, processed recordings, and scores. The limit is off by default.
 
-The server estimates shared timing in the background when a named voice recording is cached. Existing shared offsets take precedence. Docker includes FFmpeg for this step. For a native install, put FFmpeg on `PATH` or set `FFMPEG_BIN`.
+The server analyzes recordings in the background against the voice in the filename or the full score. Manual offsets take precedence for the original version. Saved analysis is tied to the source files and algorithm version. Docker includes FFmpeg for this step. For a native install, put FFmpeg on `PATH` or set `FFMPEG_BIN`.
 
 For a host installation, run `npm ci && npm run build` and start `node build` with the environment below. Set `HOST` and `PORT` to the desired bind address and port. Set up TLS at the reverse proxy and persist `DATA_DIR`.
 

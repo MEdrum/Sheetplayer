@@ -12,6 +12,7 @@ export type ShareFile = {
   key: string;
   name: string;
   kind: CacheKind;
+  processed?: boolean;
   modified: number | null;
   created?: number | null;
   version: string | null;
@@ -42,6 +43,8 @@ export class ShareFileCache {
         checked INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS configuration (id INTEGER PRIMARY KEY CHECK(id=1), sizeLimit INTEGER);
+      CREATE TABLE IF NOT EXISTS processed_audio (key TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS recording_analysis (key TEXT PRIMARY KEY, result TEXT NOT NULL);
       INSERT OR IGNORE INTO configuration(id, sizeLimit) VALUES (1, NULL);
     `);
   }
@@ -49,6 +52,7 @@ export class ShareFileCache {
   private entry(file: ShareFile): Entry {
     this.db.prepare("INSERT OR IGNORE INTO files(key,name,kind,firstSeen) VALUES(?,?,?,?)")
       .run(file.key, file.name, file.kind, Date.now());
+    if (file.processed) this.db.prepare("INSERT OR IGNORE INTO processed_audio VALUES (?)").run(file.key);
     return this.db.prepare("SELECT * FROM files WHERE key=?").get(file.key) as unknown as Entry;
   }
 
@@ -73,7 +77,11 @@ export class ShareFileCache {
 
   touch(file: ShareFile) {
     this.entry(file);
-    this.db.prepare("UPDATE files SET used=? WHERE key=?").run(Date.now(), file.key);
+    this.touchKey(file.key);
+  }
+
+  touchKey(key: string) {
+    this.db.prepare("UPDATE files SET used=? WHERE key=?").run(Date.now(), key);
   }
 
   async locate(file: ShareFile) {
@@ -99,6 +107,15 @@ export class ShareFileCache {
 
   fingerprint(key: string) {
     return this.db.prepare("SELECT hash FROM files WHERE key=?").get(key)?.hash ?? null;
+  }
+
+  recordingAnalysis<T>(key: string): T | undefined {
+    const result = this.db.prepare("SELECT result FROM recording_analysis WHERE key=?").get(key)?.result;
+    return typeof result === "string" ? JSON.parse(result) as T : undefined;
+  }
+
+  saveRecordingAnalysis(key: string, result: unknown) {
+    this.db.prepare("INSERT OR REPLACE INTO recording_analysis VALUES (?,?)").run(key, JSON.stringify(result));
   }
 
   async warm(file: ShareFile, force = false): Promise<void> {
@@ -185,7 +202,8 @@ export class ShareFileCache {
       const cutoff = Date.now() - shareRetentionMs;
       const limit = this.db.prepare("SELECT sizeLimit FROM configuration WHERE id=1").get()?.sizeLimit as number | null;
       const entries = this.db.prepare(`SELECT * FROM files WHERE filename IS NOT NULL
-        ORDER BY CASE kind WHEN 'pdf' THEN 0 WHEN 'audio' THEN 1 ELSE 2 END,
+        ORDER BY CASE kind WHEN 'pdf' THEN 0 WHEN 'audio' THEN
+          CASE WHEN key IN (SELECT key FROM processed_audio) OR name LIKE '% (time warped)' THEN 2 ELSE 1 END ELSE 3 END,
           MAX(used,changed,firstSeen) ASC`).all() as unknown as Entry[];
       let bytes = entries.reduce((sum, entry) => sum + entry.size, 0);
       for (const entry of entries) {

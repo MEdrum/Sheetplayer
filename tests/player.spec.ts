@@ -914,7 +914,6 @@ test("starts TeachMe at the selected score position and rate", async ({ page }) 
   expect(event.offset).toBeGreaterThanOrEqual(1.95);
   expect(event.offset).toBeLessThan(2.35);
   const gain = () => page.evaluate(() => (globalThis as unknown as { teachMeGain: () => number }).teachMeGain());
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("sheetplayer-recording-analysis-v6:warmup"))).toContain("/audio/alto");
   await expect.poll(gain).toBeGreaterThan(0.1);
   const level = await gain();
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
@@ -1387,7 +1386,10 @@ test("manages all score recordings in a separate dialog and uploads from the mix
     ? route.fulfill({ json: { part: 1, name: "Live.wav", id: "user-recording", shared: true, owned: true } })
     : route.fulfill({ json: [] }));
   await page.route("**/api/scores/warmup/audio/file-*", (route) => route.fulfill({ contentType: "audio/wav", body: toneWave(3) }));
-  const savedTiming = { scoreAdvance: 40, recordings: { "/api/scores/warmup/audio/file-1": 60 } as Record<string, number> };
+  const savedTiming = { scoreAdvance: 40, recordings: { "/api/scores/warmup/audio/file-1": 60 } as Record<string, number>,
+    alignments: { "/api/scores/warmup/audio/file-1": {
+      offsetMs: 100, gain: 1, fits: { original: .8, speed: .7, warp: .7 }, available: { speed: false, warp: false }, preferred: "original"
+    } } };
   await page.route("**/api/scores/warmup/timing", (route) => {
     if (route.request().method() === "GET") return route.fulfill({ json: savedTiming });
     const { recording, advance } = route.request().postDataJSON();
@@ -1604,18 +1606,20 @@ test("uses synthesized playback when a selected recording cannot load", async ({
   await expect(page.locator(".position")).not.toHaveText(/^0:00\s*\//);
 });
 
-test("preloads selected audio when the score opens and starts without waiting for analysis", async ({ page }) => {
+test("preloads selected audio and plays while server analysis is pending", async ({ page }) => {
   await catalog(page, true, "Alto.wav");
   await page.addInitScript(() => {
     localStorage.setItem("sheetplayer-pending-settings", JSON.stringify({ globalAudioSource: "recorded" }));
+    localStorage.setItem("sheetplayer-recording-offsets:warmup", JSON.stringify({ "/api/scores/warmup/audio/alto": 0 }));
   });
   let releaseAnalysis!: () => void;
   const analysisAllowed = new Promise<void>((resolve) => { releaseAnalysis = resolve; });
-  const wave = toneWave(6);
-  await page.route("**/api/scores/warmup/audio/alto", async (route) => {
-    if (route.request().resourceType() === "fetch") await analysisAllowed;
-    await route.fulfill({ contentType: "audio/wav", body: wave });
+  await page.route("**/api/scores/warmup/timing", async (route) => {
+    await analysisAllowed;
+    await route.fulfill({ json: { scoreAdvance: null, recordings: {} } });
   });
+  await page.route("**/api/scores/warmup/audio/alto", (route) =>
+    route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
   const preloaded = page.waitForRequest((request) =>
     request.url().endsWith("/audio/alto") && request.resourceType() === "media");
   try {
@@ -1623,84 +1627,81 @@ test("preloads selected audio when the score opens and starts without waiting fo
     await preloaded;
     const play = page.getByRole("button", { name: "Play", exact: true });
     await expect(play).toBeEnabled({ timeout: 16000 });
-    const analysis = page.waitForRequest((request) =>
-      request.url().endsWith("/audio/alto") && request.resourceType() === "fetch");
     await play.click();
     await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 3000 });
-    await analysis;
   } finally {
     releaseAnalysis();
   }
 });
 
-test("estimates and displays a score recording offset using note timing", async ({ page }) => {
-  await catalog(page, true, "Alto.wav");
-  await page.route("**/api/scores/warmup/timing", (route) => route.fulfill({ json: { scoreAdvance: null, recordings: {} } }));
-  const audio = toneWave(8);
-  audio.fill(0, 44);
-  const rate = audio.readUInt32LE(24);
-  for (const [index, pitch] of [64, 65, 67].entries()) {
-    const start = 2 * index + 0.237;
-    const hz = 440 * 2 ** ((pitch - 69) / 12);
-    for (let i = Math.ceil(start * rate); i < (start + 2) * rate; i++) {
-      const elapsed = i / rate - start;
-      const envelope = Math.min(1, elapsed / 0.015, (2 - elapsed) / 0.02);
-      audio.writeInt16LE(Math.round(6000 * envelope * Math.sin(2 * Math.PI * hz * elapsed)), 44 + i * 2);
+test("uses cached automatic renditions and restores the detected offset after clearing a manual edit", async ({ page, isMobile }) => {
+  const alto = "/api/scores/warmup/audio/alto", other = "/api/scores/warmup/audio/other";
+  await catalog(page);
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { scores: [{
+    id: "warmup", name: "Evening Warmup.musicxml", path: "Evening Warmup.musicxml", ready: true, format: "musicxml",
+    audioOptions: [{ name: "Alto.wav", url: alto }, { name: "Other.wav", url: other }]
+  }] } }));
+  let manual: number | null = null;
+  let analysisRequests = 0;
+  await page.route("**/api/scores/warmup/timing", (route) => {
+    if (route.request().method() === "PATCH") {
+      manual = route.request().postDataJSON().advance;
+      return route.fulfill({ json: { advance: manual } });
     }
-  }
-  await page.route("**/api/scores/warmup/audio/alto", (route) =>
-    route.fulfill({ contentType: "audio/wav", body: audio }));
+    return route.fulfill({ json: { scoreAdvance: 40, recordings: manual === null ? {} : { [alto]: manual }, alignments: {
+      [alto]: { offsetMs: 237, gain: 1, fits: { original: .55, speed: .7, warp: .83 },
+        available: { speed: true, warp: true }, preferred: "warp" },
+      [other]: { offsetMs: 0, gain: 1, fits: { original: .9, speed: .8, warp: .84 },
+        available: { speed: false, warp: false }, preferred: "original" }
+    } } });
+  });
+  await page.route(/\/api\/scores\/warmup\/audio\//, (route) => {
+    if (route.request().method() !== "GET") analysisRequests++;
+    return route.fulfill({ contentType: "audio/wav", body: toneWave(6) });
+  });
   await page.goto("/?score=warmup");
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
-  await page.getByRole("button", { name: "Score audio", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Score audio" });
-  await expect(dialog.getByText(/Estimated offset/)).toBeVisible({ timeout: 12000 });
-  const result = Number(await dialog.getByLabel("Advance (ms)", { exact: true }).inputValue());
-  expect(Math.abs(result - 237)).toBeLessThan(20);
-  await expect(dialog.getByText(/Match confidence/)).toBeVisible();
-  await dialog.getByRole("button", { name: "Alt", exact: true }).click();
-  await expect(dialog.getByLabel("Advance (ms)", { exact: true })).toHaveValue(String(result));
-  await expect(dialog.getByText(/Estimated offset/)).toBeVisible();
-});
-
-test("opts a recording into time warp and keeps its original offset", async ({ page }) => {
-  await catalog(page, true, "Alto.wav");
-  await page.route(/\/api\/scores\/warmup\/audio\/alto(?:\?|$)/, (route) =>
-    route.request().method() === "POST"
-      ? route.fulfill({ json: { ready: true } })
-      : route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
-  await page.goto("/?score=warmup");
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
-  const scoreAudio = page.getByRole("button", { name: "Score audio", exact: true });
-  await scoreAudio.click();
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  const chooser = page.getByRole("button", { name: "Mute voices", exact: true });
+  if (isMobile) await expect(chooser).toBeHidden();
+  else await expect(chooser).toBeVisible();
+  if (isMobile) await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  else await page.keyboard.press("Alt+a");
   const recording = page.getByRole("region", { name: "Alto.wav" });
-  const toggle = recording.getByRole("button", { name: "Time warp", exact: true });
+  const warp = recording.getByRole("button", { name: /Time warp/ });
   const player = recording.locator("audio");
   const offset = recording.getByLabel("Advance (ms)", { exact: true });
-  await expect(offset).toHaveValue("0");
-  const prepared = page.waitForRequest((request) =>
-    request.method() === "POST" && request.url().endsWith("/audio/alto?warp=1"));
-  await toggle.click();
-  await prepared;
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(player).toHaveAttribute("src", /\?warp=1&warpRender=3$/);
-  await expect(offset).toHaveValue("0");
-  await page.reload();
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
-  await scoreAudio.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await toggle.click();
+  await expect(warp).toHaveAttribute("aria-pressed", "true");
+  await expect(warp).toContainText("83%");
+  await expect(player).toHaveAttribute("src", /\?processed=warp$/);
+  await expect(offset).toHaveValue("197");
+  await expect(page.getByRole("region", { name: "Other.wav" }).getByRole("button", { name: /Time warp/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /Analyze|Prepare time warp/ })).toHaveCount(0);
+  await recording.getByRole("button", { name: /Speed corrected/ }).click();
+  await expect(player).toHaveAttribute("src", /\?processed=speed$/);
+  await recording.getByRole("button", { name: /^Original/ }).click();
   await expect(player).toHaveAttribute("src", /\/audio\/alto$/);
-  await expect(offset).toHaveValue("0");
-
-  await page.evaluate(() => localStorage.setItem("sheetplayer-warped-recordings:warmup",
-    JSON.stringify({ "/api/scores/warmup/audio/alto": true })));
-  await page.reload();
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
-  await scoreAudio.click();
-  await expect(player).toHaveAttribute("src", /\?warp=1$/);
-  await recording.getByRole("button", { name: "Prepare time warp again" }).click();
-  await expect(player).toHaveAttribute("src", /\?warp=1&warpRender=3$/);
+  await offset.fill("85");
+  await offset.blur();
+  await expect.poll(() => manual).toBe(85);
+  await offset.fill("");
+  await offset.blur();
+  await expect.poll(() => manual).toBeNull();
+  await expect(offset).toHaveValue("197");
+  await expect(player).toHaveAttribute("src", /\?processed=warp$/);
+  if (isMobile) {
+    await warp.click();
+    await expect(player).toHaveAttribute("src", /\/audio\/alto$/);
+    await warp.click();
+  }
+  else {
+    await warp.focus();
+    await page.keyboard.press("Alt+w");
+    await expect(player).toHaveAttribute("src", /\/audio\/alto$/);
+    await page.keyboard.press("Alt+w");
+  }
+  await expect(player).toHaveAttribute("src", /\?processed=warp$/);
+  expect(analysisRequests).toBe(0);
 });
 
 test("shows a quiet right-channel recording in the timing editor", async ({ page }) => {

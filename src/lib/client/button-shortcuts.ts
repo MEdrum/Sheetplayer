@@ -17,16 +17,25 @@ export const shortcutGroups = [
     ["previous", "Previous measure", "Shift+ArrowLeft"], ["next", "Next measure", "Shift+ArrowRight"],
     ["view", "View score options", "v"], ["layout", "Continuous staff", "Shift+c"],
     ["follow", "Follow mode field", "Shift+v"], ["fullscreen", "Fullscreen", "f"],
-    ["copy", "Copy score link", "Alt+c"], ["retry", "Retry score or catalog", "Alt+r"]
+    ["copy", "Copy score link", "Alt+c"], ["retry", "Retry score or catalog", "Alt+r"], ["home", "Home", "Alt+h"],
+    ["pdf", "Toggle PDF score", "Alt+p"]
   ]],
   ["Voice mixer", [
     ["mixer", "Mixer", "Alt+m"], ["mute", "Mute voices", "Shift+m"],
-    ["solo", "Solo parts", "Shift+s"], ["focus", "Focus voices", "Shift+f"]
+    ["solo", "Solo parts", "Shift+s"], ["focus", "Focus voices", "Shift+f"],
+    ["addRecording", "Add a mixer recording", "Shift+a"], ["removeRecording", "Remove the focused recording strip", "Alt+x"]
+  ]],
+  ["Score audio", [
+    ["scoreAudio", "Open or close Score audio", "Alt+a"], ["adjustTiming", "Adjust original timing", "Alt+d"],
+    ["clearOffset", "Use detected offset", "Alt+o"], ["warpRecording", "Time warp", "Alt+w"],
+    ["speedRecording", "Use speed corrected audio", "Alt+Shift+s"], ["originalRecording", "Use original recording", "Alt+Shift+o"],
+    ["automaticVersion", "Use automatic recording version", "Alt+Shift+w"]
   ]],
   ["Settings and help", [
     ["settings", "Settings", "Alt+s"], ["help", "Keyboard shortcuts", "?"],
     ["symbols", "Show or hide shortcut symbols", "Shift+k"],
-    ["pair", "Generate pairing code in Settings", "Alt+g"], ["link", "Link device in Settings", "Alt+l"]
+    ["pair", "Generate pairing code in Settings", "Alt+g"], ["link", "Link device in Settings", "Alt+l"],
+    ["refreshShares", "Refresh shared files", "Alt+u"], ["admin", "Open admin panel", "Alt+Shift+a"]
   ]]
 ] as const;
 

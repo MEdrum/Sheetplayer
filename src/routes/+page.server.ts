@@ -2,6 +2,7 @@ import type { PageServerLoad } from "./$types";
 import { settingsStore } from "$lib/server/settings-instance";
 import { accessStore } from "$lib/server/access-instance";
 import { voiceGroupOptions } from "$lib/voice-groups";
+import { adminStatus } from "$lib/server/admin";
 
 export const load: PageServerLoad = async ({ locals, cookies, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
@@ -27,6 +28,7 @@ export const load: PageServerLoad = async ({ locals, cookies, setHeaders }) => {
     initialSettings: await settingsStore().get(locals.sessionId),
     invitationTheme,
     invitationError,
+    canAdmin: adminStatus(cookies).authenticated,
     voiceGroups: voiceGroupOptions(accessStore().getVoiceGroupConfig())
   };
 };

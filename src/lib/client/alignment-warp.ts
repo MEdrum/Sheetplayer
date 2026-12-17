@@ -5,6 +5,7 @@ export const warpSearchSeconds = 25;
 const frameSeconds = .1;
 const hop = Math.round(frameSeconds * 1000 / alignmentFrameMs);
 const hold = (frame: number) => Math.floor(frame / 6) % 5 === 2;
+export type WarpComparison = { originalFit: number | null; speedFit: number | null; warpFit: number | null; speed: WarpPoint[] | null; warp: WarpPoint[] | null };
 export type WarpPoint = { score: number; recording: number };
 
 function frames(features: PitchFeatures) {
@@ -20,11 +21,12 @@ function frames(features: PitchFeatures) {
 }
 
 /** Fit using pitch activity, withholding short phrases to check against a fixed offset. */
-export function fitRecordingWarp(expected: PitchFeatures, observed: PitchFeatures): WarpPoint[] | null {
+export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFeatures, allowProcessed = true): WarpComparison {
+  const result: WarpComparison = { originalFit: null, speedFit: null, warpFit: null, speed: null, warp: null };
   const score = frames(expected);
   const recording = frames(observed);
   const n = score.length, m = recording.length;
-  if (n < 30 || m < n * .65) return null;
+  if (n < 30 || m < 20) return result;
   const sparse = score.map((row) => row.flatMap((weight, pitch) => weight ? [{ pitch, weight }] : []));
   const similarity = (i: number, j: number) => {
     const heard = recording[j];
@@ -33,6 +35,43 @@ export function fitRecordingWarp(expected: PitchFeatures, observed: PitchFeature
     for (const { pitch, weight } of sparse[i]) sum += weight * heard[pitch];
     return sum;
   };
+  function evaluate(lookup: (frame: number) => number, withheld: boolean, step = 1) {
+    let count = 0, total = 0;
+    for (let frame = 0; frame < n; frame += step) {
+      if (hold(frame) !== withheld || !sparse[frame].length) continue;
+      total += similarity(frame, lookup(frame));
+      count++;
+    }
+    return count ? total / count : 0;
+  }
+  let best = -1, lag = 0;
+  for (let offset = -150; offset <= 250; offset++) {
+    const value = evaluate((frame) => frame + offset, false);
+    if (value > best) { best = value; lag = offset; }
+  }
+  result.originalFit = evaluate((frame) => frame + lag, true);
+  if (!allowProcessed) return result;
+  let speed = { offset: 0, rate: 1, match: -1 };
+  function trySpeed(offset: number, rate: number) {
+    if (offset < 0 || offset > 250 || rate < .65 || rate > 1.55 || offset + rate * n > m) return;
+    const match = evaluate((frame) => Math.round(offset + rate * frame), false, 4);
+    if (match > speed.match) speed = { offset, rate, match };
+  }
+  for (let rate = .65; rate <= 1.551; rate += .025) {
+    for (let offset = 0; offset <= 250; offset += 8) trySpeed(offset, rate);
+  }
+  if (speed.match >= 0) {
+    const { offset, rate } = speed;
+    for (let start = offset - 8; start <= offset + 8; start++) {
+      for (let factor = rate - .025; factor <= rate + .025; factor += .005) trySpeed(start, factor);
+    }
+    result.speedFit = evaluate((frame) => Math.round(speed.offset + speed.rate * frame), true);
+    if (result.speedFit >= Math.max(.36, result.originalFit + .035)) {
+      result.speed = [{ score: 0, recording: speed.offset * frameSeconds },
+        { score: n * frameSeconds, recording: (speed.offset + speed.rate * n) * frameSeconds }];
+    }
+  }
+  if (m < n * .65) return result;
   const fit = (i: number, j: number) => hold(i) ? .25 : similarity(i, j);
   const stride = m + 1;
   const directions = new Uint8Array((n + 1) * stride);
@@ -60,7 +99,7 @@ export function fitRecordingWarp(expected: PitchFeatures, observed: PitchFeature
   }
   let end = 1;
   for (let j = 2; j <= m; j++) if (previous[j] > previous[end]) end = j;
-  if (!Number.isFinite(previous[end])) return null;
+  if (!Number.isFinite(previous[end])) return result;
   const path = new Int32Array(n);
   let i = n, j = end;
   while (i > 0 && j > 0) {
@@ -70,7 +109,7 @@ export function fitRecordingWarp(expected: PitchFeatures, observed: PitchFeature
     i -= direction === 2 ? 2 : 1;
     j -= direction === 3 ? 2 : 1;
   }
-  if (i !== 0) return null;
+  if (i !== 0) return result;
 
   const knots: { x: number; y: number }[] = [];
   for (let x = 0; x < n - 20; x += 40) {
@@ -80,30 +119,19 @@ export function fitRecordingWarp(expected: PitchFeatures, observed: PitchFeature
     knots.push({ x, y: x + offsets[Math.floor(offsets.length / 2)] });
   }
   knots.push({ x: n, y: end });
-  if (knots[0].y < 0 || knots.slice(1).some(({ x, y }, index) => {
+  const safeRates = knots[0].y >= 0 && knots.slice(1).every(({ x, y }, index) => {
     const rate = (y - knots[index].y) / (x - knots[index].x);
-    return rate < .65 || rate > 1.55;
-  })) return null;
+    return rate >= .65 && rate <= 1.55;
+  });
 
-  function evaluate(lookup: (frame: number) => number, withheld: boolean) {
-    let count = 0, total = 0;
-    for (let frame = 0; frame < n; frame++) {
-      if (hold(frame) !== withheld || !sparse[frame].length) continue;
-      total += similarity(frame, lookup(frame));
-      count++;
-    }
-    return count ? total / count : 0;
-  }
-  let best = -1, lag = 0;
-  for (let offset = -150; offset <= 250; offset++) {
-    const value = evaluate((frame) => frame + offset, false);
-    if (value > best) { best = value; lag = offset; }
-  }
   const warped = evaluate((frame) => {
     const index = knots.findIndex(({ x }) => x > frame);
     const { x, y } = knots[index - 1], right = knots[index];
     return Math.round(y + (right.y - y) * (frame - x) / (right.x - x));
   }, true);
-  if (warped < .36 || warped < evaluate((frame) => frame + lag, true) + .035) return null;
-  return knots.map(({ x, y }) => ({ score: x * frameSeconds, recording: y * frameSeconds }));
+  result.warpFit = warped;
+  if (safeRates && warped >= Math.max(.36, result.originalFit + .035, (result.speed ? result.speedFit! : 0) + .015)) {
+    result.warp = knots.map(({ x, y }) => ({ score: x * frameSeconds, recording: y * frameSeconds }));
+  }
+  return result;
 }

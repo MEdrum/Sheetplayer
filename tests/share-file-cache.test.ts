@@ -79,3 +79,16 @@ it("evicts PDFs then audio before scores and still serves a fresh miss", async (
   expect(pdf.download).toHaveBeenCalledTimes(2);
   expect(cache.stats().largest.map(({ name }) => name)).toEqual([score.name]);
 });
+
+it("keeps processed audio ahead of original audio when storage is limited", async () => {
+  const cache = new ShareFileCache(directory());
+  const original = asset("Original.m4a", "audio", Date.now());
+  const processed = { ...asset("Processed.m4a", "audio", Date.now()), processed: true };
+  await cache.get(processed);
+  await cache.get(original);
+  await cache.setLimit(8);
+  expect(cache.has(processed)).toBe(true);
+  expect(cache.has(original)).toBe(false);
+  expect((await cache.get(original)).bytes.toString()).toBe("prepared");
+  expect(cache.has(processed)).toBe(true);
+});

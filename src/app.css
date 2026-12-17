@@ -614,6 +614,7 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
   .keyboard-hint { display: block; }
 }
 @media (pointer: coarse) {
+  .mixer .voice-shortcut-actions { display: none; }
   .voice-chooser .shortcut-badge { display: none; }
 }
 

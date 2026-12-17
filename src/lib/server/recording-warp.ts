@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
-import { error, json } from "@sveltejs/kit";
+import { error } from "@sveltejs/kit";
 import { env } from "$env/dynamic/private";
 import workerSource from "virtual:recording-timing-worker";
 import { alignmentRate } from "../client/alignment-features";
-import { warpScoreSeconds, warpSearchSeconds, type WarpPoint } from "../client/alignment-warp";
+import { warpScoreSeconds, warpSearchSeconds, type WarpComparison, type WarpPoint } from "../client/alignment-warp";
+import type { AlignmentResult } from "../client/alignment-match";
+import type { RecordingAlignment, RecordingVersion } from "../score-timing";
 import type { Score } from "../types";
 import { voiceGroupOptions } from "../voice-groups";
 import { accessStore } from "./access-instance";
@@ -20,6 +22,9 @@ import type { ShareFile } from "./share-file-cache";
 
 const execute = promisify(execFile);
 const running = new Map<string, Promise<void>>();
+const attempts = new Map<string, number>();
+let queue = Promise.resolve();
+const algorithm = 1; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
 const renderRate = 48000;
@@ -30,22 +35,25 @@ async function fit(path: string, xml: string, score: Score, name: string) {
   const maxSeconds = warpScoreSeconds + warpSearchSeconds;
   const { stdout } = await execute(binary(), [
     "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", allowedFormats,
-    "-threads", "1", "-i", path, "-map", "0:a:0", "-ac", "1", "-ar", String(alignmentRate),
+    "-threads", "1", "-i", path, "-map", "0:a:0", "-ac", "2", "-ar", String(alignmentRate),
     "-t", String(maxSeconds), "-f", "f32le", "pipe:1"
-  ], { encoding: "buffer", timeout: 25000, maxBuffer: maxSeconds * alignmentRate * 4 + 65536 });
-  const samples = new Float32Array(stdout.length / 4);
-  for (let i = 0; i < samples.length; i++) samples[i] = stdout.readFloatLE(i * 4);
+  ], { encoding: "buffer", timeout: 25000, maxBuffer: maxSeconds * alignmentRate * 8 + 65536 });
+  const channels = [new Float32Array(stdout.length / 8), new Float32Array(stdout.length / 8)];
+  for (let i = 0; i < channels[0].length; i++) {
+    channels[0][i] = stdout.readFloatLE(i * 8);
+    channels[1][i] = stdout.readFloatLE(i * 8 + 4);
+  }
   const worker = new Worker(workerSource, {
     eval: true,
     workerData: {
-      xml, name, channels: [samples], warp: true, groups: voiceGroupOptions(accessStore().getVoiceGroupConfig()),
+      xml, name, channels, groups: voiceGroupOptions(accessStore().getVoiceGroupConfig()),
       assignments: score.format === "midi" ? accessStore().getMidiVoices(score.id)?.assignments ?? {} : null
     },
-    transferList: [samples.buffer]
+    transferList: channels.map(({ buffer }) => buffer)
   });
   const timer = setTimeout(() => void worker.terminate(), 45000);
   try {
-    return await new Promise<WarpPoint[] | { tooLong: true } | null>((resolve, reject) => {
+    return await new Promise<{ timing: AlignmentResult | null; gain: number; comparison: WarpComparison | null }>((resolve, reject) => {
       worker.once("error", reject);
       worker.once("message", resolve);
       worker.once("exit", () => reject(new Error("Time-warp analysis did not finish.")));
@@ -53,21 +61,6 @@ async function fit(path: string, xml: string, score: Score, name: string) {
   } finally {
     clearTimeout(timer);
     void worker.terminate();
-  }
-}
-
-async function render(bytes: Buffer, score: Score, name: string) {
-  const directory = await mkdtemp(join(tmpdir(), "sheetplayer-warp-"));
-  try {
-    const input = join(directory, "recording"), output = join(directory, "warp.m4a");
-    await writeFile(input, bytes, { mode: 0o600 });
-    const map = await fit(input, await getMusicXml(score, false), score, name);
-    if (map && "tooLong" in map) throw error(422, "Time warp currently supports scores up to 4 minutes 20 seconds.");
-    if (!map) throw error(422, "Time warp did not find a reliable improvement over a fixed offset.");
-    await renderMappedAudio(input, output, directory, map);
-    return { bytes: await readFile(output), type: "audio/mp4" };
-  } finally {
-    await rm(directory, { recursive: true, force: true });
   }
 }
 
@@ -145,45 +138,106 @@ function processSegment(input: Buffer, filter: string, size: number) {
   return task;
 }
 
-type Original = { key: string; name: string; load: () => Promise<Buffer> };
+export type RecordingSource = { key: string; name: string; load: () => Promise<Buffer | undefined> };
+type Processed = Exclude<RecordingVersion, "original">;
+type SavedAnalysis = Pick<RecordingAlignment, "offsetMs" | "gain" | "fits"> & {
+  maps: Record<Processed, WarpPoint[] | null>;
+};
+const processed = ["speed", "warp"] as const;
 
-export async function warpedRecording(score: Score, original: Original, request: Request, url: URL) {
+function fileKey(score: Score, source: RecordingSource) {
   const cache = shareCache();
-  const preparing = request.method === "POST";
-  if (preparing && request.headers.get("origin") !== url.origin) throw error(403, "Invalid request origin.");
-  // Resolve the original fingerprint before assigning the variant key on a cache miss.
-  const source = preparing && !cache.fingerprint(original.key) ? await original.load() : undefined;
   const scoreHash = score.localPath ? score.id : cache.fingerprint(scoreShareFile(score).key);
-  const keyFor = (version: number) => createHash("sha256").update(JSON.stringify([
-    "time-warp-v" + version, score.id, score.modifiedAt, scoreHash, original.key, cache.fingerprint(original.key)
+  return createHash("sha256").update(JSON.stringify([
+    algorithm, score.id, score.modifiedAt, scoreHash, source.key, cache.fingerprint(source.key), source.name,
+    accessStore().getVoiceGroupConfig(), score.format === "midi" ? accessStore().getMidiVoices(score.id)?.assignments : null
   ])).digest("hex");
-  const requested = url.searchParams.get("warpRender");
-  const version = preparing ? 3 : requested === "3" ? 3 : requested === "2" ? 2 : 1;
-  const key = keyFor(version);
-  const file: ShareFile = {
-    key, name: original.name + " (time warped)", kind: "audio", modified: null, version: null,
-    download: () => source ? Promise.resolve(source) : original.load(),
-    prepare: (bytes) => render(bytes, score, original.name)
+}
+
+function rendition(key: string, source: RecordingSource, version: Processed, build?: () => Promise<Buffer>): ShareFile {
+  return {
+    key: key + "-" + version, name: source.name + (version === "speed" ? " (speed corrected)" : " (time warped)"),
+    kind: "audio", processed: true, modified: null, version: null,
+    download: build ?? (() => Promise.reject(new Error("Recording rendition unavailable."))),
+    prepare: async (bytes) => ({ bytes, type: "audio/mp4" })
   };
-  if (preparing) {
-    if (!cache.has(file)) {
-      let job = running.get(key);
-      if (!job) {
-        if (running.size >= 2) throw error(429, "Time warp is busy. Try again shortly.");
-        job = cache.get(file).then(() => undefined).finally(() => running.delete(key));
-        running.set(key, job);
+}
+
+export function recordingAlignment(score: Score, source: RecordingSource): RecordingAlignment | undefined {
+  const cache = shareCache();
+  const key = fileKey(score, source);
+  const saved = cache.recordingAnalysis<SavedAnalysis>(key);
+  if (!saved) return;
+  const available = {
+    speed: Boolean(saved.maps.speed && cache.has(rendition(key, source, "speed"))),
+    warp: Boolean(saved.maps.warp && cache.has(rendition(key, source, "warp")))
+  };
+  return { offsetMs: saved.offsetMs, gain: saved.gain, fits: saved.fits, available,
+    revision: key, preparing: running.has(key),
+    preferred: available.warp ? "warp" : available.speed ? "speed" : "original" };
+}
+
+export function queueRecordingAlignment(score: Score, source: RecordingSource): Promise<void> {
+  const requestKey = fileKey(score, source);
+  const existing = running.get(requestKey);
+  if (existing) return existing;
+  const ready = recordingAlignment(score, source);
+  const previous = shareCache().recordingAnalysis<SavedAnalysis>(requestKey);
+  if ((ready && previous && processed.every((version) => !previous.maps[version] || ready.available[version])) ||
+      (attempts.get(requestKey) ?? 0) > Date.now() || running.size >= 24) return Promise.resolve();
+
+  const task = queue.then(async () => {
+    const bytes = await source.load();
+    if (!bytes) return;
+    const xml = await getMusicXml(score, false);
+    const key = fileKey(score, source);
+    const cache = shareCache();
+    let saved = cache.recordingAnalysis<SavedAnalysis>(key);
+    if (saved && processed.every((version) => !saved!.maps[version] || cache.has(rendition(key, source, version)))) return;
+    const directory = await mkdtemp(join(tmpdir(), "sheetplayer-align-"));
+    try {
+      const input = join(directory, "recording");
+      await writeFile(input, bytes, { mode: 0o600 });
+      if (!saved) {
+        const { timing, comparison, gain } = await fit(input, xml, score, source.name);
+        saved = {
+          offsetMs: timing?.offsetMs !== null && timing?.offsetMs !== undefined && Math.abs(timing.offsetMs) <= 10250
+            ? timing.offsetMs : null,
+          gain,
+          fits: { original: comparison?.originalFit ?? null, speed: comparison?.speedFit ?? null, warp: comparison?.warpFit ?? null },
+          maps: { speed: comparison?.speed ?? null, warp: comparison?.warp ?? null }
+        };
+        cache.saveRecordingAnalysis(key, saved);
       }
-      await job.catch((cause) => {
-        if (cause && typeof cause === "object" && "status" in cause) throw cause;
-        throw error(502, "Could not prepare time-warped audio.");
-      });
+      for (const version of processed) {
+        const map = saved.maps[version];
+        if (!map) continue;
+        await cache.get(rendition(key, source, version, async () => {
+          const output = join(directory, version + ".m4a");
+          await renderMappedAudio(input, output, directory, map);
+          return readFile(output);
+        }), false);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
-    if (!cache.has(file)) throw error(507, "There is no cache space for the time-warped recording.");
-    return json({ ready: true });
-  }
-  const local = await cache.locate(file) ?? (version === 1
-    ? await cache.locate({ ...file, key: keyFor(3) }) ?? await cache.locate({ ...file, key: keyFor(2) })
-    : undefined);
-  if (!local) throw error(404, "The time-warped audio is no longer cached. Prepare it again in Score audio.");
+  }).catch((cause) => console.warn("Could not prepare recording alignment", { score: score.id, cause }))
+    .finally(() => {
+      running.delete(requestKey);
+      if (attempts.size >= 4096) attempts.delete(attempts.keys().next().value!);
+      attempts.set(requestKey, Date.now() + 5 * 60_000);
+    });
+  running.set(requestKey, task);
+  queue = task;
+  return task;
+}
+
+export async function serveRecordingRendition(score: Score, source: RecordingSource, request: Request, version: Processed) {
+  const cache = shareCache();
+  const key = fileKey(score, source);
+  const local = await cache.locate(rendition(key, source, version));
+  if (!local) throw error(404, "The processed recording is unavailable.");
+  cache.touchKey(source.key);
+  for (const candidate of processed) if (version !== candidate) cache.touchKey(rendition(key, source, candidate).key);
   return serveAudioFile(local.path, local.type, request, local.tag);
 }

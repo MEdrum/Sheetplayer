@@ -638,6 +638,10 @@ export class AccessStore {
       .all(scoreId) as { recording: string; advance: number }[];
   }
 
+  clearSharedTiming(scoreId: string, recording: string) {
+    this.db.prepare("DELETE FROM shared_score_timing WHERE score_id=? AND recording=?").run(scoreId, recording);
+  }
+
   saveSharedTiming(scoreId: string, recording: string, advance: number, automatic = false) {
     if (automatic) {
       // The estimator reports the total offset. Store the recording's part after the shared score advance.

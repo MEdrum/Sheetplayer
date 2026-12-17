@@ -8,7 +8,7 @@ import { env } from "$env/dynamic/private";
 import { error, json } from "@sveltejs/kit";
 import { recordingCacheControl } from "$lib/server/recording-cache";
 import { recordingPreview } from "$lib/server/recording-preview";
-import { warpedRecording } from "$lib/server/recording-warp";
+import { queueRecordingAlignment, serveRecordingRendition } from "$lib/server/recording-warp";
 import { audioRange } from "$lib/server/audio-range";
 import { accessStore } from "$lib/server/access-instance";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
@@ -79,6 +79,8 @@ export const PUT: RequestHandler = async ({ locals, params, url, request }) => {
     throw cause;
   }
   if (previous) await rm(audioPath(previous), { force: true }).catch(console.error);
+  const score = accessibleScore(locals.sessionId, params.id);
+  if (score) void queueRecordingAlignment(score, { key: id, name, load: () => readFile(audioPath(id)) });
   return json({ id, name, part, shared, owned: true }, { headers: { "cache-control": "private, no-store" } });
 };
 
@@ -86,9 +88,6 @@ const handleAudio: RequestHandler = async ({ locals, params, url, request, setHe
   const profile = await requireScore(locals.sessionId, params.id);
   const recordings = accessStore().accessibleAudio(profile, params.id);
   const id = url.searchParams.get("audio");
-  if (request.method === "POST" && (id === null || url.searchParams.get("warp") !== "1")) {
-    throw error(405, "This action requires a time-warp request.");
-  }
   if (id === null) {
     setHeaders({ "cache-control": "private, no-store" });
     return json(recordings.map(({ part, id, name, shared, owned }) => ({ part, id, name, shared: Boolean(shared), owned: Boolean(owned) })));
@@ -97,10 +96,12 @@ const handleAudio: RequestHandler = async ({ locals, params, url, request, setHe
   if (!recording) throw error(404, "Recording not found.");
   const path = audioPath(recording.id);
   const { size } = await stat(path).catch(() => { throw error(404, "Recording not found."); });
-  if (url.searchParams.get("warp") === "1") {
+  const version = url.searchParams.get("processed");
+  if (version === "speed" || version === "warp" || url.searchParams.get("warp") === "1") {
     const score = accessibleScore(locals.sessionId, params.id);
     if (!score) throw error(404, "Score not found.");
-    return warpedRecording(score, { key: recording.id, name: recording.name, load: () => readFile(path) }, request, url);
+    return serveRecordingRendition(score, { key: recording.id, name: recording.name, load: () => readFile(path) },
+      request, version === "speed" ? "speed" : "warp");
   }
   const preview = await recordingPreview(url, request, path);
   if (preview) return preview;
@@ -120,7 +121,6 @@ const handleAudio: RequestHandler = async ({ locals, params, url, request, setHe
 };
 
 export const GET = handleAudio;
-export const POST = handleAudio;
 
 export const DELETE: RequestHandler = async ({ locals, params, url }) => {
   const profile = await requireScore(locals.sessionId, params.id);
