@@ -37,3 +37,17 @@ it("follows a local change in tempo and returns to the original pace", () => {
     expect(Math.abs(aligned - stretch(time) / 1000)).toBeLessThan(.25);
   }
 });
+
+it("widens the search around the overall speed for a larger local tempo change", () => {
+  const notes = Array.from({ length: 240 }, (_, index) => ({
+    pitch: 55 + ((index * 19 ^ index * index * 7) >>> 0) % 29,
+    start: index * 500, end: index * 500 + 430
+  }));
+  const stretch = (time: number) => 1200 + time * 1.08 + Math.max(0, 4500 - Math.abs(time - 40000) * .28);
+  const map = compareRecordingWarp(scoreFeatures(notes, 150), scoreFeatures(notes.map(({ pitch, start, end }) => ({
+    pitch, start: stretch(start), end: stretch(end)
+  })), 150)).warp;
+  const peak = map?.find(({ score }) => score === 40);
+  expect(peak).toBeDefined();
+  expect(Math.abs(peak!.recording - stretch(40000) / 1000)).toBeLessThan(.45);
+});

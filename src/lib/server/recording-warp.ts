@@ -24,7 +24,7 @@ const execute = promisify(execFile);
 const running = new Map<string, Promise<void>>();
 const attempts = new Map<string, number>();
 let queue = Promise.resolve();
-const algorithm = 1; // Bump when offset, speed, or warp analysis changes.
+const algorithm = 2; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
 const renderRate = 48000;

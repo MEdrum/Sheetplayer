@@ -72,45 +72,88 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
     }
   }
   if (m < n * .65) return result;
+  const center = speed.match >= 0 ? speed : { offset: Math.max(0, lag), rate: 1 };
+  const threshold = Math.max(.36, result.originalFit + .035, (result.speed ? result.speedFit! : 0) + .015);
+  // Widen the band if the path runs into its edge or the fit is weak.
+  for (const width of [30, 80]) {
+    const alignment = findWarpPath(n, m, center, width, similarity);
+    if (!alignment) continue;
+    const { path, end, touchesEdge } = alignment;
+    const knots = smoothWarpPath(path, end);
+    const safeRates = knots[0].y >= 0 && knots.slice(1).every(({ x, y }, index) => {
+      const rate = (y - knots[index].y) / (x - knots[index].x);
+      return rate >= .65 && rate <= 1.55;
+    });
+
+    let segment = 0;
+    const warped = evaluate((frame) => {
+      while (knots[segment + 1].x <= frame) segment++;
+      const { x, y } = knots[segment], right = knots[segment + 1];
+      return Math.round(y + (right.y - y) * (frame - x) / (right.x - x));
+    }, true);
+    result.warpFit = Math.max(result.warpFit ?? 0, warped);
+    if (safeRates && !touchesEdge && warped >= threshold) {
+      result.warpFit = warped;
+      result.warp = knots.map(({ x, y }) => ({ score: x * frameSeconds, recording: y * frameSeconds }));
+      break;
+    }
+  }
+  return result;
+}
+
+function findWarpPath(n: number, m: number, center: { offset: number; rate: number }, width: number,
+    similarity: (scoreFrame: number, recordingFrame: number) => number) {
   const fit = (i: number, j: number) => hold(i) ? .25 : similarity(i, j);
-  const stride = m + 1;
+  const stride = 2 * width + 1;
+  const left = (row: number) => Math.round(center.offset + center.rate * row) - width;
   const directions = new Uint8Array((n + 1) * stride);
   let twoBack = new Float32Array(stride).fill(-Infinity);
   let previous = new Float32Array(stride).fill(-Infinity);
   let current = new Float32Array(stride);
-  previous.fill(0, 0, Math.min(stride, Math.floor(warpSearchSeconds / frameSeconds) + 1));
+  const lastStart = Math.min(m, Math.floor(warpSearchSeconds / frameSeconds));
+  for (let j = Math.max(0, left(0)); j <= Math.min(lastStart, left(0) + stride - 1); j++) {
+    previous[j - left(0)] = 0;
+  }
   for (let i = 1; i <= n; i++) {
-    current[0] = -Infinity;
-    for (let j = 1; j <= m; j++) {
+    current.fill(-Infinity);
+    const first = left(i), firstPrevious = left(i - 1), firstTwoBack = left(i - 2);
+    for (let j = Math.max(1, first); j <= Math.min(m, first + stride - 1); j++) {
       const match = fit(i - 1, j - 1);
-      let value = previous[j - 1] + match, direction = 1;
+      let value = (previous[j - 1 - firstPrevious] ?? -Infinity) + match, direction = 1;
       if (i >= 2) {
-        const faster = twoBack[j - 1] + match + fit(i - 2, j - 1) - .14;
+        const faster = (twoBack[j - 1 - firstTwoBack] ?? -Infinity) + match + fit(i - 2, j - 1) - .14;
         if (faster > value) { value = faster; direction = 2; }
       }
       if (j >= 2) {
-        const slower = previous[j - 2] + (match + fit(i - 1, j - 2)) / 2 - .14;
+        const slower = (previous[j - 2 - firstPrevious] ?? -Infinity) + (match + fit(i - 1, j - 2)) / 2 - .14;
         if (slower > value) { value = slower; direction = 3; }
       }
-      current[j] = value;
-      directions[i * stride + j] = direction;
+      current[j - first] = value;
+      directions[i * stride + j - first] = direction;
     }
     [twoBack, previous, current] = [previous, current, twoBack];
   }
-  let end = 1;
-  for (let j = 2; j <= m; j++) if (previous[j] > previous[end]) end = j;
-  if (!Number.isFinite(previous[end])) return result;
+  let end = 0, best = -Infinity;
+  for (let index = 0; index < stride; index++) {
+    if (previous[index] > best) { best = previous[index]; end = left(n) + index; }
+  }
+  if (!Number.isFinite(best)) return;
   const path = new Int32Array(n);
-  let i = n, j = end;
-  while (i > 0 && j > 0) {
-    const direction = directions[i * stride + j];
+  let i = n, j = end, touchesEdge = false;
+  while (i > 0) {
+    const position = j - left(i);
+    touchesEdge ||= position < 2 || position >= stride - 2;
+    const direction = directions[i * stride + position];
     path[i - 1] = j - 1;
     if (direction === 2) path[i - 2] = j - 1;
     i -= direction === 2 ? 2 : 1;
     j -= direction === 3 ? 2 : 1;
   }
-  if (i !== 0) return result;
+  return { path, end, touchesEdge };
+}
 
+function smoothWarpPath(path: Int32Array, end: number) {
+  const n = path.length;
   const knots: { x: number; y: number }[] = [];
   for (let x = 0; x < n - 20; x += 40) {
     const first = Math.max(0, x - 12);
@@ -119,19 +162,5 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
     knots.push({ x, y: x + offsets[Math.floor(offsets.length / 2)] });
   }
   knots.push({ x: n, y: end });
-  const safeRates = knots[0].y >= 0 && knots.slice(1).every(({ x, y }, index) => {
-    const rate = (y - knots[index].y) / (x - knots[index].x);
-    return rate >= .65 && rate <= 1.55;
-  });
-
-  const warped = evaluate((frame) => {
-    const index = knots.findIndex(({ x }) => x > frame);
-    const { x, y } = knots[index - 1], right = knots[index];
-    return Math.round(y + (right.y - y) * (frame - x) / (right.x - x));
-  }, true);
-  result.warpFit = warped;
-  if (safeRates && warped >= Math.max(.36, result.originalFit + .035, (result.speed ? result.speedFit! : 0) + .015)) {
-    result.warp = knots.map(({ x, y }) => ({ score: x * frameSeconds, recording: y * frameSeconds }));
-  }
-  return result;
+  return knots;
 }
