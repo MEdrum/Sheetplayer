@@ -124,6 +124,8 @@
   let recordingAssignments: Record<string, number[]> = {};
   let warpedRecordings: Record<string, boolean | number> = {};
   let warpBusy: string | null = null;
+  type MixerRecording = { id: string; url: string; volume: number; muted: boolean; solo: boolean; focused: boolean };
+  let mixerRecordings: MixerRecording[] = [];
   let deferredAdvances = new Map<string, number>();
   let recordingAnalysis: Record<string, { gain: number; advance?: number; timingChecked: boolean; features?: string; timing?: AlignmentResult }> = {};
   let analysisBusy: Record<string, boolean> = {};
@@ -293,6 +295,7 @@
   $: managedRecordings = scoreRecordings(selected, uploads);
   $: usableRecordings = new Set(managedRecordings.filter(({ url }) =>
     canUseRecording(url, { ...sharedRecordingUsage, ...settings.recordingUsage }, audioOffsets, recordingAnalysis, sharedTiming.recordings, warpedRecordings)).map(({ url }) => url));
+  $: mixerRecordingOptions = managedRecordings.filter(({ url }) => usableRecordings.has(url));
   $: hasStems = tracks.some((track) => sourceRecordingOptions(
     track, selected, uploads, midiVoiceAssignments, recordingAssignments, usableRecordings
   ).length > 0);
@@ -372,7 +375,11 @@
   }
 
   function isSilenced(track: model.Track) {
-    return ((metronomeSolo || soloParts.size > 0) && !soloParts.has(track.index)) || flagEnabled(track, "mutedVoices", settings);
+    return (anySolo() && !soloParts.has(track.index)) || flagEnabled(track, "mutedVoices", settings);
+  }
+
+  function anySolo() {
+    return metronomeSolo || soloParts.size > 0 || mixerRecordings.some((strip) => strip.solo && mixerRecordingUrl(strip));
   }
 
   function audibleLevel(track: model.Track): number {
@@ -401,16 +408,25 @@
       track, mode: sourceFor(track), level: audibleLevel(track),
       focused: flagEnabled(track, "emphasizedVoices", settings)
     }));
-    const clickLevel = (metronome || metronomeSolo) && !metronomeMuted && (!soloParts.size || metronomeSolo)
+    const soloing = anySolo();
+    const extraLevels = mixerRecordings.flatMap((strip) => mixerRecordingUrl(strip) && !strip.muted && (!soloing || strip.solo)
+      ? [{ id: strip.id, level: strip.volume, focused: strip.focused }] : []);
+    const clickLevel = (metronome || metronomeSolo) && !metronomeMuted && (!soloing || metronomeSolo)
       ? metronomeVolume : 0;
     const focusing = (clickLevel > 0 && metronomeFocused)
-      || levels.some(({ mode, level, focused }) => mode !== "muted" && level > 0 && focused);
+      || levels.some(({ mode, level, focused }) => mode !== "muted" && level > 0 && focused)
+      || extraLevels.some(({ level, focused }) => level > 0 && focused);
     const focusedClickLevel = focusing && !metronomeFocused ? clickLevel * 0.25 : clickLevel;
     // The short clicks contribute less average power than sustained parts.
     let originalPower = 0.25 * clickLevel ** 2;
     let focusedPower = 0.25 * focusedClickLevel ** 2;
     for (const entry of levels) {
       if (entry.mode === "muted") continue;
+      originalPower += entry.level ** 2;
+      if (focusing && !entry.focused) entry.level *= 0.25;
+      focusedPower += entry.level ** 2;
+    }
+    for (const entry of extraLevels) {
       originalPower += entry.level ** 2;
       if (focusing && !entry.focused) entry.level *= 0.25;
       focusedPower += entry.level ** 2;
@@ -427,13 +443,14 @@
       }
       if (mode === "recorded") recordedLevels[track.index] = volume;
     }
+    for (const entry of extraLevels) recordedLevels[entry.id] = entry.level * balance;
     if (renderer && ready) renderer.masterVolume = (playbackMix ? 1 : outputVolume) * 0.45;
     playbackMix?.update(outputVolume, levelVolume);
     engine?.setGains(Object.fromEntries(Object.entries(recordingAnalysis).map(([url, analysis]) => [playbackRecordingUrl(url), analysis.gain])));
-    engine?.setOffsets(Object.fromEntries(tracks.map((track) => {
+    engine?.setOffsets(Object.fromEntries([...tracks.map((track) => {
       const url = recordedUrl(track);
       return [track.index, trackOffset(track, url, audioOffsets, recordingAnalysis, url ? deferredAdvances.get(url) : undefined)];
-    })));
+    }), ...mixerRecordings.map(({ id, url }) => [id, mixerRecordingOffset(url)])]));
     engine?.mix(recordedLevels, playbackMix ? 1 : outputVolume);
     if (renderer) paintStaffHighlights(renderer);
   }
@@ -616,6 +633,14 @@
     unavailableRecordings = new Set();
     const nextEngine = new RecordedVoiceEngine((voice, url, reason) => {
       if (engine !== nextEngine) return;
+      const strip = mixerRecordings.find(({ id }) => id === voice);
+      if (strip && playbackRecordingUrl(strip.url) === url) {
+        unavailableRecordings = new Set([...unavailableRecordings, voice + ":" + strip.url]);
+        const recording = scoreRecordings().find((item) => item.url === strip.url);
+        audioError = `${recording?.name ?? "The added recording"} could not play. ${reason}`;
+        applyMix();
+        return;
+      }
       const track = tracks.find(({ index }) => String(index) === voice);
       const original = track && recordedUrl(track);
       if (!track || !original || playbackRecordingUrl(original) !== url) return;
@@ -636,6 +661,11 @@
     audioOffsets = readScoreSettings("recording-offsets", score.id);
     warpedRecordings = readScoreSettings("warped-recordings", score.id);
     warpBusy = null;
+    const savedMixerRecordings = readScoreSettings("mixer-recordings", score.id);
+    mixerRecordings = Array.isArray(savedMixerRecordings) ? savedMixerRecordings.filter((strip): strip is MixerRecording =>
+      typeof strip?.id === "string" && strip.id.startsWith("extra-") &&
+      typeof strip.url === "string" && Number.isFinite(strip.volume)
+    ).map((strip) => ({ ...strip, volume: Math.max(0, Math.min(1, strip.volume)), solo: false })) : [];
     const legacyUsage = readScoreSettings("recording-usage", score.id);
     const migrated = Object.entries(legacyUsage).filter((entry): entry is [string, boolean] =>
       entry[0].startsWith("/api/scores/" + score.id + "/") && typeof entry[1] === "boolean");
@@ -983,10 +1013,13 @@
   }
 
   function selectedStems() {
-    return Object.fromEntries(tracks.flatMap((track) => {
+    return Object.fromEntries([...tracks.flatMap((track) => {
       const url = recordedUrl(track);
       return url && sourceFor(track) === "recorded" ? [[String(track.index), playbackRecordingUrl(url)]] : [];
-    }));
+    }), ...mixerRecordings.flatMap((strip) => {
+      const url = mixerRecordingUrl(strip);
+      return url ? [[strip.id, playbackRecordingUrl(url)]] : [];
+    })]);
   }
 
   function secondsAtTick(api: AlphaTabApi, position: number) {
@@ -1112,11 +1145,15 @@
       clicks: effectiveMetronomeVolume > 0 && metronomeSound !== "default"
         ? metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })) : [],
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
-      stems: tracks.flatMap((track) => {
+      stems: [...tracks.flatMap((track) => {
         const url = recordedUrl(track);
         const level = recordedLevels[track.index];
         return url && level > 0 ? [{ url: playbackRecordingUrl(url), level, advance: trackOffset(track) }] : [];
-      })
+      }), ...mixerRecordings.flatMap((strip) => {
+        const url = mixerRecordingUrl(strip);
+        const level = recordedLevels[strip.id];
+        return url && level > 0 ? [{ url: playbackRecordingUrl(url), level, advance: mixerRecordingOffset(url) }] : [];
+      })]
     };
     const leadIn = Boolean(loopLeadIn);
     const key = JSON.stringify({ ...mix, leadIn, tracks: [...mix.tracks] });
@@ -2235,6 +2272,54 @@
     applyMix();
   }
 
+  function mixerRecordingUrl(strip: MixerRecording) {
+    return transpose === 0 && strip.url && !unavailableRecordings.has(strip.id + ":" + strip.url) &&
+      canUseRecording(strip.url) && scoreRecordings().some(({ url }) => url === strip.url)
+      ? strip.url : undefined;
+  }
+
+  function mixerRecordingOffset(url: string) {
+    if (warpedRecordings[url]) return -teachMeAdvance;
+    return sharedTiming.recordings[url] ?? audioOffsets[url] ??
+      Object.entries(audioOffsets).find(([key]) => key.endsWith(":" + url))?.[1] ??
+      deferredAdvances.get(url) ?? recordingAnalysis[url]?.advance ?? 0;
+  }
+
+  function storeMixerRecordings() {
+    if (selected) localStorage.setItem("sheetplayer-mixer-recordings:" + selected.id, JSON.stringify(mixerRecordings));
+  }
+
+  async function addMixerRecording() {
+    if (!selected) return;
+    const id = "extra-" + Array.from(crypto.getRandomValues(new Uint32Array(2))).join("-");
+    mixerRecordings = [...mixerRecordings, { id, url: "", volume: .7, muted: false, solo: false, focused: false }];
+    storeMixerRecordings();
+    await tick();
+    const select = document.getElementById(id);
+    select?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    select?.focus({ preventScroll: true });
+  }
+
+  function changeMixerRecording(id: string, patch: Partial<MixerRecording>) {
+    mixerRecordings = mixerRecordings.map((strip) => strip.id === id ? { ...strip, ...patch } : strip);
+    storeMixerRecordings();
+    if (patch.url !== undefined) clearMixerRecordingError(id);
+    applyMix();
+    if (patch.url !== undefined) void updateSource(false);
+  }
+
+  function clearMixerRecordingError(id: string) {
+    unavailableRecordings = new Set([...unavailableRecordings].filter((key) => !key.startsWith(id + ":")));
+  }
+
+  function removeMixerRecording(id: string) {
+    mixerRecordings = mixerRecordings.filter((strip) => strip.id !== id);
+    clearMixerRecordingError(id);
+    storeMixerRecordings();
+    applyMix();
+    void updateSource(false);
+  }
+
   function startFaderDrag(event: PointerEvent, onValue: (value: number) => void) {
     if (event.button !== 0 || !event.isPrimary) return;
     const handle = event.currentTarget as HTMLElement;
@@ -2325,7 +2410,8 @@
   }
 
   function playbackRecordingUrl(url: string, warped = warpedRecordings) {
-    return warped[url] ? warpUrl(url) + (warped[url] === 2 ? "&warpRender=2" : "") : url;
+    const version = warped[url];
+    return version ? warpUrl(url) + (typeof version === "number" ? "&warpRender=" + version : "") : url;
   }
 
   async function toggleRecordingWarp(url: string, rebuild = false) {
@@ -2344,7 +2430,7 @@
         }
       }
       if (signal.aborted || selected !== score) return;
-      warpedRecordings = { ...warpedRecordings, [url]: enable ? 2 : false };
+      warpedRecordings = { ...warpedRecordings, [url]: enable ? 3 : false };
       localStorage.setItem("sheetplayer-warped-recordings:" + score.id, JSON.stringify(warpedRecordings));
       unavailableRecordings = new Set([...unavailableRecordings].filter((key) => !key.endsWith(":" + url)));
       await tick();
@@ -2684,7 +2770,9 @@
 
   async function analyzeActiveRecordings() {
     const signal = request?.signal;
-    for (const url of new Set(tracks.filter((track) => sourceFor(track) === "recorded").map((track) => recordedUrl(track)))) {
+    const originals = [...tracks.filter((track) => sourceFor(track) === "recorded").map((track) => recordedUrl(track)),
+      ...mixerRecordings.map(mixerRecordingUrl)];
+    for (const url of new Set(originals)) {
       if (signal?.aborted) break;
       if (url) await analyzeRecording(url);
     }
@@ -2706,7 +2794,8 @@
 
   function updateRecordingSources(previous: Record<string, string>) {
     const next = selectedStems();
-    if (Object.entries(next).some(([track, url]) => previous[track] !== url)) void updateSource(false);
+    if (Object.keys(next).length !== Object.keys(previous).length ||
+        Object.entries(next).some(([track, url]) => previous[track] !== url)) void updateSource(false);
     else applyMix();
   }
 
@@ -3981,6 +4070,43 @@
                   {/if}
                 </div>
               {/each}
+              {#each mixerRecordings as strip, index (strip.id)}
+                {@const name = "Added recording " + (index + 1)}
+                <div class="voice-strip added-recording-strip" role="group" aria-label={name}>
+                  <div class="added-recording-heading">
+                    <strong>Recording {index + 1}</strong>
+                    <button type="button" aria-label={"Remove " + name} title="Remove recording" on:click={() => removeMixerRecording(strip.id)}>×</button>
+                  </div>
+                  <div class="voice-volume" role="group" aria-label={name + " volume control"}
+                    on:pointerdown={(event) => startFaderDrag(event, (volume) => changeMixerRecording(strip.id, { volume }))}
+                    on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>
+                    <input type="range" aria-label={name + " volume"} aria-orientation="vertical" min="0" max="1" step="0.05"
+                      value={strip.volume} on:input={(event) => changeMixerRecording(strip.id, { volume: Number(event.currentTarget.value) })} />
+                  </div>
+                  <div class="voice-strip-actions">
+                    <button type="button" aria-label={"Solo " + name} aria-pressed={strip.solo} on:click={() => changeMixerRecording(strip.id, { solo: !strip.solo })}>S</button>
+                    <button type="button" aria-label={"Mute " + name} aria-pressed={strip.muted} on:click={() => changeMixerRecording(strip.id, { muted: !strip.muted })}>M</button>
+                    <button type="button" aria-label={"Focus " + name} aria-pressed={strip.focused} on:click={() => changeMixerRecording(strip.id, { focused: !strip.focused })}>F</button>
+                  </div>
+                  <label class="voice-source"><span class="sr-only">{name} source</span>
+                    <select id={strip.id} value={strip.url} title={transpose !== 0 ? "Added recordings are silent while the score is transposed" : ""}
+                      on:change={(event) => changeMixerRecording(strip.id, { url: event.currentTarget.value })}>
+                      <option value="">Choose audio…</option>
+                      {#if strip.url && !usableRecordings.has(strip.url)}<option value={strip.url}>Recording unavailable</option>{/if}
+                      {#each mixerRecordingOptions as option (option.url)}
+                        <option value={option.url} disabled={mixerRecordings.some((other) => other.id !== strip.id && other.url === option.url)}>
+                          {option.name}{warpedRecordings[option.url] ? " (time warped)" : ""}
+                        </option>
+                      {/each}
+                    </select>
+                  </label>
+                </div>
+              {/each}
+              {#if managedRecordings.length}
+                <button type="button" class="add-recording-strip" aria-label="Add recording to mixer" disabled={!mixerRecordingOptions.length}
+                  title={mixerRecordingOptions.length ? "Add recording to mixer" : "Enable a recording in Score audio first"}
+                  on:click={addMixerRecording}>+</button>
+              {/if}
               <div class="voice-strip metronome-strip">
                 <strong>Metronome</strong>
                 <div class="voice-volume" role="group" aria-label="Metronome volume control" on:pointerdown={(event) => startFaderDrag(event, setMetronomeVolume)} on:pointermove={moveFaderDrag} on:pointerup={stopFaderDrag} on:pointercancel={stopFaderDrag}>

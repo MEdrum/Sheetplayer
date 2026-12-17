@@ -1462,6 +1462,56 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   await expect(choice.getByRole("option", { name: "Live.wav (shared)" })).toHaveCount(0);
 });
 
+test("adds independently controlled tutti and voice recordings alongside the score", async ({ page }) => {
+  const tutti = "/api/scores/warmup/audio/tutti", alto = "/api/scores/warmup/audio/alto";
+  await catalog(page);
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { scores: [{
+    id: "warmup", name: "Evening Warmup.musicxml", path: "Evening Warmup.musicxml", ready: true, format: "musicxml",
+    audioOptions: [{ name: "Full Choir.wav", url: tutti }, { name: "Alto.wav", url: alto }]
+  }] } }));
+  await page.route("**/api/scores/warmup/timing", (route) =>
+    route.fulfill({ json: { scoreAdvance: null, recordings: { [tutti]: 0, [alto]: 0 } } }));
+  await page.route("**/api/scores/warmup/audio/*", (route) =>
+    route.fulfill({ contentType: "audio/wav", body: toneWave(10) }));
+  await page.addInitScript(() => {
+    const media: Record<string, HTMLMediaElement> = {};
+    Object.assign(window, { mixerMedia: media });
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (this.src.includes("/audio/")) media[new URL(this.src).pathname] = this;
+      return play.call(this);
+    };
+  });
+  const time = (url: string) => page.evaluate((path) => {
+    const media = (window as Window & { mixerMedia?: Record<string, HTMLMediaElement> }).mixerMedia?.[path];
+    return media && !media.paused ? media.currentTime : 0;
+  }, url);
+  await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  const add = page.getByRole("button", { name: "Add recording to mixer" });
+  const first = page.getByRole("group", { name: "Added recording 1", exact: true });
+  const second = page.getByRole("group", { name: "Added recording 2", exact: true });
+  await add.click();
+  await first.getByRole("combobox").selectOption({ label: "Full Choir.wav" });
+  await first.getByRole("slider").fill("0.4");
+  await add.click();
+  await second.getByRole("combobox").selectOption({ label: "Alto.wav" });
+  await play.click();
+  await expect.poll(() => time(tutti)).toBeGreaterThan(.1);
+  await expect.poll(() => time(alto)).toBeGreaterThan(.1);
+  await second.getByRole("button", { name: /Remove/ }).click();
+  await expect(second).toHaveCount(0);
+  await expect.poll(() => time(alto)).toBe(0);
+  await expect.poll(() => time(tutti)).toBeGreaterThan(.1);
+  await page.reload();
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  await expect(first.getByRole("combobox")).toHaveValue(tutti);
+  await expect(first.getByRole("slider")).toHaveValue("0.4");
+});
+
 test("hides scores across reloads and closes the catalog when opening settings", async ({ page }) => {
   await catalog(page);
   await page.goto("/");
@@ -1633,7 +1683,7 @@ test("opts a recording into time warp and keeps its original offset", async ({ p
   await toggle.click();
   await prepared;
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(player).toHaveAttribute("src", /\?warp=1&warpRender=2$/);
+  await expect(player).toHaveAttribute("src", /\?warp=1&warpRender=3$/);
   await expect(offset).toHaveValue("0");
   await page.reload();
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
@@ -1650,7 +1700,7 @@ test("opts a recording into time warp and keeps its original offset", async ({ p
   await scoreAudio.click();
   await expect(player).toHaveAttribute("src", /\?warp=1$/);
   await recording.getByRole("button", { name: "Prepare time warp again" }).click();
-  await expect(player).toHaveAttribute("src", /\?warp=1&warpRender=2$/);
+  await expect(player).toHaveAttribute("src", /\?warp=1&warpRender=3$/);
 });
 
 test("shows a quiet right-channel recording in the timing editor", async ({ page }) => {

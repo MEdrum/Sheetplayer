@@ -3,6 +3,7 @@ import { RecordingSync, recordingFadeSeconds } from "./recording-sync";
 import type { PlaybackMix } from "./dynamics";
 
 interface Stem {
+  abort: AbortController;
   media: HTMLAudioElement;
   url: string;
   advance: number;
@@ -60,6 +61,12 @@ export class RecordedVoiceEngine {
   }
 
   async prepare(tracks: Record<string, string>, unlock = false): Promise<void> {
+    for (const [voice, stem] of this.tracks) {
+      if (!Object.hasOwn(tracks, voice)) {
+        this.tracks.delete(voice);
+        this.disposeStem(stem);
+      }
+    }
     this.preload(tracks);
     const context = this.context;
     if (!unlock || !context || !Object.keys(tracks).length || this.abort.signal.aborted) return;
@@ -72,7 +79,7 @@ export class RecordedVoiceEngine {
         if (!this.active) stem.media.pause();
       }).catch(() => undefined);
       try {
-        await this.waitForMedia(stem.media);
+        await this.waitForMedia(stem);
       } catch (error) {
         this.failStem(voice, stem, error instanceof Error ? error.message : "The recording could not be loaded.");
       }
@@ -91,7 +98,7 @@ export class RecordedVoiceEngine {
     meter.fftSize = 4096;
     source.connect(meter).connect(gain).connect(this.mixOutput?.input ?? context.destination);
     const stem: Stem = {
-      media, url, advance: NaN, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
+      abort: new AbortController(), media, url, advance: NaN, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
       sync: new RecordingSync(), starting: false
     };
     this.tracks.set(voice, stem);
@@ -102,8 +109,8 @@ export class RecordedVoiceEngine {
     return stem;
   }
 
-  private waitForMedia(media: HTMLAudioElement): Promise<void> {
-    const signal = this.abort.signal;
+  private waitForMedia({ media, abort }: Stem): Promise<void> {
+    const signal = abort.signal;
     if (media.readyState >= 3 && !media.error) return Promise.resolve();
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -258,6 +265,7 @@ export class RecordedVoiceEngine {
   }
 
   private disposeStem(stem: Stem): void {
+    stem.abort.abort();
     stem.media.pause();
     stem.media.removeAttribute("src");
     stem.media.load();

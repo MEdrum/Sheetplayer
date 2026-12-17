@@ -157,8 +157,9 @@ export async function warpedRecording(score: Score, original: Original, request:
   const keyFor = (version: number) => createHash("sha256").update(JSON.stringify([
     "time-warp-v" + version, score.id, score.modifiedAt, scoreHash, original.key, cache.fingerprint(original.key)
   ])).digest("hex");
-  const legacy = !preparing && url.searchParams.get("warpRender") !== "2";
-  const key = keyFor(legacy ? 1 : 2);
+  const requested = url.searchParams.get("warpRender");
+  const version = preparing ? 3 : requested === "3" ? 3 : requested === "2" ? 2 : 1;
+  const key = keyFor(version);
   const file: ShareFile = {
     key, name: original.name + " (time warped)", kind: "audio", modified: null, version: null,
     download: () => source ? Promise.resolve(source) : original.load(),
@@ -180,7 +181,9 @@ export async function warpedRecording(score: Score, original: Original, request:
     if (!cache.has(file)) throw error(507, "There is no cache space for the time-warped recording.");
     return json({ ready: true });
   }
-  const local = await cache.locate(file) ?? (legacy ? await cache.locate({ ...file, key: keyFor(2) }) : undefined);
+  const local = await cache.locate(file) ?? (version === 1
+    ? await cache.locate({ ...file, key: keyFor(3) }) ?? await cache.locate({ ...file, key: keyFor(2) })
+    : undefined);
   if (!local) throw error(404, "The time-warped audio is no longer cached. Prepare it again in Score audio.");
   return serveAudioFile(local.path, local.type, request, local.tag);
 }
