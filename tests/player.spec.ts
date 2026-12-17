@@ -567,7 +567,7 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
   await expect.poll(async () => (await media())?.time).toBe(0);
 });
 
-test("uses a silent media clock for playback controls and hands off with visibility", async ({ page }) => {
+test("uses a silent media clock for playback controls and hands off with visibility", async ({ page, isMobile }) => {
   await catalog(page);
   await page.route("**/api/scores/warmup/musicxml", (route) => route.fulfill({
     contentType: "application/xml", body: xml.replace('tempo="120"', 'tempo="60"')
@@ -592,7 +592,7 @@ test("uses a silent media clock for playback controls and hands off with visibil
   });
   const state = () => page.evaluate(() => {
     const { clock, mix } = window.backgroundTest;
-    return { clock: clock?.currentTime, duration: clock?.duration, paused: clock?.paused,
+    return { clock: clock?.currentTime, duration: clock?.duration, paused: clock?.paused, mediaState: navigator.mediaSession?.playbackState,
       mixPlaying: Boolean(mix && !mix.paused), title: navigator.mediaSession?.metadata?.title };
   });
   const action = (action: MediaSessionAction, seekTime?: number) => page.evaluate(({ action, seekTime }) => {
@@ -623,11 +623,28 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await expect(position).toHaveValue("2");
   await action("play");
   await expect(pause).toBeVisible();
-  await visibility(true);
+  if (isMobile) await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  else await visibility(true);
   await expect.poll(async () => (await state()).mixPlaying, { timeout: 12000 }).toBe(true);
   await expect(pause).toBeVisible();
   expect((await state()).paused).toBe(false);
-  await visibility(false);
+  await action("pause");
+  await expect(play).toBeVisible();
+  await expect.poll(async () => (await state()).mixPlaying).toBe(false);
+  // A queued native play notification must not undo the OS pause command.
+  await page.evaluate(() => window.backgroundTest.clock!.play().catch(() => undefined));
+  await expect.poll(async () => (await state()).paused).toBe(true);
+  await expect.poll(async () => (await state()).mediaState).toBe("paused");
+  await expect(play).toBeVisible();
+  await action("play");
+  await expect.poll(async () => (await state()).mixPlaying).toBe(true);
+  await page.evaluate(() => window.backgroundTest.mix!.pause());
+  await expect(play).toBeVisible();
+  await expect.poll(async () => (await state()).paused).toBe(true);
+  await action("play");
+  await expect.poll(async () => (await state()).mixPlaying).toBe(true);
+  if (isMobile) await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  else await visibility(false);
   await expect.poll(async () => (await state()).mixPlaying).toBe(false);
   await expect(pause).toBeVisible();
 

@@ -143,7 +143,12 @@
   let returningToLive = false;
   let transport: { audio: HTMLAudioElement; url: string; duration: number } | undefined;
   let transportSeek: number | undefined;
-  let transportPauseRequested = false;
+  let pausedByCommand = false;
+  let mobileWindowBlurred = false;
+  let pageLeaving = false;
+  let lastBackgroundCheck = -Infinity;
+  let pendingMixAudio: HTMLAudioElement | undefined;
+  let warmedMix: { key: string; abort: AbortController; wave: Promise<Blob> } | undefined;
   let lastTransportCorrection = 0;
   let listeningAbort: AbortController | undefined;
   let listening: { audio: HTMLAudioElement; key: string; url: string; start: number } | undefined;
@@ -620,6 +625,7 @@
     revealScrub = false;
     playAttempt++;
     clearListening();
+    discardWarmedMix();
     clearTransport();
     renderer?.destroy();
     engine?.destroy();
@@ -887,6 +893,7 @@
       });
       api.playerStateChanged.on((event) => {
         if (controller.signal.aborted || backgroundListening) return;
+        if (event.state === 1 && pausedByCommand) { api.pause(); return; }
         playing = event.state === 1;
         if (!playing) {
           nextEngine.stop();
@@ -1090,6 +1097,8 @@
   function clearListening(preservePlayback = false) {
     listeningAbort?.abort();
     listeningAbort = undefined;
+    pendingMixAudio?.pause();
+    pendingMixAudio = undefined;
     if (!listening) return;
     const { audio, url } = listening;
     listening = undefined;
@@ -1115,7 +1124,7 @@
   function updateMediaPosition() {
     if (!transport || !navigator.mediaSession) return;
     const { audio, duration } = transport;
-    navigator.mediaSession.playbackState = audio.paused ? "paused" : "playing";
+    navigator.mediaSession.playbackState = pausedByCommand || audio.paused ? "paused" : "playing";
     navigator.mediaSession.setPositionState?.({
       duration, playbackRate: audio.playbackRate, position: Math.min(duration, audio.currentTime)
     });
@@ -1136,10 +1145,8 @@
         artwork: [{ src: new URL("/icons/icon.svg", location.href).href, sizes: "any", type: "image/svg+xml" }]
       });
     }
-    setMediaAction("play", () => {
-      if (!playing && !preparing) void audio.play().catch(() => togglePlayback(true));
-    });
-    setMediaAction("pause", () => { if (audio.paused) pauseFromTransport(); else audio.pause(); });
+    setMediaAction("play", () => { if (!playing && !preparing) void togglePlayback(true); });
+    setMediaAction("pause", pauseFromTransport);
     setMediaAction("stop", stop);
     setMediaAction("seekto", ({ seekTime }) => { if (seekTime !== undefined) seekTransport(seekTime); });
     setMediaAction("seekbackward", ({ seekOffset }) => seekTransport(audio.currentTime - (seekOffset ?? 10)));
@@ -1154,12 +1161,11 @@
     audio.addEventListener("play", () => {
       if (transport?.audio !== audio || audio.paused) return;
       updateMediaPosition();
-      if (!playing && !preparing) void togglePlayback(true);
+      if (pausedByCommand) audio.pause();
     });
     audio.addEventListener("pause", () => {
       if (transport?.audio !== audio || !audio.paused) return;
-      if (!transportPauseRequested && !audio.ended) pauseFromTransport();
-      transportPauseRequested = false;
+      if (playing && !audio.ended) pauseFromTransport();
       updateMediaPosition();
     });
     audio.addEventListener("ended", () => {
@@ -1170,6 +1176,12 @@
     audio.addEventListener("timeupdate", () => {
       if (transport?.audio !== audio || audio.paused) return;
       updateMediaPosition();
+      const now = performance.now();
+      if (playing && now - lastBackgroundCheck > 1500) {
+        lastBackgroundCheck = now;
+        reconcilePlaybackMode();
+        if (!wantsBackground() && renderer && !backgroundListening) warmBackgroundMix(renderer);
+      }
       if (backgroundListening && renderer && listening) enforceBackgroundLoop(renderer, listening.audio);
       else if (document.hidden && renderer && playing && !audio.seeking &&
           Math.abs(audio.currentTime - scorePosition(renderer)) > .5 && performance.now() - lastTransportCorrection > 1500) {
@@ -1208,29 +1220,29 @@
 
   function startTransport(api: AlphaTabApi, position: number) {
     const clock = ensureTransport(api);
-    if (!clock || !clock.audio.paused) return;
+    if (!clock || !clock.audio.paused || pausedByCommand) return;
     positionTransport(position);
-    transportPauseRequested = false;
     void clock.audio.play().catch(() => undefined);
   }
 
   function pauseTransport() {
     if (!transport || transport.audio.paused) return;
-    transportPauseRequested = true;
     transport.audio.pause();
   }
 
   function pauseFromTransport() {
+    pausedByCommand = true;
+    playing = false;
     playAttempt++;
     cancelCountIn();
     preparing = false;
     listeningAbort?.abort();
+    pendingMixAudio?.pause();
+    listening?.audio.pause();
+    renderer?.pause();
+    engine?.stop();
     pauseTransport();
-    if (backgroundListening && listening) listening.audio.pause();
-    else {
-      renderer?.pause();
-      engine?.stop();
-    }
+    updateMediaPosition();
   }
 
   function clearTransport() {
@@ -1238,7 +1250,7 @@
     const { audio, url } = transport;
     transport = undefined;
     transportSeek = undefined;
-    transportPauseRequested = false;
+    pausedByCommand = false;
     audio.pause();
     audio.removeAttribute("src");
     audio.load();
@@ -1253,7 +1265,7 @@
   }
 
   function wantsBackground() {
-    return preferBackground || document.hidden;
+    return preferBackground || document.hidden || document.visibilityState === "hidden" || mobileWindowBlurred || pageLeaving;
   }
 
   function setBackgroundListening(enabled: boolean) {
@@ -1316,20 +1328,30 @@
     finally { returningToLive = false; }
   }
 
-  async function playListening(api: AlphaTabApi, position: number, handoff = false) {
-    const attempt = ++playAttempt;
-    if (!handoff) preparing = true;
-    audioError = "";
-    if (attempt !== playAttempt || api !== renderer) return;
-    if (!handoff && pendingSharedTiming) applySharedTiming(pendingSharedTiming);
-    else applyMix();
+  function backgroundWindowBlur() {
+    if (!matchMedia("(pointer: coarse)").matches && !/Android/i.test(navigator.userAgent)) return;
+    mobileWindowBlurred = true;
+    playbackVisibilityChanged();
+  }
+
+  function backgroundWindowFocus() {
+    mobileWindowBlurred = false;
+    playbackVisibilityChanged();
+  }
+
+  function setPageLeaving(leaving: boolean) {
+    pageLeaving = leaving;
+    if (!leaving) mobileWindowBlurred = false;
+    playbackVisibilityChanged();
+  }
+
+  function listeningPlan(api: AlphaTabApi) {
     const range = api.playbackRange ?? undefined;
     const scoreEnd = Math.round(api.endTime * speed) / 1000;
     const fullScoreMix = Boolean(range) && scoreEnd <= maxListeningSeconds;
     const exportRange = fullScoreMix ? undefined : range;
     const start = exportRange ? secondsAtTick(api, exportRange.startTick) : 0;
     const end = exportRange ? secondsAtTick(api, exportRange.endTick) : scoreEnd;
-    setScoreInstruments();
     const mix = {
       start, end, advance: teachMeAdvance, output: outputVolume, metronome: effectiveMetronomeVolume > 0,
       metronomeVolume: effectiveMetronomeVolume, metronomeSound, synthProgram, trackInstruments, levelVolume,
@@ -1348,17 +1370,51 @@
     };
     const leadIn = Boolean(loopLeadIn);
     const key = JSON.stringify({ ...mix, leadIn, tracks: [...mix.tracks] });
+    return { fullScoreMix, exportRange, start, end, mix, leadIn, key };
+  }
+
+  function discardWarmedMix() {
+    warmedMix?.abort.abort();
+    warmedMix = undefined;
+  }
+
+  function warmBackgroundMix(api: AlphaTabApi) {
+    const { mix, key, end, start } = listeningPlan(api);
+    if (end <= start || end - start > maxListeningSeconds || warmedMix?.key === key) return;
+    discardWarmedMix();
+    setScoreInstruments();
+    const abort = new AbortController();
+    const wave = loadNotationEngine().then((alphaTab) => {
+      abort.signal.throwIfAborted();
+      return renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, abort.signal);
+    });
+    warmedMix = { key, abort, wave };
+    void wave.catch(() => { if (warmedMix?.abort === abort) warmedMix = undefined; });
+  }
+
+  async function playListening(api: AlphaTabApi, position: number, handoff = false) {
+    const attempt = ++playAttempt;
+    if (!handoff) preparing = true;
+    audioError = "";
+    if (attempt !== playAttempt || api !== renderer) return;
+    if (!handoff && pendingSharedTiming) applySharedTiming(pendingSharedTiming);
+    else applyMix();
+    const { fullScoreMix, exportRange, start, end, mix, leadIn, key } = listeningPlan(api);
     audioError = "";
     let candidate: typeof listening;
+    let startingAudio: HTMLAudioElement | undefined;
     let controller: AbortController | undefined;
     try {
       if (listening?.key !== key) {
         clearListening(handoff);
         controller = new AbortController();
         listeningAbort = controller;
-        const alphaTab = await loadNotationEngine();
-        controller.signal.throwIfAborted();
-        const wave = await renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, controller.signal);
+        const prepared = warmedMix?.key === key ? warmedMix : undefined;
+        if (!prepared) setScoreInstruments();
+        const wave = prepared ? await prepared.wave : await loadNotationEngine().then((alphaTab) => {
+          controller?.signal.throwIfAborted();
+          return renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, controller!.signal);
+        });
         if (attempt !== playAttempt || controller.signal.aborted || (handoff && (!playing || !wantsBackground()))) return;
         const url = URL.createObjectURL(wave);
         const audio = new Audio(url);
@@ -1367,15 +1423,19 @@
         candidate = { audio, key, url, start };
         const updateState = () => {
           if (listening?.audio !== audio) return;
+          if (pausedByCommand && !audio.paused) { audio.pause(); return; }
           playing = !audio.paused && !audio.ended;
           if (playing) startTransport(api, start + audio.currentTime);
           else pauseTransport();
           watchListeningPosition();
         };
         audio.addEventListener("play", updateState);
-        audio.addEventListener("pause", updateState);
+        audio.addEventListener("pause", () => {
+          if (listening?.audio === audio && playing && !audio.ended) pauseFromTransport();
+          updateState();
+        });
         audio.addEventListener("ended", () => {
-          if (listening?.audio !== audio) return;
+          if (listening?.audio !== audio || pausedByCommand) return;
           if (manualLoopPlayback && loop && visibleLoopRange) {
             manualLoopFirstPassEndTick = null;
             const position = secondsAtTick(api, visibleLoopRange.startTick);
@@ -1412,6 +1472,7 @@
       audio.playbackRate = speed;
       if (Math.abs(audio.currentTime - (target - start)) > .02) audio.currentTime = target - start;
       if (handoff) audio.volume = 0;
+      startingAudio = pendingMixAudio = audio;
       await audio.play();
       if (attempt !== playAttempt || (handoff && (!playing || !wantsBackground() || controller?.signal.aborted))) return;
       if (handoff && transport && !transport.audio.paused) {
@@ -1442,6 +1503,7 @@
         ? "Press Play again to start the background mix."
         : error instanceof Error ? error.message : "Background audio could not start.";
     } finally {
+      if (pendingMixAudio === startingAudio) pendingMixAudio = undefined;
       if (candidate) {
         candidate.audio.pause();
         candidate.audio.removeAttribute("src");
@@ -1577,14 +1639,18 @@
     }
     if (preparing) return;
     if (backgroundListening) {
-      if (playing && listening) listening.audio.pause();
-      else await playListening(api, scorePosition(api));
+      if (playing && listening) pauseFromTransport();
+      else {
+        pausedByCommand = false;
+        await playListening(api, scorePosition(api));
+      }
       return;
     }
     if (playing) {
       pauseFromTransport();
       return;
     }
+    pausedByCommand = false;
     if (!unavailableRecordings.size) audioError = "";
     preparing = true;
     const attempt = ++playAttempt;
@@ -1623,6 +1689,7 @@
         if (!api.play()) audioError = "Playback could not start. Try again.";
         else {
           startTransport(api, api.timePosition * speed / 1000);
+          if (!wantsBackground()) warmBackgroundMix(api);
           active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
         }
       }
@@ -1638,6 +1705,8 @@
   }
 
   function stop() {
+    pausedByCommand = true;
+    pendingMixAudio?.pause();
     cancelCountIn();
     reachedEnd = restoreEnd = false;
     playAttempt++;
@@ -3601,6 +3670,7 @@
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
       clearListening();
+      discardWarmedMix();
       clearTransport();
       followObserver?.disconnect();
       renderer?.destroy();
@@ -3618,8 +3688,9 @@
 </svelte:head>
 
 <svelte:window on:popstate={scoreBackStep} on:pointerdown={rearmScoreBackStep} on:pointerdown={dismissPanels} on:wheel|capture|nonpassive={zoomScoreWithWheel}
-  on:keydown|capture={zoomScoreWithKeyboard} on:keydown={rearmScoreBackStep} on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
-<svelte:document on:visibilitychange={playbackVisibilityChanged} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
+  on:keydown|capture={zoomScoreWithKeyboard} on:keydown={rearmScoreBackStep} on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; backgroundWindowBlur(); }} on:focus={backgroundWindowFocus}
+  on:pagehide={() => setPageLeaving(true)} on:pageshow={() => setPageLeaving(false)} />
+<svelte:document on:visibilitychange={() => { if (!document.hidden) mobileWindowBlurred = false; playbackVisibilityChanged(); }} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
 <div class="app" class:score-view={selected} class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
   <div class="app-header">
