@@ -155,7 +155,7 @@
   let pausedScorePosition: number | undefined;
   let resumeOnForeground = false;
   let mediaResumeAt = -Infinity;
-  const nativeTempo = new DriftTempo();
+  let pendingNativePosition: number | undefined;
   const silentTempo = new DriftTempo();
   let listeningAbort: AbortController | undefined;
   let listening: { audio: HTMLAudioElement; key: string; url: string; start: number } | undefined;
@@ -457,7 +457,7 @@
       if (mode === "recorded") recordedLevels[track.index] = volume;
     }
     for (const entry of extraLevels) recordedLevels[entry.id] = entry.level * balance;
-    if (renderer && ready) renderer.masterVolume = (playbackMix ? 1 : outputVolume) * 0.45;
+    if (renderer && ready) renderer.masterVolume = backgroundListening ? 0 : (playbackMix ? 1 : outputVolume) * 0.45;
     playbackMix?.update(outputVolume, levelVolume);
     engine?.setGains(Object.fromEntries(Object.entries(sharedTiming.alignments ?? {}).map(([url, analysis]) => [playbackRecordingUrl(url), analysis.gain])));
     engine?.setOffsets(Object.fromEntries([...tracks.map((track) => {
@@ -1061,8 +1061,7 @@
       current = duration;
     } else {
       reachedEnd = false;
-      const time = transport && !transport.audio.paused ? transport.audio.currentTime : scorePosition(renderer);
-      renderer.timePosition = time * 1000 / speed;
+      renderer.timePosition = scorePosition(renderer) * 1000 / speed;
     }
   }
 
@@ -1134,10 +1133,11 @@
 
   function updateMediaPosition() {
     if (!transport || !navigator.mediaSession) return;
-    const { audio, duration } = transport;
+    const { duration } = transport;
+    const audio = listening?.audio ?? transport.audio;
     navigator.mediaSession.playbackState = pausedByCommand || audio.paused ? "paused" : "playing";
     navigator.mediaSession.setPositionState?.({
-      duration, playbackRate: audio.playbackRate, position: Math.min(duration, audio.currentTime)
+      duration, playbackRate: audio.playbackRate, position: Math.min(duration, (listening?.start ?? 0) + audio.currentTime)
     });
   }
 
@@ -1172,10 +1172,10 @@
     setMediaAction("pause", pauseFromTransport);
     setMediaAction("stop", stop);
     setMediaAction("seekto", ({ seekTime }) => { if (seekTime !== undefined) seekTransport(seekTime); });
-    setMediaAction("seekbackward", ({ seekOffset }) => seekTransport(audio.currentTime - (seekOffset ?? 10)));
-    setMediaAction("seekforward", ({ seekOffset }) => seekTransport(audio.currentTime + (seekOffset ?? 10)));
+    setMediaAction("seekbackward", ({ seekOffset }) => seekTransport((renderer ? scorePosition(renderer) : audio.currentTime) - (seekOffset ?? 10)));
+    setMediaAction("seekforward", ({ seekOffset }) => seekTransport((renderer ? scorePosition(renderer) : audio.currentTime) + (seekOffset ?? 10)));
     audio.addEventListener("seeked", () => {
-      if (transport?.audio !== audio) return;
+      if (transport?.audio !== audio || listening) return;
       const requested = transportSeek;
       transportSeek = undefined;
       if (requested === undefined || Math.abs(audio.currentTime - requested) > .15) applyTransportPosition(audio.currentTime);
@@ -1183,14 +1183,14 @@
     });
     audio.addEventListener("play", () => {
       if (transport?.audio !== audio || audio.paused) return;
-      if (pausedByCommand) audio.pause();
+      if (pausedByCommand || listening) audio.pause();
       else setScoreMediaTitle(audio);
       updateMediaPosition();
     });
     audio.addEventListener("pause", () => {
       if (transport?.audio !== audio || !audio.paused) return;
       // In native-mix mode Android may suspend the silent element independently.
-      if (playing && !preparing && !audio.ended && (!listening || listening.audio.paused)) pauseAfterMediaInterruption();
+      if (playing && !preparing && !audio.ended && !listening && !pendingMixStart) pauseAfterMediaInterruption();
       updateMediaPosition();
     });
     audio.addEventListener("ended", () => {
@@ -1208,18 +1208,9 @@
         reconcilePlaybackMode();
         if (!wantsBackground() && renderer && !backgroundListening) warmBackgroundMix(renderer);
       }
-      if (!renderer || !playing || audio.seeking) return;
-      if (backgroundListening && listening) {
-        enforceBackgroundLoop(renderer, listening.audio);
-        const { audio: mixAudio, start } = listening;
-        if (!mixAudio.paused && !mixAudio.seeking) {
-          const rate = speed * nativeTempo.update(now / 1000, audio.currentTime - start - mixAudio.currentTime);
-          if (mixAudio.playbackRate !== rate) mixAudio.playbackRate = rate;
-        }
-      } else {
-        const rate = speed * silentTempo.update(now / 1000, renderer.timePosition * speed / 1000 - audio.currentTime);
-        if (audio.playbackRate !== rate) audio.playbackRate = rate;
-      }
+      if (!renderer || !playing || audio.seeking || listening) return;
+      const rate = speed * silentTempo.update(now / 1000, renderer.timePosition * speed / 1000 - audio.currentTime);
+      if (audio.playbackRate !== rate) audio.playbackRate = rate;
     });
     setAudioSessionType("playback");
     return transport;
@@ -1230,7 +1221,6 @@
     const { audio, duration } = transport;
     const target = Math.max(0, Math.min(duration, seconds));
     if (pausedByCommand) pausedScorePosition = target;
-    nativeTempo.reset();
     silentTempo.reset();
     if (Math.abs(audio.currentTime - target) < .02) return;
     transportSeek = target;
@@ -1254,7 +1244,7 @@
 
   function startTransport(api: AlphaTabApi, position: number) {
     const clock = ensureTransport(api);
-    if (!clock || !clock.audio.paused || pausedByCommand) return;
+    if (!clock || !clock.audio.paused || pausedByCommand || listening) return;
     positionTransport(position);
     clock.audio.playbackRate = speed;
     void clock.audio.play().catch(() => undefined);
@@ -1277,6 +1267,7 @@
     playAttempt++;
     cancelCountIn();
     preparing = false;
+    pendingNativePosition = undefined;
     listeningAbort?.abort();
     pendingMixStart?.abort();
     listening?.audio.pause();
@@ -1348,6 +1339,15 @@
   function playbackVisibilityChanged() {
     watchListeningPosition();
     const now = performance.now();
+    // A native startup can be throttled while hidden. Resume live from the requested position on return.
+    if (!wantsBackground() && preparing && backgroundListening && pendingNativePosition !== undefined) {
+      const position = playing && renderer ? scorePosition(renderer) : pendingNativePosition;
+      pauseFromTransport();
+      pausedScorePosition = position;
+      reconcilePlaybackMode();
+      void togglePlayback(true);
+      return;
+    }
     if (!wantsBackground() && resumeOnForeground && !playing && !preparing) {
       resumeOnForeground = false;
       reconcilePlaybackMode();
@@ -1372,20 +1372,45 @@
       await prepareSynthSound(api);
       await active?.prepare(selectedStems(), true);
       if (attempt !== playAttempt || api !== renderer || previous !== listening || wantsBackground() || !playing) return;
-      const currentTransport = () => transport && !transport.audio.paused ? transport.audio.currentTime : scorePosition(api);
+      const currentTransport = () => previous.start + previous.audio.currentTime;
       await active?.cue(currentTransport(), speed, teachMeAdvance);
       if (attempt !== playAttempt || api !== renderer || previous !== listening || wantsBackground() || !playing) return;
+      api.masterVolume = 0;
+      api.player?.output.activate();
+      api.timePosition = currentTransport() * 1000 / speed;
+      if (!await startLiveForHandoff(api, attempt)) return;
+      if (attempt !== playAttempt || api !== renderer || previous !== listening || wantsBackground() || !playing) {
+        if (api === renderer && backgroundListening) api.pause();
+        return;
+      }
       const position = currentTransport();
       api.timePosition = position * 1000 / speed;
-      if (!api.play()) return;
       backgroundListening = false;
       clearListening(true);
       if (transport) setScoreMediaTitle(transport.audio);
+      startTransport(api, position);
       applyMix();
       active?.synchronize(position, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
       activateClick();
     } catch { /* Keep the native mix playing if live playback cannot resume. */ }
     finally { returningToLive = false; }
+  }
+
+  function startLiveForHandoff(api: AlphaTabApi, attempt: number) {
+    return new Promise<boolean>((resolve) => {
+      if (api.playerState === 1) { resolve(true); return; }
+      const changed = ({ state }: { state: number }) => {
+        if (state === 1) finish(attempt === playAttempt);
+      };
+      const timeout = setTimeout(() => { if (attempt === playAttempt) api.pause(); finish(false); }, 2000);
+      function finish(started: boolean) {
+        clearTimeout(timeout);
+        api.playerStateChanged.off(changed);
+        resolve(started);
+      }
+      api.playerStateChanged.on(changed);
+      if (!api.play()) finish(false);
+    });
   }
 
   function isMobilePlayback() {
@@ -1499,7 +1524,7 @@
 
   async function playListening(api: AlphaTabApi, position: number, handoff = false) {
     const attempt = ++playAttempt;
-    if (!handoff) preparing = true;
+    if (!handoff) { preparing = true; pendingNativePosition = position; }
     audioError = "";
     if (attempt !== playAttempt || api !== renderer) return;
     if (!handoff && pendingSharedTiming) applySharedTiming(pendingSharedTiming);
@@ -1530,8 +1555,7 @@
           if (listening?.audio !== audio) return;
           if (pausedByCommand && !audio.paused) { audio.pause(); return; }
           playing = !audio.paused && !audio.ended;
-          if (playing) startTransport(api, start + audio.currentTime);
-          else pauseTransport();
+          updateMediaPosition();
           watchListeningPosition();
         };
         audio.addEventListener("playing", updateState);
@@ -1554,7 +1578,15 @@
           else updateState();
         });
         audio.addEventListener("timeupdate", () => {
-          if (!handoff || backgroundListening) enforceBackgroundLoop(api, audio);
+          if (listening?.audio !== audio) return;
+          updateMediaPosition();
+          enforceBackgroundLoop(api, audio);
+          const now = performance.now();
+          if (now - lastBackgroundCheck > 1500) {
+            lastBackgroundCheck = now;
+            if (isMobilePlayback()) mobileWindowBlurred = !document.hasFocus();
+            if (!wantsBackground() && !returningToLive) reconcilePlaybackMode();
+          }
         });
         audio.addEventListener("seeked", () => {
           if (listening?.audio !== audio) return;
@@ -1591,16 +1623,20 @@
         api.playbackRange = null;
       }
       listening = next;
-      nativeTempo.reset();
       candidate = undefined;
       setScoreMediaTitle(audio);
       if (handoff) {
         backgroundListening = true;
+        api.masterVolume = 0;
         api.pause();
         engine?.stop();
       }
       playing = true;
-      startTransport(api, target);
+      ensureTransport(api);
+      pauseTransport();
+      positionTransport(start + audio.currentTime);
+      setScoreMediaTitle(audio);
+      updateMediaPosition();
       watchListeningPosition();
       if (!handoff && !wantsBackground()) queueMicrotask(reconcilePlaybackMode);
     } catch (error) {
@@ -1613,7 +1649,7 @@
       if (pendingMixStart === startPlayback) pendingMixStart = undefined;
       if (candidate) disposeNativeMix(candidate);
       if (listeningAbort === controller) listeningAbort = undefined;
-      if (attempt === playAttempt && !handoff) preparing = false;
+      if (attempt === playAttempt && !handoff) { preparing = false; pendingNativePosition = undefined; }
     }
   }
 

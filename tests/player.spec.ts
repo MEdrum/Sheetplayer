@@ -6,6 +6,7 @@ declare global {
     backgroundTest: {
       actions: Map<MediaSessionAction, MediaSessionActionHandler>;
       delayNextMixStart?: boolean;
+      stallNextMixStart?: boolean;
       clock?: HTMLMediaElement;
       mix?: HTMLMediaElement;
     };
@@ -577,6 +578,7 @@ test("uses a silent media clock for playback controls and hands off with visibil
     const media = {
       actions: new Map<MediaSessionAction, MediaSessionActionHandler>(),
       delayNextMixStart: false,
+      stallNextMixStart: false,
       clock: undefined as HTMLMediaElement | undefined,
       mix: undefined as HTMLMediaElement | undefined
     };
@@ -590,6 +592,10 @@ test("uses a silent media clock for playback controls and hands off with visibil
       if (this.hasAttribute("data-sheetplayer-transport")) media.clock = this;
       else if (this.src.startsWith("blob:")) {
         media.mix = this;
+        if (media.stallNextMixStart) {
+          media.stallNextMixStart = false;
+          return new Promise<void>(() => {});
+        }
         if (media.delayNextMixStart) {
           media.delayNextMixStart = false;
           void play.call(this).catch(() => undefined);
@@ -601,7 +607,7 @@ test("uses a silent media clock for playback controls and hands off with visibil
   });
   const state = () => page.evaluate(() => {
     const { clock, mix } = window.backgroundTest;
-    return { clock: clock?.currentTime, duration: clock?.duration, paused: clock?.paused, mediaState: navigator.mediaSession?.playbackState,
+    return { clock: clock?.currentTime, duration: clock?.duration, clockPaused: clock?.paused, paused: Boolean(clock?.paused && (!mix || mix.paused)), mediaState: navigator.mediaSession?.playbackState,
       mixPlaying: Boolean(mix && !mix.paused), title: navigator.mediaSession?.metadata?.title };
   });
   const action = (action: MediaSessionAction, seekTime?: number) => page.evaluate(({ action, seekTime }) => {
@@ -639,6 +645,7 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await expect.poll(async () => (await state()).mixPlaying, { timeout: 12000 }).toBe(true);
   await expect(pause).toBeVisible();
   expect((await state()).paused).toBe(false);
+  await expect.poll(async () => (await state()).clockPaused).toBe(true);
   expect((await state()).title).toBe("Evening Warmup");
   await action("pause");
   await expect(play).toBeVisible();
@@ -659,7 +666,15 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await action("play");
   await expect.poll(async () => (await state()).mixPlaying).toBe(true);
   await expect(pause).toBeEnabled();
-  await page.evaluate(() => { navigator.mediaSession.metadata = null; });
+  await action("pause");
+  await expect(play).toBeVisible();
+  await page.evaluate(() => {
+    window.backgroundTest.stallNextMixStart = true;
+    navigator.mediaSession.metadata = null;
+  });
+  await action("play");
+  await expect(page.getByRole("button", { name: "Cancel playback", exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.backgroundTest.stallNextMixStart)).toBe(false);
   if (isMobile) await page.evaluate(() => {
     Reflect.deleteProperty(document, "hasFocus");
     window.dispatchEvent(new Event("focus"));
@@ -667,7 +682,9 @@ test("uses a silent media clock for playback controls and hands off with visibil
   else await visibility(false);
   await expect.poll(async () => (await state()).mixPlaying).toBe(false);
   await expect.poll(async () => (await state()).title).toBe("Evening Warmup");
-  await expect(pause).toBeVisible();
+  await expect(pause).toBeEnabled();
+  await expect.poll(async () => (await state()).clockPaused).toBe(false);
+  expect(Number(await position.inputValue())).toBeGreaterThanOrEqual(2);
 
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   await settings.click();
