@@ -1,18 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
-declare global {
-  interface Window {
-    backgroundTest: {
-      actions: Map<MediaSessionAction, MediaSessionActionHandler>;
-      delayNextMixStart?: boolean;
-      stallNextMixStart?: boolean;
-      clock?: HTMLMediaElement;
-      mix?: HTMLMediaElement;
-    };
-  }
-}
-
 const xml = readFileSync(new URL("./fixtures/warmup.musicxml", import.meta.url), "utf8");
 
 async function catalog(page: Page, stems = false, recordingName?: string) {
@@ -488,14 +476,50 @@ function toneWave(seconds: number): Buffer {
   return data;
 }
 
+test("keeps synth-only foreground playback on the live engine", async ({ page }) => {
+  await catalog(page);
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    let nativeBlobStarts = 0;
+    Object.defineProperty(window, "nativeBlobStarts", { get: () => nativeBlobStarts });
+    HTMLMediaElement.prototype.play = function () {
+      if (this.src.startsWith("blob:")) nativeBlobStarts++;
+      return play.call(this);
+    };
+  });
+
+  await page.goto("/?score=warmup");
+  await expect(page).toHaveTitle("Evening Warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  const position = page.getByRole("slider", { name: "Playback position" });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await play.click();
+  await expect(pause).toBeEnabled();
+  await expect.poll(async () => Number(await position.inputValue())).toBeGreaterThan(.4);
+  expect(await page.evaluate(() => Reflect.get(window, "nativeBlobStarts"))).toBe(0);
+  await pause.click();
+  const stoppedAt = Number(await position.inputValue());
+  await expect(play).toBeEnabled();
+  await play.click();
+  await expect.poll(async () => Number(await position.inputValue())).toBeGreaterThan(stoppedAt + .2);
+  expect(await page.evaluate(() => Reflect.get(window, "nativeBlobStarts"))).toBe(0);
+});
+
 test("keeps a native rehearsal mix playing while hidden and restores the score position", async ({ page }) => {
   await catalog(page, true);
   await page.route("**/api/scores/warmup/audio/alto", (route) =>
     route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
   await page.addInitScript(() => {
+    const actions = new Map<MediaSessionAction, MediaSessionActionHandler>();
+    Object.assign(window, { nativeActions: actions });
+    if (navigator.mediaSession) navigator.mediaSession.setActionHandler = (action, handler) => {
+      if (handler) actions.set(action, handler);
+      else actions.delete(action);
+    };
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
-      if (this.src.startsWith("blob:") && !this.hasAttribute("data-sheetplayer-transport")) Object.assign(window, { listeningMedia: this });
+      if (this.src.startsWith("blob:")) Object.assign(window, { listeningMedia: this });
       return play.call(this);
     };
   });
@@ -503,6 +527,12 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
     const audio = (window as Window & { listeningMedia?: HTMLAudioElement }).listeningMedia;
     return audio && { time: audio.currentTime, src: audio.src, paused: audio.paused, loop: audio.loop, duration: audio.duration };
   });
+
+  const nativeAction = (action: MediaSessionAction) => page.evaluate((action) => {
+    const handler = (window as Window & { nativeActions?: Map<MediaSessionAction, MediaSessionActionHandler> }).nativeActions?.get(action);
+    if (!handler) throw new Error("Missing native action: " + action);
+    handler({ action });
+  }, action);
 
   await page.goto("/?score=warmup");
   const play = page.getByRole("button", { name: "Play", exact: true });
@@ -554,6 +584,13 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
   const hiddenPosition = await position.inputValue();
   await expect.poll(async () => (await media())?.time).toBeGreaterThan(before.time + 0.3);
   await expect(position).toHaveValue(hiddenPosition);
+  await nativeAction("pause");
+  await expect.poll(async () => (await media())?.paused).toBe(true);
+  const pausedAt = (await media())!.time;
+  await expect(play).toBeEnabled();
+  await nativeAction("play");
+  await expect.poll(async () => (await media())?.time).toBeGreaterThan(pausedAt + .05);
+  expect((await media())?.src).toBe(before.src);
   await page.evaluate(() => {
     Reflect.deleteProperty(document, "hidden");
     document.dispatchEvent(new Event("visibilitychange"));
@@ -567,138 +604,6 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
   expect((await media())?.src).toBe(before.src);
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect.poll(async () => (await media())?.time).toBe(0);
-});
-
-test("uses a silent media clock for playback controls and hands off with visibility", async ({ page, isMobile }) => {
-  await catalog(page);
-  await page.route("**/api/scores/warmup/musicxml", (route) => route.fulfill({
-    contentType: "application/xml", body: xml.replace('tempo="120"', 'tempo="60"')
-  }));
-  await page.addInitScript(() => {
-    const media = {
-      actions: new Map<MediaSessionAction, MediaSessionActionHandler>(),
-      delayNextMixStart: false,
-      stallNextMixStart: false,
-      clock: undefined as HTMLMediaElement | undefined,
-      mix: undefined as HTMLMediaElement | undefined
-    };
-    Object.assign(window, { backgroundTest: media });
-    if (navigator.mediaSession) navigator.mediaSession.setActionHandler = (action, handler) => {
-      if (handler) media.actions.set(action, handler);
-      else media.actions.delete(action);
-    };
-    const play = HTMLMediaElement.prototype.play;
-    HTMLMediaElement.prototype.play = function () {
-      if (this.hasAttribute("data-sheetplayer-transport")) media.clock = this;
-      else if (this.src.startsWith("blob:")) {
-        media.mix = this;
-        if (media.stallNextMixStart) {
-          media.stallNextMixStart = false;
-          return new Promise<void>(() => {});
-        }
-        if (media.delayNextMixStart) {
-          media.delayNextMixStart = false;
-          void play.call(this).catch(() => undefined);
-          return new Promise<void>(() => {});
-        }
-      }
-      return play.call(this);
-    };
-  });
-  const state = () => page.evaluate(() => {
-    const { clock, mix } = window.backgroundTest;
-    return { clock: clock?.currentTime, duration: clock?.duration, clockPaused: clock?.paused, paused: Boolean(clock?.paused && (!mix || mix.paused)), mediaState: navigator.mediaSession?.playbackState,
-      mixPlaying: Boolean(mix && !mix.paused), title: navigator.mediaSession?.metadata?.title };
-  });
-  const action = (action: MediaSessionAction, seekTime?: number) => page.evaluate(({ action, seekTime }) => {
-    const handler = window.backgroundTest.actions.get(action);
-    if (!handler) throw new Error("Missing media action " + action);
-    handler({ action, seekTime });
-  }, { action, seekTime });
-  const visibility = (hidden: boolean) => page.evaluate((hidden) => {
-    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
-    document.dispatchEvent(new Event("visibilitychange"));
-  }, hidden);
-
-  await page.goto("/?score=warmup");
-  const play = page.getByRole("button", { name: "Play", exact: true });
-  const pause = page.getByRole("button", { name: "Pause", exact: true });
-  const position = page.getByRole("slider", { name: "Playback position" });
-  await expect(play).toBeEnabled({ timeout: 16000 });
-  await expect(page).toHaveTitle("Evening Warmup");
-  await page.getByLabel("Speed").selectOption({ label: "50%" });
-  await play.click();
-  await expect(pause).toBeVisible();
-  await expect.poll(async () => (await state()).paused).toBe(false);
-  expect((await state()).duration).toBeCloseTo(12);
-  expect((await state()).title).toBe("Evening Warmup");
-
-  await action("pause");
-  await expect(play).toBeVisible();
-  await action("seekto", 2);
-  await expect(position).toHaveValue("2");
-  await action("play");
-  await expect(pause).toBeVisible();
-  await page.evaluate(() => { navigator.mediaSession.metadata = null; });
-  if (isMobile) await page.evaluate(() => { document.hasFocus = () => false; });
-  else await visibility(true);
-  await expect.poll(async () => (await state()).mixPlaying, { timeout: 12000 }).toBe(true);
-  await expect(pause).toBeVisible();
-  expect((await state()).paused).toBe(false);
-  await expect.poll(async () => (await state()).clockPaused).toBe(true);
-  expect((await state()).title).toBe("Evening Warmup");
-  await action("pause");
-  await expect(play).toBeVisible();
-  await expect.poll(async () => (await state()).mixPlaying).toBe(false);
-  expect((await state()).clock).toBeGreaterThanOrEqual(2);
-  // A queued native play notification must not undo the OS pause command.
-  await page.evaluate(() => window.backgroundTest.clock!.play().catch(() => undefined));
-  await expect.poll(async () => (await state()).paused).toBe(true);
-  await expect.poll(async () => (await state()).mediaState).toBe("paused");
-  await expect(play).toBeVisible();
-  await action("play");
-  await expect.poll(async () => (await state()).mixPlaying).toBe(true);
-  expect((await state()).clock).toBeGreaterThanOrEqual(2);
-  await page.evaluate(() => window.backgroundTest.mix!.pause());
-  await expect(play).toBeVisible();
-  await expect.poll(async () => (await state()).paused).toBe(true);
-  await page.evaluate(() => { window.backgroundTest.delayNextMixStart = true; });
-  await action("play");
-  await expect.poll(async () => (await state()).mixPlaying).toBe(true);
-  await expect(pause).toBeEnabled();
-  await action("pause");
-  await expect(play).toBeVisible();
-  await page.evaluate(() => {
-    window.backgroundTest.stallNextMixStart = true;
-    navigator.mediaSession.metadata = null;
-  });
-  await action("play");
-  await expect(page.getByRole("button", { name: "Cancel playback", exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.backgroundTest.stallNextMixStart)).toBe(false);
-  if (isMobile) await page.evaluate(() => {
-    Reflect.deleteProperty(document, "hasFocus");
-    window.dispatchEvent(new Event("focus"));
-  });
-  else await visibility(false);
-  await expect.poll(async () => (await state()).mixPlaying).toBe(false);
-  await expect.poll(async () => (await state()).title).toBe("Evening Warmup");
-  await expect(pause).toBeEnabled();
-  await expect.poll(async () => (await state()).clockPaused).toBe(false);
-  expect(Number(await position.inputValue())).toBeGreaterThanOrEqual(2);
-
-  const settings = page.getByRole("button", { name: "Settings", exact: true });
-  await settings.click();
-  const background = page.getByRole("button", { name: "Background listening", exact: true });
-  await expect(background).toHaveAttribute("aria-pressed", "false");
-  await background.click();
-  await expect.poll(async () => (await state()).mixPlaying, { timeout: 12000 }).toBe(true);
-  await background.click();
-  await expect.poll(async () => (await state()).mixPlaying).toBe(false);
-  await expect(pause).toBeVisible();
-  await expect(pause).toBeEnabled();
-  await pause.click();
-  await expect(play).toBeVisible();
-  await expect.poll(async () => (await state()).paused).toBe(true);
 });
 
 test("auditions notes and starting pitches with synthesis and dims silenced staves", async ({ page }, testInfo) => {
