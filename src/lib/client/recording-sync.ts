@@ -61,3 +61,38 @@ export class RecordingSync {
     this.pendingJump = false;
   }
 }
+
+/** One bounded rate change per correction, with hysteresis and a minimum dwell. */
+export class DriftTempo {
+  private factor = 1;
+  private since = -Infinity;
+  private direction = 0;
+  private changedAt = -Infinity;
+
+  update(now: number, error: number) {
+    if (this.factor !== 1) {
+      if (now - this.changedAt >= 1 && (Math.abs(error) < .035 || Math.sign(error) !== Math.sign(this.factor - 1))) {
+        this.reset(now);
+      }
+      return this.factor;
+    }
+    const direction = Math.abs(error) >= .085 ? Math.sign(error) : 0;
+    if (direction !== this.direction) {
+      this.direction = direction;
+      this.since = now;
+    }
+    if (direction && now - this.since >= 1.25 && now - this.changedAt >= 2.5) {
+      this.factor = 1 + .015 * direction;
+      this.changedAt = now;
+    }
+    return this.factor;
+  }
+
+  reset(now = -Infinity) {
+    this.factor = 1;
+    this.direction = 0;
+    this.since = now;
+    this.changedAt = now;
+    return this.factor;
+  }
+}

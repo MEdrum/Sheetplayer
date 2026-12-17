@@ -643,6 +643,7 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await action("pause");
   await expect(play).toBeVisible();
   await expect.poll(async () => (await state()).mixPlaying).toBe(false);
+  expect((await state()).clock).toBeGreaterThanOrEqual(2);
   // A queued native play notification must not undo the OS pause command.
   await page.evaluate(() => window.backgroundTest.clock!.play().catch(() => undefined));
   await expect.poll(async () => (await state()).paused).toBe(true);
@@ -650,6 +651,7 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await expect(play).toBeVisible();
   await action("play");
   await expect.poll(async () => (await state()).mixPlaying).toBe(true);
+  expect((await state()).clock).toBeGreaterThanOrEqual(2);
   await page.evaluate(() => window.backgroundTest.mix!.pause());
   await expect(play).toBeVisible();
   await expect.poll(async () => (await state()).paused).toBe(true);

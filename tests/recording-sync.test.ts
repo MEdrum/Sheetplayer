@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { RecordingSync, recordingFadeSeconds } from "../src/lib/client/recording-sync";
+import { DriftTempo, RecordingSync, recordingFadeSeconds } from "../src/lib/client/recording-sync";
 
 it("keeps the stream running through jitter, small offsets, and brief stalls", () => {
   const sync = new RecordingSync();
@@ -34,4 +34,15 @@ it("honors deliberate jumps during recovery cooldown and cues quiet streams dire
   expect(sync.update(0.1, 0, true, false, false)).toBeUndefined();
   expect(sync.update(0.2, 1, true, true, true)).toBe("fade");
   expect(sync.update(0.3, 1, true, false, false)).toBe("seek");
+});
+
+it("corrects steady drift with a bounded speed change and ignores jitter while correcting", () => {
+  const tempo = new DriftTempo();
+  expect(tempo.update(0, .13)).toBe(1);
+  expect(tempo.update(1.3, .12)).toBeCloseTo(1.015);
+  expect(tempo.update(1.5, .01)).toBeCloseTo(1.015);
+  expect(tempo.update(2.4, .02)).toBe(1);
+  expect(tempo.update(2.5, -.11)).toBe(1);
+  expect(tempo.update(3.9, -.12)).toBe(1);
+  expect(tempo.update(5, -.12)).toBeCloseTo(.985);
 });

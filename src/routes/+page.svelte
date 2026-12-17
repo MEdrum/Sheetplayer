@@ -14,6 +14,7 @@
   import { alignmentNotes } from "$lib/client/alignment-score";
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
+  import { DriftTempo } from "$lib/client/recording-sync";
   import { silentTrack } from "$lib/client/silent-transport";
   import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
@@ -151,6 +152,11 @@
   type NativeMix = { audio: HTMLAudioElement; url: string };
   let warmedMix: { key: string; abort: AbortController; wave: Promise<Blob>; preloaded?: NativeMix } | undefined;
   let lastTransportCorrection = 0;
+  let pausedScorePosition: number | undefined;
+  let resumeOnForeground = false;
+  let mediaResumeAt = -Infinity;
+  const nativeTempo = new DriftTempo();
+  const silentTempo = new DriftTempo();
   let listeningAbort: AbortController | undefined;
   let listening: { audio: HTMLAudioElement; key: string; url: string; start: number } | undefined;
   let listeningFrame = 0;
@@ -625,6 +631,8 @@
     seekFrame = 0;
     revealScrub = false;
     playAttempt++;
+    pausedScorePosition = undefined;
+    resumeOnForeground = false;
     clearListening();
     discardWarmedMix();
     clearTransport();
@@ -886,7 +894,7 @@
         applyMix();
       });
       api.beatMouseUp.on((beat) => {
-        if (listening && beat && !pickLoop && api.tickCache) {
+        if (beat && !pickLoop && api.tickCache && (listening || pausedByCommand)) {
           const position = secondsAtTick(api, api.tickCache.getBeatStart(beat));
           positionTransport(position);
           seekListening(position);
@@ -912,6 +920,7 @@
       let lastTick = -1;
       api.playerPositionChanged.on((event) => {
         if (controller.signal.aborted || (listening && document.hidden) || restoreEnd) return;
+        if (pausedByCommand && pausedScorePosition !== undefined && event.currentTick === 0 && pausedScorePosition > .1) return;
         if (reachedEnd && event.currentTick < api.endTick - 1) reachedEnd = false;
         if (manualLoopPlayback && loop && !backgroundListening && !manualLoopSeekPending) {
           const range = visibleLoopRange;
@@ -942,7 +951,7 @@
         }
         const seconds = event.currentTime * speed / 1000;
         // Score controls that seek AlphaTab directly also issue a transport seek.
-        if (event.isSeek && !backgroundListening && !reachedEnd && Math.abs((transport?.audio.currentTime ?? seconds) - seconds) > .12) {
+        if (event.isSeek && !pausedByCommand && !backgroundListening && !reachedEnd && Math.abs((transport?.audio.currentTime ?? seconds) - seconds) > .12) {
           positionTransport(seconds);
         }
         const whole = reachedEnd ? duration : Math.floor(seconds * 10) / 10;
@@ -1039,6 +1048,7 @@
   }
 
   function scorePosition(api: AlphaTabApi) {
+    if (pausedScorePosition !== undefined) return pausedScorePosition;
     if (listening) return listening.start + listening.audio.currentTime;
     return api.timePosition * speed / 1000;
   }
@@ -1154,7 +1164,11 @@
     audio.playbackRate = speed;
     transport = { audio, url, duration: total };
     setScoreMediaTitle(audio);
-    setMediaAction("play", () => { if (!playing && !preparing) void togglePlayback(true); });
+    setMediaAction("play", () => {
+      if (playing || preparing) return;
+      mediaResumeAt = performance.now();
+      void togglePlayback(true);
+    });
     setMediaAction("pause", pauseFromTransport);
     setMediaAction("stop", stop);
     setMediaAction("seekto", ({ seekTime }) => { if (seekTime !== undefined) seekTransport(seekTime); });
@@ -1175,7 +1189,8 @@
     });
     audio.addEventListener("pause", () => {
       if (transport?.audio !== audio || !audio.paused) return;
-      if (playing && !audio.ended) pauseFromTransport();
+      // In native-mix mode Android may suspend the silent element independently.
+      if (playing && !preparing && !audio.ended && (!listening || listening.audio.paused)) pauseAfterMediaInterruption();
       updateMediaPosition();
     });
     audio.addEventListener("ended", () => {
@@ -1193,12 +1208,17 @@
         reconcilePlaybackMode();
         if (!wantsBackground() && renderer && !backgroundListening) warmBackgroundMix(renderer);
       }
-      if (backgroundListening && renderer && listening) enforceBackgroundLoop(renderer, listening.audio);
-      else if (document.hidden && renderer && playing && !audio.seeking &&
-          Math.abs(audio.currentTime - scorePosition(renderer)) > .5 && performance.now() - lastTransportCorrection > 1500) {
-        // Native playback can advance while a background tab's synth is briefly suspended.
-        lastTransportCorrection = performance.now();
-        applyTransportPosition(audio.currentTime);
+      if (!renderer || !playing || audio.seeking) return;
+      if (backgroundListening && listening) {
+        enforceBackgroundLoop(renderer, listening.audio);
+        const { audio: mixAudio, start } = listening;
+        if (!mixAudio.paused && !mixAudio.seeking) {
+          const rate = speed * nativeTempo.update(now / 1000, audio.currentTime - start - mixAudio.currentTime);
+          if (mixAudio.playbackRate !== rate) mixAudio.playbackRate = rate;
+        }
+      } else {
+        const rate = speed * silentTempo.update(now / 1000, renderer.timePosition * speed / 1000 - audio.currentTime);
+        if (audio.playbackRate !== rate) audio.playbackRate = rate;
       }
     });
     setAudioSessionType("playback");
@@ -1209,6 +1229,9 @@
     if (!transport) return;
     const { audio, duration } = transport;
     const target = Math.max(0, Math.min(duration, seconds));
+    if (pausedByCommand) pausedScorePosition = target;
+    nativeTempo.reset();
+    silentTempo.reset();
     if (Math.abs(audio.currentTime - target) < .02) return;
     transportSeek = target;
     audio.currentTime = target;
@@ -1233,6 +1256,7 @@
     const clock = ensureTransport(api);
     if (!clock || !clock.audio.paused || pausedByCommand) return;
     positionTransport(position);
+    clock.audio.playbackRate = speed;
     void clock.audio.play().catch(() => undefined);
   }
 
@@ -1242,6 +1266,12 @@
   }
 
   function pauseFromTransport() {
+    if (!pausedByCommand && renderer) {
+      const audiblePosition = scorePosition(renderer);
+      const clockPosition = transport?.audio.currentTime ?? 0;
+      pausedScorePosition = audiblePosition > .08 ? audiblePosition : clockPosition;
+    }
+    resumeOnForeground = false;
     pausedByCommand = true;
     playing = false;
     playAttempt++;
@@ -1253,7 +1283,17 @@
     renderer?.pause();
     engine?.stop();
     pauseTransport();
+    if (pausedScorePosition !== undefined) {
+      positionTransport(pausedScorePosition);
+      current = pausedScorePosition;
+    }
     updateMediaPosition();
+  }
+
+  function pauseAfterMediaInterruption() {
+    const retry = !pausedByCommand && wantsBackground() && performance.now() - mediaResumeAt < 3000;
+    pauseFromTransport();
+    resumeOnForeground = retry;
   }
 
   function clearTransport() {
@@ -1307,8 +1347,16 @@
 
   function playbackVisibilityChanged() {
     watchListeningPosition();
-    if (transport && !transport.audio.paused && renderer && !listening &&
-        Math.abs(transport.audio.currentTime - scorePosition(renderer)) > .45) {
+    const now = performance.now();
+    if (!wantsBackground() && resumeOnForeground && !playing && !preparing) {
+      resumeOnForeground = false;
+      reconcilePlaybackMode();
+      void togglePlayback(true);
+      return;
+    }
+    if (!wantsBackground() && transport && !transport.audio.paused && renderer && !listening &&
+        now - lastTransportCorrection > 3000 && Math.abs(transport.audio.currentTime - scorePosition(renderer)) > .45) {
+      lastTransportCorrection = now;
       applyTransportPosition(transport.audio.currentTime);
     }
     reconcilePlaybackMode();
@@ -1488,7 +1536,7 @@
         };
         audio.addEventListener("playing", updateState);
         audio.addEventListener("pause", () => {
-          if (listening?.audio === audio && playing && !audio.ended) pauseFromTransport();
+          if (listening?.audio === audio && playing && audio.paused && !audio.ended) pauseAfterMediaInterruption();
           updateState();
         });
         audio.addEventListener("ended", () => {
@@ -1543,6 +1591,7 @@
         api.playbackRange = null;
       }
       listening = next;
+      nativeTempo.reset();
       candidate = undefined;
       setScoreMediaTitle(audio);
       if (handoff) {
@@ -1556,6 +1605,7 @@
       if (!handoff && !wantsBackground()) queueMicrotask(reconcilePlaybackMode);
     } catch (error) {
       if (attempt !== playAttempt || controller?.signal.aborted || handoff) return;
+      if (wantsBackground() && performance.now() - mediaResumeAt < 8000) resumeOnForeground = true;
       audioError = error instanceof DOMException && error.name === "NotAllowedError"
         ? "Press Play again to start the background mix."
         : error instanceof Error ? error.message : "Background audio could not start.";
@@ -1693,9 +1743,13 @@
       pauseFromTransport();
       return;
     }
+    const resumeAt = pausedScorePosition;
+    pausedScorePosition = undefined;
+    resumeOnForeground = false;
     if (backgroundListening) {
       pausedByCommand = false;
-      await playListening(api, scorePosition(api));
+      await playListening(api, resumeAt ?? scorePosition(api));
+      if (!playing && !pausedByCommand && resumeAt !== undefined) pausedScorePosition = resumeAt;
       return;
     }
     pausedByCommand = false;
@@ -1703,6 +1757,7 @@
     preparing = true;
     const attempt = ++playAttempt;
     const active = engine;
+    if (resumeAt !== undefined && !reachedEnd) api.timePosition = resumeAt * 1000 / speed;
     if (reachedEnd) {
       reachedEnd = false;
       api.timePosition = secondsAtTick(api, api.playbackRange?.startTick ?? 0) * 1000 / speed;
@@ -1753,6 +1808,8 @@
   }
 
   function stop() {
+    resumeOnForeground = false;
+    pausedScorePosition = 0;
     pausedByCommand = true;
     pendingMixStart?.abort();
     cancelCountIn();
@@ -1782,7 +1839,11 @@
       positionTransport(position);
       seekListening(position);
     }
-    else api.tickPosition = visibleLoopRange?.startTick ?? api.playbackRange?.startTick ?? 0;
+    else {
+      const target = visibleLoopRange?.startTick ?? api.playbackRange?.startTick ?? 0;
+      positionTransport(secondsAtTick(api, target));
+      api.tickPosition = target;
+    }
   }
 
   function setSpeed(value: number) {
@@ -2372,6 +2433,7 @@
     api.isLooping = true;
     loop = true;
     if (keepPosition && playhead > firstPass.startTick) api.tickPosition = playhead;
+    if (!keepPosition) positionTransport(secondsAtTick(api, range.startTick));
     refreshListeningRange(api, keepPosition ? position : secondsAtTick(api, range.startTick));
   }
 
@@ -3821,6 +3883,8 @@
         </section>
         {#if data.canAdmin}<button type="button" on:click={() => goto("/admin")}>Admin panel <ShortcutBadge binding={shortcutFor("admin", overrides)} /></button>{/if}
         {#if settingsError}<p class="feedback" role="alert">{settingsError}</p>{/if}
+        <p class="muted"><a href="https://github.com/MEdrum/Sheetplayer" target="_blank" rel="noopener noreferrer">Star Sheetplayer on GitHub</a></p>
+        <p class="muted">Sheetplayer by MEdrum and contributors · <a href="https://github.com/MEdrum/Sheetplayer#testing-and-licenses" target="_blank" rel="noopener noreferrer">Credits and licenses</a></p>
         <p class="muted settings-revision">Revision {__SHEETPLAYER_REVISION__}</p>
       </section>
     {#if !settingsOpen && settingsError}
