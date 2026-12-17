@@ -1,4 +1,4 @@
-import { DriftTempo, RecordingSync, recordingFadeSeconds } from "./recording-sync";
+import { RecordingSync, recordingFadeSeconds } from "./recording-sync";
 
 import type { PlaybackMix } from "./dynamics";
 
@@ -13,7 +13,6 @@ interface Stem {
   samples: Float32Array<ArrayBuffer>;
   loudness: number;
   sync: RecordingSync;
-  tempo: DriftTempo;
   level: number;
   starting: boolean;
 }
@@ -100,7 +99,7 @@ export class RecordedVoiceEngine {
     source.connect(meter).connect(gain).connect(this.mixOutput?.input ?? context.destination);
     const stem: Stem = {
       abort: new AbortController(), media, url, advance: NaN, source, gain, meter, samples: new Float32Array(meter.fftSize), loudness: 0.2, level: 0,
-      sync: new RecordingSync(), tempo: new DriftTempo(), starting: false
+      sync: new RecordingSync(), starting: false
     };
     this.tracks.set(voice, stem);
     media.addEventListener("error", () => {
@@ -200,19 +199,14 @@ export class RecordedVoiceEngine {
       if (!(levels[voice] > 0) || target < 0 || target >= media.duration) {
         if (!media.paused) media.pause();
         stem.sync.reset();
-        stem.tempo.reset();
         continue;
       }
       if (media.readyState === 0) continue;
       stem.advance = combinedAdvance;
-      const error = target - media.currentTime;
-      const jump = forced || advanceChanged || (media.paused && !stem.sync.quiet && !stem.starting);
-      const ready = !media.seeking && media.readyState >= 3;
-      const audible = !media.paused && stem.level > 0;
-      const action = stem.sync.update(now, error, ready, audible, jump);
-      const rate = speed * (jump || stem.sync.quiet || !ready || !audible
-        ? stem.tempo.reset(now) : stem.tempo.update(now, error));
-      if (media.playbackRate !== rate) media.playbackRate = rate;
+      // Changing playbackRate repeatedly resets some browsers' pitch stretchers.
+      if (media.playbackRate !== speed) media.playbackRate = speed;
+      const action = stem.sync.update(now, target - media.currentTime, !media.seeking && media.readyState >= 3,
+        !media.paused && stem.level > 0, forced || advanceChanged || (media.paused && !stem.sync.quiet && !stem.starting));
       if (action === "fade") {
         const gain = stem.gain.gain;
         gain.cancelScheduledValues(now);
@@ -260,7 +254,6 @@ export class RecordedVoiceEngine {
       stem.gain.gain.value = 0;
       stem.level = 0;
       stem.sync.reset();
-      stem.tempo.reset();
     }
   }
 

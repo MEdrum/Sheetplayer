@@ -14,7 +14,6 @@
   import { alignmentNotes } from "$lib/client/alignment-score";
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
-  import { DriftTempo } from "$lib/client/recording-sync";
   import { silentTrack } from "$lib/client/silent-transport";
   import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
@@ -151,12 +150,11 @@
   let pendingMixStart: AbortController | undefined;
   type NativeMix = { audio: HTMLAudioElement; url: string };
   let warmedMix: { key: string; abort: AbortController; wave: Promise<Blob>; preloaded?: NativeMix } | undefined;
-  let lastTransportCorrection = 0;
+  let failedPlaybackMode: boolean | undefined;
   let pausedScorePosition: number | undefined;
   let resumeOnForeground = false;
   let mediaResumeAt = -Infinity;
   let pendingNativePosition: number | undefined;
-  const silentTempo = new DriftTempo();
   let listeningAbort: AbortController | undefined;
   let listening: { audio: HTMLAudioElement; key: string; url: string; start: number } | undefined;
   let listeningFrame = 0;
@@ -1053,7 +1051,7 @@
     return api.timePosition * speed / 1000;
   }
 
-  function syncListeningPosition() {
+  function syncListeningPosition(seek = false) {
     if (!listening || !renderer || document.hidden) return;
     if (listening.audio.ended && !loop) {
       reachedEnd = true;
@@ -1061,14 +1059,22 @@
       current = duration;
     } else {
       reachedEnd = false;
-      renderer.timePosition = scorePosition(renderer) * 1000 / speed;
+      const position = scorePosition(renderer);
+      current = Math.floor(position * 10) / 10;
+      // Keep the notation near the audible measure without re-seeking the synth every frame.
+      if (returningToLive || renderer.playerState === 1) return;
+      const bar = barAtTick(renderer, renderer.tickPosition);
+      if (seek || (bar && (position < secondsAtTick(renderer, bar.start) - .05 ||
+          position >= secondsAtTick(renderer, bar.end) + .05))) {
+        renderer.timePosition = position * 1000 / speed;
+      }
     }
   }
 
   function watchListeningPosition() {
     cancelAnimationFrame(listeningFrame);
     if (document.hidden || !listening) return;
-    syncListeningPosition();
+    syncListeningPosition(true);
     if (listening.audio.paused) return;
     const update = (now: number) => {
       if (!listening || listening.audio.paused || document.hidden) return;
@@ -1100,7 +1106,7 @@
     const offset = Math.max(0, Math.min(end, seconds - start));
     if (Math.abs(audio.currentTime - offset) > 0.001) audio.currentTime = offset;
     lastFollowMeasure = -1;
-    syncListeningPosition();
+    syncListeningPosition(true);
     return true;
   }
 
@@ -1137,7 +1143,7 @@
     const audio = listening?.audio ?? transport.audio;
     navigator.mediaSession.playbackState = pausedByCommand || audio.paused ? "paused" : "playing";
     navigator.mediaSession.setPositionState?.({
-      duration, playbackRate: audio.playbackRate, position: Math.min(duration, (listening?.start ?? 0) + audio.currentTime)
+      duration, playbackRate: audio.playbackRate, position: Math.min(duration, Math.max(0, renderer ? scorePosition(renderer) : audio.currentTime))
     });
   }
 
@@ -1208,9 +1214,6 @@
         reconcilePlaybackMode();
         if (!wantsBackground() && renderer && !backgroundListening) warmBackgroundMix(renderer);
       }
-      if (!renderer || !playing || audio.seeking || listening) return;
-      const rate = speed * silentTempo.update(now / 1000, renderer.timePosition * speed / 1000 - audio.currentTime);
-      if (audio.playbackRate !== rate) audio.playbackRate = rate;
     });
     setAudioSessionType("playback");
     return transport;
@@ -1221,7 +1224,6 @@
     const { audio, duration } = transport;
     const target = Math.max(0, Math.min(duration, seconds));
     if (pausedByCommand) pausedScorePosition = target;
-    silentTempo.reset();
     if (Math.abs(audio.currentTime - target) < .02) return;
     transportSeek = target;
     audio.currentTime = target;
@@ -1312,12 +1314,15 @@
 
   function setBackgroundListening(enabled: boolean) {
     preferBackground = enabled;
+    failedPlaybackMode = undefined;
     localStorage.setItem("sheetplayer-background-listening", enabled ? "on" : "off");
     reconcilePlaybackMode();
   }
 
   function reconcilePlaybackMode() {
     const desired = wantsBackground();
+    if (failedPlaybackMode !== desired) failedPlaybackMode = undefined;
+    if (failedPlaybackMode === desired) return;
     const api = renderer;
     if (desired === backgroundListening) {
       if (!desired) listeningAbort?.abort();
@@ -1337,8 +1342,8 @@
   }
 
   function playbackVisibilityChanged() {
+    failedPlaybackMode = undefined;
     watchListeningPosition();
-    const now = performance.now();
     // A native startup can be throttled while hidden. Resume live from the requested position on return.
     if (!wantsBackground() && preparing && backgroundListening && pendingNativePosition !== undefined) {
       const position = playing && renderer ? scorePosition(renderer) : pendingNativePosition;
@@ -1353,11 +1358,6 @@
       reconcilePlaybackMode();
       void togglePlayback(true);
       return;
-    }
-    if (!wantsBackground() && transport && !transport.audio.paused && renderer && !listening &&
-        now - lastTransportCorrection > 3000 && Math.abs(transport.audio.currentTime - scorePosition(renderer)) > .45) {
-      lastTransportCorrection = now;
-      applyTransportPosition(transport.audio.currentTime);
     }
     reconcilePlaybackMode();
   }
@@ -1378,7 +1378,10 @@
       api.masterVolume = 0;
       api.player?.output.activate();
       api.timePosition = currentTransport() * 1000 / speed;
-      if (!await startLiveForHandoff(api, attempt)) return;
+      if (!await startLiveForHandoff(api, attempt)) {
+        if (attempt === playAttempt && !wantsBackground()) failedPlaybackMode = false;
+        return;
+      }
       if (attempt !== playAttempt || api !== renderer || previous !== listening || wantsBackground() || !playing) {
         if (api === renderer && backgroundListening) api.pause();
         return;
@@ -1392,7 +1395,9 @@
       applyMix();
       active?.synchronize(position, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
       activateClick();
-    } catch { /* Keep the native mix playing if live playback cannot resume. */ }
+    } catch {
+      if (attempt === playAttempt && !wantsBackground()) failedPlaybackMode = false;
+    }
     finally { returningToLive = false; }
   }
 
@@ -1522,29 +1527,42 @@
     }).catch(() => { if (warmedMix?.abort === abort) warmedMix = undefined; });
   }
 
+  async function waitForListeningMix(render: Promise<Blob>, signal: AbortSignal) {
+    signal.throwIfAborted();
+    let cancel: () => void = () => {};
+    try {
+      const canceled = new Promise<never>((_, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener("abort", cancel, { once: true });
+      });
+      return await Promise.race([render, canceled]);
+    } finally { signal.removeEventListener("abort", cancel); }
+  }
+
   async function playListening(api: AlphaTabApi, position: number, handoff = false) {
+    if (api !== renderer) return;
     const attempt = ++playAttempt;
     if (!handoff) { preparing = true; pendingNativePosition = position; }
-    audioError = "";
-    if (attempt !== playAttempt || api !== renderer) return;
-    if (!handoff && pendingSharedTiming) applySharedTiming(pendingSharedTiming);
-    else applyMix();
-    const { fullScoreMix, exportRange, start, end, mix, leadIn, key } = listeningPlan(api);
     audioError = "";
     let candidate: typeof listening;
     let startPlayback: AbortController | undefined;
     let controller: AbortController | undefined;
     try {
+      if (!handoff && pendingSharedTiming) applySharedTiming(pendingSharedTiming);
+      else applyMix();
+      const { fullScoreMix, exportRange, start, end, mix, leadIn, key } = listeningPlan(api);
       if (listening?.key !== key) {
         clearListening(handoff);
         controller = new AbortController();
         listeningAbort = controller;
         const prepared = warmedMix?.key === key ? warmedMix : undefined;
         if (!prepared) setScoreInstruments();
-        const wave = prepared ? await prepared.wave : await loadNotationEngine().then((alphaTab) => {
-          controller?.signal.throwIfAborted();
-          return renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, controller!.signal);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]);
+        const render = prepared?.wave ?? loadNotationEngine().then((alphaTab) => {
+          signal.throwIfAborted();
+          return renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, signal);
         });
+        const wave = await waitForListeningMix(render, signal);
         if (attempt !== playAttempt || controller.signal.aborted || (handoff && (!playing || !wantsBackground()))) return;
         const { audio, url } = prepared?.preloaded ?? createNativeMix(wave);
         if (prepared) prepared.preloaded = undefined;
@@ -1591,7 +1609,7 @@
         audio.addEventListener("seeked", () => {
           if (listening?.audio !== audio) return;
           if (audio.loop && audio.currentTime < .15) positionTransport(start + audio.currentTime);
-          syncListeningPosition();
+          syncListeningPosition(true);
         });
         audio.addEventListener("error", () => {
           if (listening?.audio !== audio) return;
@@ -1603,7 +1621,7 @@
       const next = candidate ?? listening;
       if (!next) return;
       const audio = next.audio;
-      if (handoff) position = transport && !transport.audio.paused ? transport.audio.currentTime : scorePosition(api);
+      if (handoff) position = scorePosition(api);
       const target = position >= end ? start : Math.max(start, position);
       if (!handoff) positionTransport(target);
       audio.playbackRate = speed;
@@ -1612,10 +1630,6 @@
       startPlayback = pendingMixStart = new AbortController();
       await startNativeMix(audio, startPlayback.signal);
       if (attempt !== playAttempt || (handoff && (!playing || !wantsBackground() || controller?.signal.aborted))) return;
-      if (handoff && transport && !transport.audio.paused) {
-        const now = transport.audio.currentTime - start;
-        if (now >= 0 && start + now < end && Math.abs(audio.currentTime - now) > .12) audio.currentTime = now;
-      }
       if (fullScoreMix && api.playbackRange) {
         manualLoopPlayback = true;
         manualLoopFirstPassEndTick = null;
@@ -1640,7 +1654,8 @@
       watchListeningPosition();
       if (!handoff && !wantsBackground()) queueMicrotask(reconcilePlaybackMode);
     } catch (error) {
-      if (attempt !== playAttempt || controller?.signal.aborted || handoff) return;
+      if (attempt !== playAttempt || controller?.signal.aborted) return;
+      if (handoff) { failedPlaybackMode = true; return; }
       if (wantsBackground() && performance.now() - mediaResumeAt < 8000) resumeOnForeground = true;
       audioError = error instanceof DOMException && error.name === "NotAllowedError"
         ? "Press Play again to start the background mix."
@@ -1768,6 +1783,7 @@
   async function togglePlayback(resuming = false) {
     const api = renderer;
     if (!api || !ready) return;
+    failedPlaybackMode = undefined;
     if (countInPending) {
       cancelCountIn();
       playAttempt++;
@@ -1779,9 +1795,11 @@
       pauseFromTransport();
       return;
     }
-    const resumeAt = pausedScorePosition;
+    const shouldReturnLive = backgroundListening && !wantsBackground();
+    const resumeAt = pausedScorePosition ?? (shouldReturnLive ? scorePosition(api) : undefined);
     pausedScorePosition = undefined;
     resumeOnForeground = false;
+    if (shouldReturnLive) reconcilePlaybackMode();
     if (backgroundListening) {
       pausedByCommand = false;
       await playListening(api, resumeAt ?? scorePosition(api));
