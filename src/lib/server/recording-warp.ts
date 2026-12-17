@@ -8,8 +8,7 @@ import { Worker } from "node:worker_threads";
 import { error } from "@sveltejs/kit";
 import { env } from "$env/dynamic/private";
 import workerSource from "virtual:recording-timing-worker";
-import { alignmentRate } from "../client/alignment-features";
-import { warpScoreSeconds, warpSearchSeconds, type WarpComparison, type WarpPoint } from "../client/alignment-warp";
+import type { WarpComparison, WarpPoint } from "../client/alignment-warp";
 import type { AlignmentResult } from "../client/alignment-match";
 import type { RecordingAlignment, RecordingVersion } from "../score-timing";
 import type { Score } from "../types";
@@ -24,44 +23,43 @@ const execute = promisify(execFile);
 const running = new Map<string, Promise<void>>();
 const attempts = new Map<string, number>();
 let queue = Promise.resolve();
-const algorithm = 2; // Bump when offset, speed, or warp analysis changes.
+const algorithm = 3; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
 const renderRate = 48000;
 const pcmFormat = ["-f", "f32le", "-ar", String(renderRate), "-ac", "2"];
 const ffmpeg = ["-v", "error", "-nostdin", "-threads", "1", "-filter_threads", "1"];
 
-async function fit(path: string, xml: string, score: Score, name: string) {
-  const maxSeconds = warpScoreSeconds + warpSearchSeconds;
-  const { stdout } = await execute(binary(), [
-    "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", allowedFormats,
-    "-threads", "1", "-i", path, "-map", "0:a:0", "-ac", "2", "-ar", String(alignmentRate),
-    "-t", String(maxSeconds), "-f", "f32le", "pipe:1"
-  ], { encoding: "buffer", timeout: 25000, maxBuffer: maxSeconds * alignmentRate * 8 + 65536 });
-  const channels = [new Float32Array(stdout.length / 8), new Float32Array(stdout.length / 8)];
-  for (let i = 0; i < channels[0].length; i++) {
-    channels[0][i] = stdout.readFloatLE(i * 8);
-    channels[1][i] = stdout.readFloatLE(i * 8 + 4);
-  }
+async function fit(path: string, directory: string, xml: string, score: Score, name: string) {
   const worker = new Worker(workerSource, {
     eval: true,
     workerData: {
-      xml, name, channels, groups: voiceGroupOptions(accessStore().getVoiceGroupConfig()),
+      path, pcmPath: join(directory, "analysis.pcm"), ffmpeg: binary(), allowedFormats, xml, name,
+      groups: voiceGroupOptions(accessStore().getVoiceGroupConfig()),
       assignments: score.format === "midi" ? accessStore().getMidiVoices(score.id)?.assignments ?? {} : null
-    },
-    transferList: channels.map(({ buffer }) => buffer)
+    }
   });
-  const timer = setTimeout(() => void worker.terminate(), 45000);
+  const expire = () => void worker.terminate();
+  let timer = setTimeout(expire, 45000);
   try {
     return await new Promise<{ timing: AlignmentResult | null; gain: number; comparison: WarpComparison | null }>((resolve, reject) => {
       worker.once("error", reject);
-      worker.once("message", resolve);
+      worker.on("message", (message) => {
+        if (typeof message.seconds === "number") {
+          clearTimeout(timer);
+          timer = setTimeout(expire, 45000 + message.seconds * 1000);
+        } else resolve(message);
+      });
       worker.once("exit", () => reject(new Error("Time-warp analysis did not finish.")));
     });
   } finally {
     clearTimeout(timer);
-    void worker.terminate();
+    await worker.terminate();
   }
+}
+
+function renderingTimeout(seconds: number) {
+  return 30000 + Math.ceil(seconds * 200);
 }
 
 async function renderMappedAudio(input: string, output: string, directory: string, map: WarpPoint[]) {
@@ -77,7 +75,7 @@ async function renderMappedAudio(input: string, output: string, directory: strin
     await execute(binary(), [
       ...sourceArgs, "-af", `atempo=${(end - first) / duration},apad,atrim=duration=${duration}`,
       "-ar", String(renderRate), "-ac", "2", ...encode
-    ], { timeout: 30000 });
+    ], { timeout: renderingTimeout(Math.max(duration, end - first)) });
     return;
   }
   // Avoid starting a new stretcher when consecutive anchors are effectively collinear.
@@ -94,7 +92,7 @@ async function renderMappedAudio(input: string, output: string, directory: strin
   segments.push(map.at(-1)!);
   await execute(binary(), [
     ...sourceArgs, "-t", String(end - first), ...pcmFormat, pcm
-  ], { timeout: 30000 });
+  ], { timeout: renderingTimeout(end - first) });
   const source = await open(pcm, "r");
   try {
     const destination = await open(warped, "wx", 0o600);
@@ -126,7 +124,7 @@ async function renderMappedAudio(input: string, output: string, directory: strin
   }
   await execute(binary(), [
     ...ffmpeg, ...pcmFormat, "-i", warped, ...encode
-  ], { timeout: 30000 });
+  ], { timeout: renderingTimeout(map.at(-1)!.score) });
 }
 
 function processSegment(input: Buffer, filter: string, size: number) {
@@ -199,7 +197,7 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource): 
       const input = join(directory, "recording");
       await writeFile(input, bytes, { mode: 0o600 });
       if (!saved) {
-        const { timing, comparison, gain } = await fit(input, xml, score, source.name);
+        const { timing, comparison, gain } = await fit(input, directory, xml, score, source.name);
         saved = {
           offsetMs: timing?.offsetMs !== null && timing?.offsetMs !== undefined && Math.abs(timing.offsetMs) <= 10250
             ? timing.offsetMs : null,

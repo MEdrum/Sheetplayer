@@ -1,6 +1,6 @@
 import { alignmentFrameMs, type PitchFeatures } from "./alignment-features";
 
-export const warpScoreSeconds = 260;
+export const warpMaxRate = 1.55;
 export const warpSearchSeconds = 25;
 const frameSeconds = .1;
 const hop = Math.round(frameSeconds * 1000 / alignmentFrameMs);
@@ -53,11 +53,11 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
   if (!allowProcessed) return result;
   let speed = { offset: 0, rate: 1, match: -1 };
   function trySpeed(offset: number, rate: number) {
-    if (offset < 0 || offset > 250 || rate < .65 || rate > 1.55 || offset + rate * n > m) return;
+    if (offset < 0 || offset > 250 || rate < .65 || rate > warpMaxRate || offset + rate * n > m) return;
     const match = evaluate((frame) => Math.round(offset + rate * frame), false, 4);
     if (match > speed.match) speed = { offset, rate, match };
   }
-  for (let rate = .65; rate <= 1.551; rate += .025) {
+  for (let rate = .65; rate <= warpMaxRate + .001; rate += .025) {
     for (let offset = 0; offset <= 250; offset += 8) trySpeed(offset, rate);
   }
   if (speed.match >= 0) {
@@ -82,7 +82,7 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
     const knots = smoothWarpPath(path, end);
     const safeRates = knots[0].y >= 0 && knots.slice(1).every(({ x, y }, index) => {
       const rate = (y - knots[index].y) / (x - knots[index].x);
-      return rate >= .65 && rate <= 1.55;
+      return rate >= .65 && rate <= warpMaxRate;
     });
 
     let segment = 0;

@@ -72,7 +72,7 @@ Set `NEXTCLOUD_AUDIO_MAP` to a JSON object when discovery needs an override. The
 }
 ```
 
-Only listed files within the configured WebDAV tree are accepted. Use exports made from the same score revision. Sheetplayer automatically estimates an offset and prepares pitch-preserving speed or warp versions when they improve the fit. **Score audio** shows the pitch-match scores and lets you switch between cached versions. Clear a manual adjustment with **Use detected offset**. Time warp starts from the estimated overall speed and searches nearby for local tempo changes. Speed correction and time warp currently support scores up to 4 minutes 20 seconds.
+Only listed files within the configured WebDAV tree are accepted. Use exports made from the same score revision. Sheetplayer automatically estimates an offset and prepares pitch-preserving speed or warp versions when they improve the fit. **Score audio** shows the pitch-match scores and lets you switch between cached versions. Clear a manual adjustment with **Use detected offset**. Time warp starts from the estimated overall speed and searches nearby for local tempo changes.
 
 Use **+** in the voice mixer to play a full choir recording or another take alongside the score. The source menu lists recordings available in the mixer. Each added recording has its own fader and can be removed with **×**. Added recordings follow the same playback speed, seek position, and loops as the score. They are silent while the score is transposed.
 
