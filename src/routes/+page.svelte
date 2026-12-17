@@ -147,8 +147,9 @@
   let mobileWindowBlurred = false;
   let pageLeaving = false;
   let lastBackgroundCheck = -Infinity;
-  let pendingMixAudio: HTMLAudioElement | undefined;
-  let warmedMix: { key: string; abort: AbortController; wave: Promise<Blob> } | undefined;
+  let pendingMixStart: AbortController | undefined;
+  type NativeMix = { audio: HTMLAudioElement; url: string };
+  let warmedMix: { key: string; abort: AbortController; wave: Promise<Blob>; preloaded?: NativeMix } | undefined;
   let lastTransportCorrection = 0;
   let listeningAbort: AbortController | undefined;
   let listening: { audio: HTMLAudioElement; key: string; url: string; start: number } | undefined;
@@ -1097,8 +1098,8 @@
   function clearListening(preservePlayback = false) {
     listeningAbort?.abort();
     listeningAbort = undefined;
-    pendingMixAudio?.pause();
-    pendingMixAudio = undefined;
+    pendingMixStart?.abort();
+    pendingMixStart = undefined;
     if (!listening) return;
     const { audio, url } = listening;
     listening = undefined;
@@ -1188,6 +1189,7 @@
       const now = performance.now();
       if (playing && now - lastBackgroundCheck > 1500) {
         lastBackgroundCheck = now;
+        if (isMobilePlayback()) mobileWindowBlurred = !document.hasFocus();
         reconcilePlaybackMode();
         if (!wantsBackground() && renderer && !backgroundListening) warmBackgroundMix(renderer);
       }
@@ -1246,7 +1248,7 @@
     cancelCountIn();
     preparing = false;
     listeningAbort?.abort();
-    pendingMixAudio?.pause();
+    pendingMixStart?.abort();
     listening?.audio.pause();
     renderer?.pause();
     engine?.stop();
@@ -1338,8 +1340,12 @@
     finally { returningToLive = false; }
   }
 
+  function isMobilePlayback() {
+    return matchMedia("(pointer: coarse)").matches || /Android/i.test(navigator.userAgent);
+  }
+
   function backgroundWindowBlur() {
-    if (!matchMedia("(pointer: coarse)").matches && !/Android/i.test(navigator.userAgent)) return;
+    if (!isMobilePlayback()) return;
     mobileWindowBlurred = true;
     playbackVisibilityChanged();
   }
@@ -1383,9 +1389,45 @@
     return { fullScoreMix, exportRange, start, end, mix, leadIn, key };
   }
 
+  function createNativeMix(wave: Blob): NativeMix {
+    const url = URL.createObjectURL(wave);
+    const audio = new Audio(url);
+    audio.preload = "auto";
+    return { audio, url };
+  }
+
+  function disposeNativeMix({ audio, url }: NativeMix) {
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    URL.revokeObjectURL(url);
+  }
+
   function discardWarmedMix() {
     warmedMix?.abort.abort();
+    if (warmedMix?.preloaded) disposeNativeMix(warmedMix.preloaded);
     warmedMix = undefined;
+  }
+
+  function startNativeMix(audio: HTMLAudioElement, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+      const canceled = () => { audio.pause(); finish(signal.reason); };
+      const started = () => finish();
+      const timeout = setTimeout(() => {
+        audio.pause();
+        finish(new Error("Background audio did not start."));
+      }, 6000);
+      function finish(error?: unknown) {
+        clearTimeout(timeout);
+        audio.removeEventListener("playing", started);
+        signal.removeEventListener("abort", canceled);
+        if (error) reject(error);
+        else resolve();
+      }
+      audio.addEventListener("playing", started);
+      signal.addEventListener("abort", canceled, { once: true });
+      void audio.play().then(started, finish);
+    });
   }
 
   function warmBackgroundMix(api: AlphaTabApi) {
@@ -1399,7 +1441,12 @@
       return renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, abort.signal);
     });
     warmedMix = { key, abort, wave };
-    void wave.catch(() => { if (warmedMix?.abort === abort) warmedMix = undefined; });
+    void wave.then((blob) => {
+      if (warmedMix?.abort === abort && !abort.signal.aborted) {
+        warmedMix.preloaded = createNativeMix(blob);
+        warmedMix.preloaded.audio.load();
+      }
+    }).catch(() => { if (warmedMix?.abort === abort) warmedMix = undefined; });
   }
 
   async function playListening(api: AlphaTabApi, position: number, handoff = false) {
@@ -1412,7 +1459,7 @@
     const { fullScoreMix, exportRange, start, end, mix, leadIn, key } = listeningPlan(api);
     audioError = "";
     let candidate: typeof listening;
-    let startingAudio: HTMLAudioElement | undefined;
+    let startPlayback: AbortController | undefined;
     let controller: AbortController | undefined;
     try {
       if (listening?.key !== key) {
@@ -1426,8 +1473,8 @@
           return renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, controller!.signal);
         });
         if (attempt !== playAttempt || controller.signal.aborted || (handoff && (!playing || !wantsBackground()))) return;
-        const url = URL.createObjectURL(wave);
-        const audio = new Audio(url);
+        const { audio, url } = prepared?.preloaded ?? createNativeMix(wave);
+        if (prepared) prepared.preloaded = undefined;
         audio.loop = Boolean(exportRange) && !leadIn;
         audio.preservesPitch = true;
         candidate = { audio, key, url, start };
@@ -1439,7 +1486,7 @@
           else pauseTransport();
           watchListeningPosition();
         };
-        audio.addEventListener("play", updateState);
+        audio.addEventListener("playing", updateState);
         audio.addEventListener("pause", () => {
           if (listening?.audio === audio && playing && !audio.ended) pauseFromTransport();
           updateState();
@@ -1481,10 +1528,9 @@
       if (!handoff) positionTransport(target);
       audio.playbackRate = speed;
       if (Math.abs(audio.currentTime - (target - start)) > .02) audio.currentTime = target - start;
-      if (handoff) audio.volume = 0;
       setScoreMediaTitle(audio);
-      startingAudio = pendingMixAudio = audio;
-      await audio.play();
+      startPlayback = pendingMixStart = new AbortController();
+      await startNativeMix(audio, startPlayback.signal);
       if (attempt !== playAttempt || (handoff && (!playing || !wantsBackground() || controller?.signal.aborted))) return;
       if (handoff && transport && !transport.audio.paused) {
         const now = transport.audio.currentTime - start;
@@ -1503,7 +1549,6 @@
         backgroundListening = true;
         api.pause();
         engine?.stop();
-        audio.volume = 1;
       }
       playing = true;
       startTransport(api, target);
@@ -1515,13 +1560,8 @@
         ? "Press Play again to start the background mix."
         : error instanceof Error ? error.message : "Background audio could not start.";
     } finally {
-      if (pendingMixAudio === startingAudio) pendingMixAudio = undefined;
-      if (candidate) {
-        candidate.audio.pause();
-        candidate.audio.removeAttribute("src");
-        candidate.audio.load();
-        URL.revokeObjectURL(candidate.url);
-      }
+      if (pendingMixStart === startPlayback) pendingMixStart = undefined;
+      if (candidate) disposeNativeMix(candidate);
       if (listeningAbort === controller) listeningAbort = undefined;
       if (attempt === playAttempt && !handoff) preparing = false;
     }
@@ -1649,17 +1689,13 @@
       engine?.stop();
       return;
     }
-    if (preparing) return;
-    if (backgroundListening) {
-      if (playing && listening) pauseFromTransport();
-      else {
-        pausedByCommand = false;
-        await playListening(api, scorePosition(api));
-      }
+    if (preparing || playing) {
+      pauseFromTransport();
       return;
     }
-    if (playing) {
-      pauseFromTransport();
+    if (backgroundListening) {
+      pausedByCommand = false;
+      await playListening(api, scorePosition(api));
       return;
     }
     pausedByCommand = false;
@@ -1718,7 +1754,7 @@
 
   function stop() {
     pausedByCommand = true;
-    pendingMixAudio?.pause();
+    pendingMixStart?.abort();
     cancelCountIn();
     reachedEnd = restoreEnd = false;
     playAttempt++;
@@ -4205,7 +4241,7 @@
         <div class="transport">
           <div class="transport-buttons">
             <button type="button" aria-label="Return to start" title={loop ? "Jump to the loop start without changing playback" : "Jump to the score start without changing playback"} disabled={!ready} on:click={restart}>↤ <ShortcutBadge binding={shortcutFor("restart", overrides)} /></button>
-            <button class="icon-button primary" type="button" aria-label={countInPending ? "Pause" : preparing ? "Preparing audio" : playing ? "Pause" : "Play"} title={countInPending ? "Pause" : preparing ? "Preparing audio" : playing ? "Pause" : "Play"} disabled={!ready || (preparing && !countInPending)} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={() => togglePlayback()}><Icon name={countInPending ? "pause" : preparing ? "loading" : playing ? "pause" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
+            <button class="icon-button primary" type="button" aria-label={countInPending || playing ? "Pause" : preparing ? "Cancel playback" : "Play"} title={countInPending || playing ? "Pause" : preparing ? "Cancel playback" : "Play"} disabled={!ready} aria-keyshortcuts={overrides.play && overrides.play !== "Space" ? "Space " + overrides.play : "Space"} on:click={() => togglePlayback()}><Icon name={countInPending || playing ? "pause" : preparing ? "loading" : "play"} /><ShortcutBadge binding="Space" />{#if overrides.play && overrides.play !== "Space"}<ShortcutBadge binding={overrides.play} />{/if}</button>
             <button class="icon-button" type="button" aria-label="Stop" title={loop ? "Stop playback and return to the loop start" : "Stop playback and return to the score start"} disabled={!ready} on:click={stop}><Icon name="stop" /><ShortcutBadge binding={shortcutFor("stop", overrides)} /></button>
             <button class="icon-button" type="button" bind:this={loopToggle} aria-label="Loop" title="Loop controls" disabled={!ready} aria-expanded={loopOpen} aria-pressed={loop} aria-keyshortcuts={shortcutFor("loop", overrides)} on:click={toggleLoopControls}><Icon name="loop" /><ShortcutBadge binding={shortcutFor("loop", overrides)} /></button>
             {#if tracks.length}<button class="icon-button" type="button" bind:this={mixerToggle} aria-label="Voice mixer" title="Voice mixer" aria-controls="voice-mixer-controls" aria-expanded={mixerOpen} aria-keyshortcuts={shortcutFor("mixer", overrides)} on:click={toggleMixerControls}><Icon name="mixer" /><ShortcutBadge binding={shortcutFor("mixer", overrides)} /></button>{/if}

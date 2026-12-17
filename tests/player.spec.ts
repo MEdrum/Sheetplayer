@@ -5,6 +5,7 @@ declare global {
   interface Window {
     backgroundTest: {
       actions: Map<MediaSessionAction, MediaSessionActionHandler>;
+      delayNextMixStart?: boolean;
       clock?: HTMLMediaElement;
       mix?: HTMLMediaElement;
     };
@@ -575,6 +576,7 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await page.addInitScript(() => {
     const media = {
       actions: new Map<MediaSessionAction, MediaSessionActionHandler>(),
+      delayNextMixStart: false,
       clock: undefined as HTMLMediaElement | undefined,
       mix: undefined as HTMLMediaElement | undefined
     };
@@ -586,7 +588,14 @@ test("uses a silent media clock for playback controls and hands off with visibil
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
       if (this.hasAttribute("data-sheetplayer-transport")) media.clock = this;
-      else if (this.src.startsWith("blob:")) media.mix = this;
+      else if (this.src.startsWith("blob:")) {
+        media.mix = this;
+        if (media.delayNextMixStart) {
+          media.delayNextMixStart = false;
+          void play.call(this).catch(() => undefined);
+          return new Promise<void>(() => {});
+        }
+      }
       return play.call(this);
     };
   });
@@ -625,7 +634,7 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await action("play");
   await expect(pause).toBeVisible();
   await page.evaluate(() => { navigator.mediaSession.metadata = null; });
-  if (isMobile) await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  if (isMobile) await page.evaluate(() => { document.hasFocus = () => false; });
   else await visibility(true);
   await expect.poll(async () => (await state()).mixPlaying, { timeout: 12000 }).toBe(true);
   await expect(pause).toBeVisible();
@@ -644,10 +653,15 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await page.evaluate(() => window.backgroundTest.mix!.pause());
   await expect(play).toBeVisible();
   await expect.poll(async () => (await state()).paused).toBe(true);
+  await page.evaluate(() => { window.backgroundTest.delayNextMixStart = true; });
   await action("play");
   await expect.poll(async () => (await state()).mixPlaying).toBe(true);
+  await expect(pause).toBeEnabled();
   await page.evaluate(() => { navigator.mediaSession.metadata = null; });
-  if (isMobile) await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  if (isMobile) await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hasFocus");
+    window.dispatchEvent(new Event("focus"));
+  });
   else await visibility(false);
   await expect.poll(async () => (await state()).mixPlaying).toBe(false);
   await expect.poll(async () => (await state()).title).toBe("Evening Warmup");
@@ -662,7 +676,8 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await background.click();
   await expect.poll(async () => (await state()).mixPlaying).toBe(false);
   await expect(pause).toBeVisible();
-  await action("pause");
+  await expect(pause).toBeEnabled();
+  await pause.click();
   await expect(play).toBeVisible();
   await expect.poll(async () => (await state()).paused).toBe(true);
 });
