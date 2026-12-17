@@ -610,6 +610,7 @@ test("uses a silent media clock for playback controls and hands off with visibil
   const pause = page.getByRole("button", { name: "Pause", exact: true });
   const position = page.getByRole("slider", { name: "Playback position" });
   await expect(play).toBeEnabled({ timeout: 16000 });
+  await expect(page).toHaveTitle("Evening Warmup");
   await page.getByLabel("Speed").selectOption({ label: "50%" });
   await play.click();
   await expect(pause).toBeVisible();
@@ -623,11 +624,13 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await expect(position).toHaveValue("2");
   await action("play");
   await expect(pause).toBeVisible();
+  await page.evaluate(() => { navigator.mediaSession.metadata = null; });
   if (isMobile) await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   else await visibility(true);
   await expect.poll(async () => (await state()).mixPlaying, { timeout: 12000 }).toBe(true);
   await expect(pause).toBeVisible();
   expect((await state()).paused).toBe(false);
+  expect((await state()).title).toBe("Evening Warmup");
   await action("pause");
   await expect(play).toBeVisible();
   await expect.poll(async () => (await state()).mixPlaying).toBe(false);
@@ -643,9 +646,11 @@ test("uses a silent media clock for playback controls and hands off with visibil
   await expect.poll(async () => (await state()).paused).toBe(true);
   await action("play");
   await expect.poll(async () => (await state()).mixPlaying).toBe(true);
+  await page.evaluate(() => { navigator.mediaSession.metadata = null; });
   if (isMobile) await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   else await visibility(false);
   await expect.poll(async () => (await state()).mixPlaying).toBe(false);
+  await expect.poll(async () => (await state()).title).toBe("Evening Warmup");
   await expect(pause).toBeVisible();
 
   const settings = page.getByRole("button", { name: "Settings", exact: true });

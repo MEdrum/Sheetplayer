@@ -1130,6 +1130,19 @@
     });
   }
 
+  function setScoreMediaTitle(audio: HTMLAudioElement) {
+    if (!selected) return;
+    const scoreTitle = title(selected);
+    audio.title = scoreTitle;
+    const session = navigator.mediaSession;
+    if (session && typeof MediaMetadata !== "undefined") {
+      session.metadata = new MediaMetadata({
+        title: scoreTitle,
+        artwork: [{ src: new URL("/icons/icon.svg", location.href).href, sizes: "any", type: "image/svg+xml" }]
+      });
+    }
+  }
+
   function ensureTransport(api: AlphaTabApi) {
     if (transport) return transport;
     const total = secondsAtTick(api, api.endTick);
@@ -1139,12 +1152,7 @@
     audio.dataset.sheetplayerTransport = "";
     audio.playbackRate = speed;
     transport = { audio, url, duration: total };
-    if (navigator.mediaSession && typeof MediaMetadata !== "undefined") {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: selected ? title(selected) : "Sheetplayer", artist: "Sheetplayer",
-        artwork: [{ src: new URL("/icons/icon.svg", location.href).href, sizes: "any", type: "image/svg+xml" }]
-      });
-    }
+    setScoreMediaTitle(audio);
     setMediaAction("play", () => { if (!playing && !preparing) void togglePlayback(true); });
     setMediaAction("pause", pauseFromTransport);
     setMediaAction("stop", stop);
@@ -1160,8 +1168,9 @@
     });
     audio.addEventListener("play", () => {
       if (transport?.audio !== audio || audio.paused) return;
-      updateMediaPosition();
       if (pausedByCommand) audio.pause();
+      else setScoreMediaTitle(audio);
+      updateMediaPosition();
     });
     audio.addEventListener("pause", () => {
       if (transport?.audio !== audio || !audio.paused) return;
@@ -1321,6 +1330,7 @@
       if (!api.play()) return;
       backgroundListening = false;
       clearListening(true);
+      if (transport) setScoreMediaTitle(transport.audio);
       applyMix();
       active?.synchronize(position, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
       activateClick();
@@ -1472,6 +1482,7 @@
       audio.playbackRate = speed;
       if (Math.abs(audio.currentTime - (target - start)) > .02) audio.currentTime = target - start;
       if (handoff) audio.volume = 0;
+      setScoreMediaTitle(audio);
       startingAudio = pendingMixAudio = audio;
       await audio.play();
       if (attempt !== playAttempt || (handoff && (!playing || !wantsBackground() || controller?.signal.aborted))) return;
@@ -1487,6 +1498,7 @@
       }
       listening = next;
       candidate = undefined;
+      setScoreMediaTitle(audio);
       if (handoff) {
         backgroundListening = true;
         api.pause();
@@ -3683,7 +3695,7 @@
 </script>
 
 <svelte:head>
-  <title>Sheetplayer</title>
+  <title>{selected ? title(selected) : "Sheetplayer"}</title>
   <meta name="theme-color" content={themeColors[activeTheme]} />
 </svelte:head>
 
