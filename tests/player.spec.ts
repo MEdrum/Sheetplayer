@@ -1,6 +1,16 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
+declare global {
+  interface Window {
+    backgroundTest: {
+      actions: Map<MediaSessionAction, MediaSessionActionHandler>;
+      clock?: HTMLMediaElement;
+      mix?: HTMLMediaElement;
+    };
+  }
+}
+
 const xml = readFileSync(new URL("./fixtures/warmup.musicxml", import.meta.url), "utf8");
 
 async function catalog(page: Page, stems = false, recordingName?: string) {
@@ -483,7 +493,7 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
   await page.addInitScript(() => {
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
-      if (this.src.startsWith("blob:")) Object.assign(window, { listeningMedia: this });
+      if (this.src.startsWith("blob:") && !this.hasAttribute("data-sheetplayer-transport")) Object.assign(window, { listeningMedia: this });
       return play.call(this);
     };
   });
@@ -555,6 +565,84 @@ test("keeps a native rehearsal mix playing while hidden and restores the score p
   expect((await media())?.src).toBe(before.src);
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect.poll(async () => (await media())?.time).toBe(0);
+});
+
+test("uses a silent media clock for playback controls and hands off with visibility", async ({ page }) => {
+  await catalog(page);
+  await page.route("**/api/scores/warmup/musicxml", (route) => route.fulfill({
+    contentType: "application/xml", body: xml.replace('tempo="120"', 'tempo="60"')
+  }));
+  await page.addInitScript(() => {
+    const media = {
+      actions: new Map<MediaSessionAction, MediaSessionActionHandler>(),
+      clock: undefined as HTMLMediaElement | undefined,
+      mix: undefined as HTMLMediaElement | undefined
+    };
+    Object.assign(window, { backgroundTest: media });
+    if (navigator.mediaSession) navigator.mediaSession.setActionHandler = (action, handler) => {
+      if (handler) media.actions.set(action, handler);
+      else media.actions.delete(action);
+    };
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (this.hasAttribute("data-sheetplayer-transport")) media.clock = this;
+      else if (this.src.startsWith("blob:")) media.mix = this;
+      return play.call(this);
+    };
+  });
+  const state = () => page.evaluate(() => {
+    const { clock, mix } = window.backgroundTest;
+    return { clock: clock?.currentTime, duration: clock?.duration, paused: clock?.paused,
+      mixPlaying: Boolean(mix && !mix.paused), title: navigator.mediaSession?.metadata?.title };
+  });
+  const action = (action: MediaSessionAction, seekTime?: number) => page.evaluate(({ action, seekTime }) => {
+    const handler = window.backgroundTest.actions.get(action);
+    if (!handler) throw new Error("Missing media action " + action);
+    handler({ action, seekTime });
+  }, { action, seekTime });
+  const visibility = (hidden: boolean) => page.evaluate((hidden) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+
+  await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  const position = page.getByRole("slider", { name: "Playback position" });
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.getByLabel("Speed").selectOption({ label: "50%" });
+  await play.click();
+  await expect(pause).toBeVisible();
+  await expect.poll(async () => (await state()).paused).toBe(false);
+  expect((await state()).duration).toBeCloseTo(12);
+  expect((await state()).title).toBe("Evening Warmup");
+
+  await action("pause");
+  await expect(play).toBeVisible();
+  await action("seekto", 2);
+  await expect(position).toHaveValue("2");
+  await action("play");
+  await expect(pause).toBeVisible();
+  await visibility(true);
+  await expect.poll(async () => (await state()).mixPlaying, { timeout: 12000 }).toBe(true);
+  await expect(pause).toBeVisible();
+  expect((await state()).paused).toBe(false);
+  await visibility(false);
+  await expect.poll(async () => (await state()).mixPlaying).toBe(false);
+  await expect(pause).toBeVisible();
+
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await settings.click();
+  const background = page.getByRole("button", { name: "Background listening", exact: true });
+  await expect(background).toHaveAttribute("aria-pressed", "false");
+  await background.click();
+  await expect.poll(async () => (await state()).mixPlaying, { timeout: 12000 }).toBe(true);
+  await background.click();
+  await expect.poll(async () => (await state()).mixPlaying).toBe(false);
+  await expect(pause).toBeVisible();
+  await action("pause");
+  await expect(play).toBeVisible();
+  await expect.poll(async () => (await state()).paused).toBe(true);
 });
 
 test("auditions notes and starting pitches with synthesis and dims silenced staves", async ({ page }, testInfo) => {

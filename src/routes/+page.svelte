@@ -14,6 +14,7 @@
   import { alignmentNotes } from "$lib/client/alignment-score";
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
+  import { silentTrack } from "$lib/client/silent-transport";
   import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
@@ -138,6 +139,12 @@
   let preparing = false;
   let playAttempt = 0;
   let backgroundListening = false;
+  let preferBackground = false;
+  let returningToLive = false;
+  let transport: { audio: HTMLAudioElement; url: string; duration: number } | undefined;
+  let transportSeek: number | undefined;
+  let transportPauseRequested = false;
+  let lastTransportCorrection = 0;
   let listeningAbort: AbortController | undefined;
   let listening: { audio: HTMLAudioElement; key: string; url: string; start: number } | undefined;
   let listeningFrame = 0;
@@ -613,6 +620,7 @@
     revealScrub = false;
     playAttempt++;
     clearListening();
+    clearTransport();
     renderer?.destroy();
     engine?.destroy();
     renderer = null;
@@ -872,7 +880,9 @@
       });
       api.beatMouseUp.on((beat) => {
         if (listening && beat && !pickLoop && api.tickCache) {
-          seekListening(secondsAtTick(api, api.tickCache.getBeatStart(beat)));
+          const position = secondsAtTick(api, api.tickCache.getBeatStart(beat));
+          positionTransport(position);
+          seekListening(position);
         }
       });
       api.playerStateChanged.on((event) => {
@@ -880,12 +890,14 @@
         playing = event.state === 1;
         if (!playing) {
           nextEngine.stop();
+          pauseTransport();
           if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
         }
         if (!playing && restoreEnd) {
           restoreEnd = false;
           reachedEnd = true;
           api.tickPosition = Math.max(0, api.endTick - 1);
+          positionTransport(transport?.duration ?? duration);
           current = duration;
         }
       });
@@ -921,6 +933,10 @@
           }
         }
         const seconds = event.currentTime * speed / 1000;
+        // Score controls that seek AlphaTab directly also issue a transport seek.
+        if (event.isSeek && !backgroundListening && !reachedEnd && Math.abs((transport?.audio.currentTime ?? seconds) - seconds) > .12) {
+          positionTransport(seconds);
+        }
         const whole = reachedEnd ? duration : Math.floor(seconds * 10) / 10;
         if (current !== whole) current = whole;
         const total = Math.round(event.endTime * speed / 100) / 10;
@@ -1027,7 +1043,8 @@
       current = duration;
     } else {
       reachedEnd = false;
-      renderer.timePosition = scorePosition(renderer) * 1000 / speed;
+      const time = transport && !transport.audio.paused ? transport.audio.currentTime : scorePosition(renderer);
+      renderer.timePosition = time * 1000 / speed;
     }
   }
 
@@ -1053,7 +1070,9 @@
     const endTick = manualLoopFirstPassEndTick ?? visibleLoopRange.endTick;
     if (listening.start + audio.currentTime >= secondsAtTick(api, endTick)) {
       manualLoopFirstPassEndTick = null;
-      seekListening(secondsAtTick(api, visibleLoopRange.startTick));
+      const position = secondsAtTick(api, visibleLoopRange.startTick);
+      seekListening(position);
+      positionTransport(position);
     }
   }
 
@@ -1068,7 +1087,7 @@
     return true;
   }
 
-  function clearListening() {
+  function clearListening(preservePlayback = false) {
     listeningAbort?.abort();
     listeningAbort = undefined;
     if (!listening) return;
@@ -1079,11 +1098,7 @@
     audio.removeAttribute("src");
     audio.load();
     URL.revokeObjectURL(url);
-    playing = false;
-    if (navigator.mediaSession) {
-      navigator.mediaSession.metadata = null;
-      navigator.mediaSession.playbackState = "none";
-    }
+    if (!preservePlayback) playing = false;
   }
 
   function setAudioSessionType(type: "auto" | "playback") {
@@ -1091,33 +1106,222 @@
     if (audioSession) audioSession.type = type;
   }
 
-  function setBackgroundListening(enabled: boolean) {
-    const api = renderer;
-    const position = api ? scorePosition(api) : 0;
-    const resume = playing;
+  const mediaActions = ["play", "pause", "stop", "seekto", "seekbackward", "seekforward"] as const;
+
+  function setMediaAction(action: MediaSessionAction, handler: MediaSessionActionHandler | null) {
+    try { navigator.mediaSession?.setActionHandler(action, handler); } catch { /* Optional browser action. */ }
+  }
+
+  function updateMediaPosition() {
+    if (!transport || !navigator.mediaSession) return;
+    const { audio, duration } = transport;
+    navigator.mediaSession.playbackState = audio.paused ? "paused" : "playing";
+    navigator.mediaSession.setPositionState?.({
+      duration, playbackRate: audio.playbackRate, position: Math.min(duration, audio.currentTime)
+    });
+  }
+
+  function ensureTransport(api: AlphaTabApi) {
+    if (transport) return transport;
+    const total = secondsAtTick(api, api.endTick);
+    if (!Number.isFinite(total) || total <= 0) return;
+    const url = URL.createObjectURL(silentTrack(total));
+    const audio = new Audio(url);
+    audio.dataset.sheetplayerTransport = "";
+    audio.playbackRate = speed;
+    transport = { audio, url, duration: total };
+    if (navigator.mediaSession && typeof MediaMetadata !== "undefined") {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: selected ? title(selected) : "Sheetplayer", artist: "Sheetplayer",
+        artwork: [{ src: new URL("/icons/icon.svg", location.href).href, sizes: "any", type: "image/svg+xml" }]
+      });
+    }
+    setMediaAction("play", () => {
+      if (!playing && !preparing) void audio.play().catch(() => togglePlayback(true));
+    });
+    setMediaAction("pause", () => { if (audio.paused) pauseFromTransport(); else audio.pause(); });
+    setMediaAction("stop", stop);
+    setMediaAction("seekto", ({ seekTime }) => { if (seekTime !== undefined) seekTransport(seekTime); });
+    setMediaAction("seekbackward", ({ seekOffset }) => seekTransport(audio.currentTime - (seekOffset ?? 10)));
+    setMediaAction("seekforward", ({ seekOffset }) => seekTransport(audio.currentTime + (seekOffset ?? 10)));
+    audio.addEventListener("seeked", () => {
+      if (transport?.audio !== audio) return;
+      const requested = transportSeek;
+      transportSeek = undefined;
+      if (requested === undefined || Math.abs(audio.currentTime - requested) > .15) applyTransportPosition(audio.currentTime);
+      updateMediaPosition();
+    });
+    audio.addEventListener("play", () => {
+      if (transport?.audio !== audio || audio.paused) return;
+      updateMediaPosition();
+      if (!playing && !preparing) void togglePlayback(true);
+    });
+    audio.addEventListener("pause", () => {
+      if (transport?.audio !== audio || !audio.paused) return;
+      if (!transportPauseRequested && !audio.ended) pauseFromTransport();
+      transportPauseRequested = false;
+      updateMediaPosition();
+    });
+    audio.addEventListener("ended", () => {
+      if (transport?.audio !== audio) return;
+      updateMediaPosition();
+      // Let the active player finish its trailing audio and apply loop/end behavior.
+    });
+    audio.addEventListener("timeupdate", () => {
+      if (transport?.audio !== audio || audio.paused) return;
+      updateMediaPosition();
+      if (backgroundListening && renderer && listening) enforceBackgroundLoop(renderer, listening.audio);
+      else if (document.hidden && renderer && playing && !audio.seeking &&
+          Math.abs(audio.currentTime - scorePosition(renderer)) > .5 && performance.now() - lastTransportCorrection > 1500) {
+        // Native playback can advance while a background tab's synth is briefly suspended.
+        lastTransportCorrection = performance.now();
+        applyTransportPosition(audio.currentTime);
+      }
+    });
+    setAudioSessionType("playback");
+    return transport;
+  }
+
+  function positionTransport(seconds: number) {
+    if (!transport) return;
+    const { audio, duration } = transport;
+    const target = Math.max(0, Math.min(duration, seconds));
+    if (Math.abs(audio.currentTime - target) < .02) return;
+    transportSeek = target;
+    audio.currentTime = target;
+  }
+
+  function applyTransportPosition(seconds: number) {
+    if (!renderer) return;
+    reachedEnd = false;
+    revealScrub = true;
+    if (!seekListening(seconds)) renderer.timePosition = seconds * 1000 / speed;
+  }
+
+  function seekTransport(seconds: number) {
+    if (!transport || !Number.isFinite(seconds)) return;
+    const target = Math.max(0, Math.min(transport.duration, seconds));
+    positionTransport(target);
+    applyTransportPosition(target);
+    updateMediaPosition();
+  }
+
+  function startTransport(api: AlphaTabApi, position: number) {
+    const clock = ensureTransport(api);
+    if (!clock || !clock.audio.paused) return;
+    positionTransport(position);
+    transportPauseRequested = false;
+    void clock.audio.play().catch(() => undefined);
+  }
+
+  function pauseTransport() {
+    if (!transport || transport.audio.paused) return;
+    transportPauseRequested = true;
+    transport.audio.pause();
+  }
+
+  function pauseFromTransport() {
     playAttempt++;
-    preparing = playing = false;
-    clearListening();
-    api?.pause();
-    engine?.stop();
     cancelCountIn();
-    backgroundListening = enabled;
-    if (!enabled) setAudioSessionType("auto");
-    localStorage.setItem("sheetplayer-background-listening", enabled ? "on" : "off");
-    if (!api || !ready) return;
-    api.timePosition = position * 1000 / speed;
-    if (resume) {
-      if (enabled) void playListening(api, position);
-      else void togglePlayback();
+    preparing = false;
+    listeningAbort?.abort();
+    pauseTransport();
+    if (backgroundListening && listening) listening.audio.pause();
+    else {
+      renderer?.pause();
+      engine?.stop();
     }
   }
 
-  async function playListening(api: AlphaTabApi, position: number) {
+  function clearTransport() {
+    if (!transport) return;
+    const { audio, url } = transport;
+    transport = undefined;
+    transportSeek = undefined;
+    transportPauseRequested = false;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    URL.revokeObjectURL(url);
+    for (const action of mediaActions) setMediaAction(action, null);
+    if (navigator.mediaSession) {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = "none";
+      navigator.mediaSession.setPositionState?.();
+    }
+    setAudioSessionType("auto");
+  }
+
+  function wantsBackground() {
+    return preferBackground || document.hidden;
+  }
+
+  function setBackgroundListening(enabled: boolean) {
+    preferBackground = enabled;
+    localStorage.setItem("sheetplayer-background-listening", enabled ? "on" : "off");
+    reconcilePlaybackMode();
+  }
+
+  function reconcilePlaybackMode() {
+    const desired = wantsBackground();
+    const api = renderer;
+    if (desired === backgroundListening) {
+      if (!desired) listeningAbort?.abort();
+      return;
+    }
+    if (preparing || countInPending || returningToLive) return;
+    if (!api || !ready || !playing) {
+      if (!desired) clearListening();
+      backgroundListening = desired;
+      return;
+    }
+    if (desired) {
+      if (!listeningAbort || listeningAbort.signal.aborted) void playListening(api, scorePosition(api), true);
+    } else {
+      void resumeLivePlayback(api);
+    }
+  }
+
+  function playbackVisibilityChanged() {
+    watchListeningPosition();
+    if (transport && !transport.audio.paused && renderer && !listening &&
+        Math.abs(transport.audio.currentTime - scorePosition(renderer)) > .45) {
+      applyTransportPosition(transport.audio.currentTime);
+    }
+    reconcilePlaybackMode();
+  }
+
+  async function resumeLivePlayback(api: AlphaTabApi) {
+    const previous = listening;
+    const active = engine;
+    if (!previous) return;
+    returningToLive = true;
+    const attempt = playAttempt;
+    try {
+      await prepareSynthSound(api);
+      await active?.prepare(selectedStems(), true);
+      if (attempt !== playAttempt || api !== renderer || previous !== listening || wantsBackground() || !playing) return;
+      const currentTransport = () => transport && !transport.audio.paused ? transport.audio.currentTime : scorePosition(api);
+      await active?.cue(currentTransport(), speed, teachMeAdvance);
+      if (attempt !== playAttempt || api !== renderer || previous !== listening || wantsBackground() || !playing) return;
+      const position = currentTransport();
+      api.timePosition = position * 1000 / speed;
+      if (!api.play()) return;
+      backgroundListening = false;
+      clearListening(true);
+      applyMix();
+      active?.synchronize(position, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
+      activateClick();
+    } catch { /* Keep the native mix playing if live playback cannot resume. */ }
+    finally { returningToLive = false; }
+  }
+
+  async function playListening(api: AlphaTabApi, position: number, handoff = false) {
     const attempt = ++playAttempt;
-    preparing = true;
+    if (!handoff) preparing = true;
     audioError = "";
     if (attempt !== playAttempt || api !== renderer) return;
-    if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
+    if (!handoff && pendingSharedTiming) applySharedTiming(pendingSharedTiming);
     else applyMix();
     const range = api.playbackRange ?? undefined;
     const scoreEnd = Math.round(api.endTime * speed) / 1000;
@@ -1145,30 +1349,27 @@
     const leadIn = Boolean(loopLeadIn);
     const key = JSON.stringify({ ...mix, leadIn, tracks: [...mix.tracks] });
     audioError = "";
+    let candidate: typeof listening;
+    let controller: AbortController | undefined;
     try {
       if (listening?.key !== key) {
-        clearListening();
-        if (fullScoreMix) {
-          manualLoopPlayback = true;
-          manualLoopFirstPassEndTick = null;
-          manualLoopSeekPending = false;
-          if (api.playbackRange) api.playbackRange = null;
-        }
-        const controller = new AbortController();
+        clearListening(handoff);
+        controller = new AbortController();
         listeningAbort = controller;
         const alphaTab = await loadNotationEngine();
         controller.signal.throwIfAborted();
         const wave = await renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, controller.signal);
-        if (attempt !== playAttempt) return;
+        if (attempt !== playAttempt || controller.signal.aborted || (handoff && (!playing || !wantsBackground()))) return;
         const url = URL.createObjectURL(wave);
         const audio = new Audio(url);
         audio.loop = Boolean(exportRange) && !leadIn;
         audio.preservesPitch = true;
-        listening = { audio, key, url, start };
+        candidate = { audio, key, url, start };
         const updateState = () => {
           if (listening?.audio !== audio) return;
           playing = !audio.paused && !audio.ended;
-          if (navigator.mediaSession) navigator.mediaSession.playbackState = playing ? "playing" : "paused";
+          if (playing) startTransport(api, start + audio.currentTime);
+          else pauseTransport();
           watchListeningPosition();
         };
         audio.addEventListener("play", updateState);
@@ -1177,7 +1378,9 @@
           if (listening?.audio !== audio) return;
           if (manualLoopPlayback && loop && visibleLoopRange) {
             manualLoopFirstPassEndTick = null;
-            seekListening(secondsAtTick(api, visibleLoopRange.startTick));
+            const position = secondsAtTick(api, visibleLoopRange.startTick);
+            seekListening(position);
+            positionTransport(position);
             void audio.play();
             return;
           }
@@ -1186,35 +1389,67 @@
           else updateState();
         });
         audio.addEventListener("timeupdate", () => {
-          enforceBackgroundLoop(api, audio);
+          if (!handoff || backgroundListening) enforceBackgroundLoop(api, audio);
         });
         audio.addEventListener("seeked", () => {
-          if (listening?.audio === audio) syncListeningPosition();
+          if (listening?.audio !== audio) return;
+          if (audio.loop && audio.currentTime < .15) positionTransport(start + audio.currentTime);
+          syncListeningPosition();
         });
         audio.addEventListener("error", () => {
           if (listening?.audio !== audio) return;
+          pauseTransport();
           clearListening();
           audioError = "Background audio could not play. Try again or turn off background listening in Settings.";
         });
-        setAudioSessionType("playback");
-        const session = navigator.mediaSession;
-        if (session) {
-          session.metadata = new MediaMetadata({ title: selected ? title(selected) : "Sheetplayer", artist: "Sheetplayer" });
-        }
       }
-      listening.audio.playbackRate = speed;
-      seekListening(position >= end ? start : position);
-      await listening.audio.play();
+      const next = candidate ?? listening;
+      if (!next) return;
+      const audio = next.audio;
+      if (handoff) position = transport && !transport.audio.paused ? transport.audio.currentTime : scorePosition(api);
+      const target = position >= end ? start : Math.max(start, position);
+      if (!handoff) positionTransport(target);
+      audio.playbackRate = speed;
+      if (Math.abs(audio.currentTime - (target - start)) > .02) audio.currentTime = target - start;
+      if (handoff) audio.volume = 0;
+      await audio.play();
+      if (attempt !== playAttempt || (handoff && (!playing || !wantsBackground() || controller?.signal.aborted))) return;
+      if (handoff && transport && !transport.audio.paused) {
+        const now = transport.audio.currentTime - start;
+        if (now >= 0 && start + now < end && Math.abs(audio.currentTime - now) > .12) audio.currentTime = now;
+      }
+      if (fullScoreMix && api.playbackRange) {
+        manualLoopPlayback = true;
+        manualLoopFirstPassEndTick = null;
+        manualLoopSeekPending = false;
+        api.playbackRange = null;
+      }
+      listening = next;
+      candidate = undefined;
+      if (handoff) {
+        backgroundListening = true;
+        api.pause();
+        engine?.stop();
+        audio.volume = 1;
+      }
+      playing = true;
+      startTransport(api, target);
+      watchListeningPosition();
+      if (!handoff && !wantsBackground()) queueMicrotask(reconcilePlaybackMode);
     } catch (error) {
-      if (attempt !== playAttempt) return;
+      if (attempt !== playAttempt || controller?.signal.aborted || handoff) return;
       audioError = error instanceof DOMException && error.name === "NotAllowedError"
-        ? "The mix is ready. Press Play again to start."
+        ? "Press Play again to start the background mix."
         : error instanceof Error ? error.message : "Background audio could not start.";
     } finally {
-      if (attempt === playAttempt) {
-        preparing = false;
-        listeningAbort = undefined;
+      if (candidate) {
+        candidate.audio.pause();
+        candidate.audio.removeAttribute("src");
+        candidate.audio.load();
+        URL.revokeObjectURL(candidate.url);
       }
+      if (listeningAbort === controller) listeningAbort = undefined;
+      if (attempt === playAttempt && !handoff) preparing = false;
     }
   }
 
@@ -1347,7 +1582,7 @@
       return;
     }
     if (playing) {
-      api.pause();
+      pauseFromTransport();
       return;
     }
     if (!unavailableRecordings.size) audioError = "";
@@ -1387,6 +1622,7 @@
       if (attempt === playAttempt && api === renderer) {
         if (!api.play()) audioError = "Playback could not start. Try again.";
         else {
+          startTransport(api, api.timePosition * speed / 1000);
           active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
         }
       }
@@ -1396,6 +1632,7 @@
       if (attempt === playAttempt && api === renderer) {
         cancelCountIn();
         preparing = false;
+        if (wantsBackground() && !backgroundListening) queueMicrotask(reconcilePlaybackMode);
       }
     }
   }
@@ -1405,6 +1642,8 @@
     reachedEnd = restoreEnd = false;
     playAttempt++;
     pitchPreview.stop();
+    pauseTransport();
+    positionTransport(0);
     preparing = false;
     listeningAbort?.abort();
     if (renderer && finishLoopLeadIn(renderer)) clearListening();
@@ -1421,8 +1660,11 @@
     if (!api) return;
     const range = finishLoopLeadIn(api);
     if (range) refreshListeningRange(api, secondsAtTick(api, range.startTick));
-    else if (listening) seekListening(visibleLoopRange
-      ? secondsAtTick(api, visibleLoopRange.startTick) : listening.start);
+    else if (listening) {
+      const position = visibleLoopRange ? secondsAtTick(api, visibleLoopRange.startTick) : listening.start;
+      positionTransport(position);
+      seekListening(position);
+    }
     else api.tickPosition = visibleLoopRange?.startTick ?? api.playbackRange?.startTick ?? 0;
   }
 
@@ -1430,6 +1672,7 @@
     if (!Number.isFinite(value) || value < 0.2 || value > 3) return;
     speed = value;
     if (listening) listening.audio.playbackRate = speed;
+    if (transport) { transport.audio.playbackRate = speed; updateMediaPosition(); }
     settings = { ...settings, tempo: Math.round(value * 100) };
     if (renderer && ready) renderer.playbackSpeed = speed;
     saveSettings();
@@ -1445,6 +1688,7 @@
       const api = renderer;
       if (!api) return;
       revealScrub = true;
+      positionTransport(seekTarget);
       const range = finishLoopLeadIn(api);
       if (range) {
         const start = secondsAtTick(api, range.startTick);
@@ -2173,6 +2417,7 @@
     revealMeasure(api, measure, beat);
     const range = loopLeadIn ?? api.playbackRange;
     const seconds = secondsAtTick(api, target);
+    positionTransport(seconds);
     if (range && (target < range.startTick || target >= range.endTick)) {
       if (listening) {
         const resume = playing;
@@ -2768,6 +3013,7 @@
     if (updatedSpeed !== speed) {
       speed = updatedSpeed;
       if (listening) listening.audio.playbackRate = speed;
+      if (transport) { transport.audio.playbackRate = speed; updateMediaPosition(); }
       if (renderer && ready) renderer.playbackSpeed = speed;
     }
     if (playing && Object.entries(selectedStems()).some(([voice, url]) => priorStems[voice] !== url)) void updateSource(false);
@@ -3312,7 +3558,8 @@
     } catch { /* Start with defaults if the saved shortcuts are unreadable. */ }
     const follow = sessionStorage.getItem("sheetplayer-follow");
     if (follow === "off" || follow === "regular" || follow === "smooth") followMode = follow;
-    backgroundListening = localStorage.getItem("sheetplayer-background-listening") === "on";
+    preferBackground = localStorage.getItem("sheetplayer-background-listening") === "on";
+    backgroundListening = wantsBackground();
     const volume = localStorage.getItem("sheetplayer-output-volume");
     if (volume !== null && Number.isFinite(Number(volume))) outputVolume = Math.max(0, Math.min(1, Number(volume)));
     theme = localStorage.getItem("sheetplayer-theme") ?? "system";
@@ -3354,7 +3601,7 @@
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
       clearListening();
-      if (backgroundListening) setAudioSessionType("auto");
+      clearTransport();
       followObserver?.disconnect();
       renderer?.destroy();
       engine?.destroy();
@@ -3372,7 +3619,7 @@
 
 <svelte:window on:popstate={scoreBackStep} on:pointerdown={rearmScoreBackStep} on:pointerdown={dismissPanels} on:wheel|capture|nonpassive={zoomScoreWithWheel}
   on:keydown|capture={zoomScoreWithKeyboard} on:keydown={rearmScoreBackStep} on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
-<svelte:document on:visibilitychange={watchListeningPosition} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
+<svelte:document on:visibilitychange={playbackVisibilityChanged} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
 <div class="app" class:score-view={selected} class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
   <div class="app-header">
@@ -3417,8 +3664,8 @@
           <SingingPreferences bind:configured={singingConfigured} {groups} {voiceGroups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
             tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
             on:selectionchange={updateSingingSelection} />
-          <button type="button" aria-pressed={backgroundListening} on:click={() => setBackgroundListening(!backgroundListening)}>Background listening</button>
-          {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
+          <button type="button" aria-pressed={preferBackground} on:click={() => setBackgroundListening(!preferBackground)}>Background listening</button>
+          <p class="muted">Use a prepared mix even while Sheetplayer is visible. The app switches automatically when hidden.</p>
         </section>
         <ChoirConcerts bind:groups bind:concerts {scores} {hiddenScores} {openScore} {title} updateCatalog={async () => {
           uploadGroups = uploadGroups.filter((id) => groups.some((group) => group.id === id));
