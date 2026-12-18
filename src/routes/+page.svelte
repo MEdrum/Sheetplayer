@@ -14,6 +14,7 @@
   import { alignmentNotes } from "$lib/client/alignment-score";
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
+  import { silentTrack } from "$lib/client/silent-transport";
   import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
@@ -140,6 +141,10 @@
   let backgroundListening = false;
   let listeningAbort: AbortController | undefined;
   let listening: { audio: HTMLAudioElement; key: string; url: string; start: number } | undefined;
+  let liveMediaApi: AlphaTabApi | undefined;
+  let liveKeeper: { audio: HTMLAudioElement; url: string } | undefined;
+  let livePositionPublishedAt = -Infinity;
+  let livePausedAt: number | undefined;
   let listeningFrame = 0;
   let listeningFrameTime = 0;
   let seekFrame = 0;
@@ -446,6 +451,7 @@
       return [track.index, trackOffset(track, url)];
     }), ...mixerRecordings.map(({ id, url }) => [id, mixerRecordingOffset(url)])]));
     engine?.mix(recordedLevels, playbackMix ? 1 : outputVolume);
+    if (playing && liveMediaApi && !backgroundListening) updateLiveKeeper(liveMediaApi);
     if (renderer) paintStaffHighlights(renderer);
   }
 
@@ -612,6 +618,7 @@
     seekFrame = 0;
     revealScrub = false;
     playAttempt++;
+    clearLiveMedia();
     clearListening();
     renderer?.destroy();
     engine?.destroy();
@@ -871,6 +878,9 @@
         applyMix();
       });
       api.beatMouseUp.on((beat) => {
+        if (livePausedAt !== undefined && beat && !pickLoop && api.tickCache) {
+          current = livePausedAt = secondsAtTick(api, api.tickCache.getBeatStart(beat));
+        }
         if (listening && beat && !pickLoop && api.tickCache) {
           seekListening(secondsAtTick(api, api.tickCache.getBeatStart(beat)));
         }
@@ -879,6 +889,7 @@
         if (controller.signal.aborted || backgroundListening) return;
         playing = event.state === 1;
         if (!playing) {
+          liveKeeper?.audio.pause();
           nextEngine.stop();
           if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
         }
@@ -888,10 +899,12 @@
           api.tickPosition = Math.max(0, api.endTick - 1);
           current = duration;
         }
+        publishLivePosition(api, true);
       });
       let lastTick = -1;
       api.playerPositionChanged.on((event) => {
         if (controller.signal.aborted || (listening && document.hidden) || restoreEnd) return;
+        if (!playing && livePausedAt !== undefined) return;
         if (reachedEnd && event.currentTick < api.endTick - 1) reachedEnd = false;
         if (manualLoopPlayback && loop && !backgroundListening && !manualLoopSeekPending) {
           const range = visibleLoopRange;
@@ -929,6 +942,7 @@
         if (!backgroundListening && playing && (event.isSeek || event.currentTick !== lastTick) && (event.currentTick > 0 || lastTick > 0)) {
           nextEngine.synchronize(seconds, event.currentTick, speed, recordedLevels, playbackMix ? 1 : outputVolume, event.isSeek, teachMeAdvance);
         }
+        publishLivePosition(api, event.isSeek, seconds);
         lastTick = event.currentTick;
       });
       api.playbackRangeChanged.on(({ playbackRange }) => {
@@ -1016,6 +1030,7 @@
 
   function scorePosition(api: AlphaTabApi) {
     if (listening) return listening.start + listening.audio.currentTime;
+    if (livePausedAt !== undefined) return livePausedAt;
     return api.timePosition * speed / 1000;
   }
 
@@ -1075,6 +1090,99 @@
     try { navigator.mediaSession?.setActionHandler(action, handler); } catch { /* Optional browser action. */ }
   }
 
+  function publishLivePosition(api: AlphaTabApi, force = false, position = reachedEnd ? duration : scorePosition(api)) {
+    const session = navigator.mediaSession;
+    if (!session || liveMediaApi !== api || backgroundListening) return;
+    const now = performance.now();
+    if (!force && now - livePositionPublishedAt < 1000) return;
+    livePositionPublishedAt = now;
+    session.playbackState = playing ? "playing" : "paused";
+    const end = secondsAtTick(api, api.endTick);
+    if (Number.isFinite(end) && end > 0) session.setPositionState?.({
+      duration: end, playbackRate: speed, position: Math.max(0, Math.min(end, position))
+    });
+  }
+
+  function startLiveMedia(api: AlphaTabApi) {
+    if (liveMediaApi !== api) {
+      liveMediaApi = api;
+      if (navigator.mediaSession && typeof MediaMetadata !== "undefined" && selected) {
+        navigator.mediaSession.metadata = new MediaMetadata({ title: title(selected) });
+      }
+      const active = () => liveMediaApi === api && api === renderer && !backgroundListening;
+      setNativeMediaAction("play", () => {
+        if (!active() || preparing || playing) return;
+        api.player?.output.activate();
+        void togglePlayback(true);
+      });
+      setNativeMediaAction("pause", () => {
+        if (!active()) return;
+        livePausedAt = reachedEnd ? duration : Math.max(current, scorePosition(api));
+        playAttempt++;
+        cancelCountIn();
+        preparing = playing = false;
+        api.pause();
+        engine?.stop();
+        liveKeeper?.audio.pause();
+        current = livePausedAt;
+        publishLivePosition(api, true);
+      });
+      setNativeMediaAction("stop", () => { if (active()) stop(); });
+      setNativeMediaAction("seekto", ({ seekTime }) => {
+        if (active() && seekTime !== undefined) seekScorePosition(api, seekTime);
+      });
+      setNativeMediaAction("seekbackward", ({ seekOffset }) => {
+        if (active()) seekScorePosition(api, scorePosition(api) - (seekOffset ?? 10));
+      });
+      setNativeMediaAction("seekforward", ({ seekOffset }) => {
+        if (active()) seekScorePosition(api, scorePosition(api) + (seekOffset ?? 10));
+      });
+    }
+    publishLivePosition(api, true);
+    updateLiveKeeper(api);
+  }
+
+  function updateLiveKeeper(api: AlphaTabApi) {
+    if (Object.values(recordedLevels).some((level) => level > 0)) {
+      liveKeeper?.audio.pause();
+      return;
+    }
+    // A native media element can keep the tab active. Its position never drives the live engine.
+    try {
+      if (!liveKeeper) {
+        const seconds = secondsAtTick(api, api.endTick);
+        if (!Number.isFinite(seconds) || seconds <= 0) return;
+        const url = URL.createObjectURL(silentTrack(seconds));
+        const audio = new Audio(url);
+        audio.dataset.sheetplayerKeepalive = "";
+        audio.title = selected ? title(selected) : "Sheetplayer";
+        audio.loop = true;
+        liveKeeper = { audio, url };
+      }
+      if (liveKeeper.audio.paused) void liveKeeper.audio.play().catch(() => undefined);
+    } catch { /* The live player can run independently of the keepalive. */ }
+  }
+
+  function clearLiveMedia() {
+    if (!liveMediaApi) return;
+    liveMediaApi = undefined;
+    livePausedAt = undefined;
+    if (liveKeeper) {
+      const { audio, url } = liveKeeper;
+      liveKeeper = undefined;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+      URL.revokeObjectURL(url);
+    }
+    for (const action of nativeMediaActions) setNativeMediaAction(action, null);
+    if (navigator.mediaSession) {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = "none";
+      navigator.mediaSession.setPositionState?.();
+    }
+  }
+
   function publishListeningPosition() {
     const session = navigator.mediaSession;
     if (!session || !listening) return;
@@ -1117,6 +1225,7 @@
     playAttempt++;
     preparing = playing = false;
     clearListening();
+    clearLiveMedia();
     api?.pause();
     engine?.stop();
     cancelCountIn();
@@ -1402,6 +1511,10 @@
       if (count || liveInstruments !== instrumentKey()) api.player?.output.activate();
       await prepareSynthSound(api);
       if (attempt !== playAttempt || api !== renderer) return;
+      if (livePausedAt !== undefined) {
+        api.timePosition = livePausedAt * 1000 / speed;
+        livePausedAt = undefined;
+      }
       const prepare = active?.prepare(selectedStems(), true);
       const bar = barAtTick(api, api.tickPosition)?.masterBar;
       const beatTicks = 960 * 4 / (bar?.timeSignatureDenominator || 4);
@@ -1424,6 +1537,7 @@
         if (!api.play()) audioError = "Playback could not start. Try again.";
         else {
           active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
+          startLiveMedia(api);
         }
       }
     } catch (error) {
@@ -1437,6 +1551,7 @@
   }
 
   function stop() {
+    livePausedAt = undefined;
     cancelCountIn();
     reachedEnd = restoreEnd = false;
     playAttempt++;
@@ -1448,11 +1563,13 @@
       listening.audio.pause();
       seekListening(listening.start);
     }
+    liveKeeper?.audio.pause();
     renderer?.stop();
     engine?.stop();
   }
 
   function restart() {
+    livePausedAt = undefined;
     const api = renderer;
     if (!api) return;
     const range = finishLoopLeadIn(api);
@@ -1480,16 +1597,25 @@
       seekFrame = 0;
       const api = renderer;
       if (!api) return;
-      revealScrub = true;
-      const range = finishLoopLeadIn(api);
-      if (range) {
-        const start = secondsAtTick(api, range.startTick);
-        const end = secondsAtTick(api, range.endTick);
-        const position = Math.max(start, Math.min(end, seekTarget));
-        api.timePosition = position * 1000 / speed;
-        refreshListeningRange(api, position);
-      } else if (!seekListening(seekTarget)) api.timePosition = seekTarget * 1000 / speed;
+      seekScorePosition(api, seekTarget);
     });
+  }
+
+  // Media-session actions must work while requestAnimationFrame is suspended.
+  function seekScorePosition(api: AlphaTabApi, seconds: number) {
+    if (!Number.isFinite(seconds)) return;
+    const target = Math.max(0, Math.min(secondsAtTick(api, api.endTick), seconds));
+    if (livePausedAt !== undefined) livePausedAt = target;
+    current = target;
+    revealScrub = true;
+    const range = finishLoopLeadIn(api);
+    if (range) {
+      const start = secondsAtTick(api, range.startTick);
+      const end = secondsAtTick(api, range.endTick);
+      const position = Math.max(start, Math.min(end, target));
+      api.timePosition = position * 1000 / speed;
+      refreshListeningRange(api, position);
+    } else if (!seekListening(target)) api.timePosition = target * 1000 / speed;
   }
 
   function updateDisplay() {
@@ -2206,6 +2332,7 @@
   }
 
   function seekToScoreTick(api: AlphaTabApi, target: number, measure: number, beat?: model.Beat) {
+    if (livePausedAt !== undefined) current = livePausedAt = secondsAtTick(api, target);
     revealMeasure(api, measure, beat);
     const range = loopLeadIn ?? api.playbackRange;
     const seconds = secondsAtTick(api, target);
@@ -3389,6 +3516,7 @@
       systemPalette.removeEventListener("change", updateSystemPalette);
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
+      clearLiveMedia();
       clearListening();
       if (backgroundListening) setAudioSessionType("auto");
       followObserver?.disconnect();

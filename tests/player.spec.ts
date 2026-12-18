@@ -476,17 +476,33 @@ function toneWave(seconds: number): Buffer {
   return data;
 }
 
-test("keeps synth-only foreground playback on the live engine", async ({ page }) => {
+test("keeps the live engine and handles system media controls with a passive silent track", async ({ page }) => {
   await catalog(page);
   await page.addInitScript(() => {
+    const actions = new Map<MediaSessionAction, MediaSessionActionHandler>();
+    Object.assign(window, { liveActions: actions });
+    if (navigator.mediaSession) navigator.mediaSession.setActionHandler = (action, handler) => {
+      if (handler) actions.set(action, handler);
+      else actions.delete(action);
+    };
     const play = HTMLMediaElement.prototype.play;
-    let nativeBlobStarts = 0;
-    Object.defineProperty(window, "nativeBlobStarts", { get: () => nativeBlobStarts });
+    let nativeMixStarts = 0;
+    let keeperStarts = 0;
+    Object.defineProperties(window, {
+      nativeMixStarts: { get: () => nativeMixStarts }, keeperStarts: { get: () => keeperStarts }
+    });
     HTMLMediaElement.prototype.play = function () {
-      if (this.src.startsWith("blob:")) nativeBlobStarts++;
+      if (this.hasAttribute("data-sheetplayer-keepalive")) keeperStarts++;
+      else if (this.src.startsWith("blob:")) nativeMixStarts++;
       return play.call(this);
     };
   });
+
+  const systemAction = (action: MediaSessionAction, seekTime?: number) => page.evaluate(({ action, seekTime }) => {
+    const handler = (window as Window & { liveActions?: Map<MediaSessionAction, MediaSessionActionHandler> }).liveActions?.get(action);
+    if (!handler) throw new Error("Missing live media action " + action);
+    handler({ action, seekTime });
+  }, { action, seekTime });
 
   await page.goto("/?score=warmup");
   await expect(page).toHaveTitle("Evening Warmup");
@@ -497,13 +513,26 @@ test("keeps synth-only foreground playback on the live engine", async ({ page })
   await play.click();
   await expect(pause).toBeEnabled();
   await expect.poll(async () => Number(await position.inputValue())).toBeGreaterThan(.4);
-  expect(await page.evaluate(() => Reflect.get(window, "nativeBlobStarts"))).toBe(0);
-  await pause.click();
-  const stoppedAt = Number(await position.inputValue());
+  expect(await page.evaluate(() => Reflect.get(window, "keeperStarts"))).toBe(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await systemAction("pause");
   await expect(play).toBeEnabled();
-  await play.click();
-  await expect.poll(async () => Number(await position.inputValue())).toBeGreaterThan(stoppedAt + .2);
-  expect(await page.evaluate(() => Reflect.get(window, "nativeBlobStarts"))).toBe(0);
+  const stoppedAt = Number(await position.inputValue());
+  expect(stoppedAt).toBeGreaterThan(0);
+  await systemAction("seekto", 2);
+  await expect(position).toHaveValue("2");
+  await systemAction("play");
+  await expect(pause).toBeEnabled();
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(async () => Number(await position.inputValue())).toBeGreaterThan(2.2);
+  expect(await page.evaluate(() => Reflect.get(window, "nativeMixStarts"))).toBe(0);
+  expect(await page.evaluate(() => navigator.mediaSession?.metadata?.title)).toBe("Evening Warmup");
 });
 
 test("keeps a native rehearsal mix playing while hidden and restores the score position", async ({ page }) => {
