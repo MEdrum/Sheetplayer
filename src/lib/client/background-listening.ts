@@ -82,6 +82,20 @@ export async function renderListeningMix(
     throw new Error("Background listening supports up to 10 minutes per mix. Select a shorter loop for longer scores.");
   }
   const samples = new Float32Array(length);
+  const downloadStem = async (url: string) => {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error("A TeachMe track could not be loaded for background listening.");
+    return response.arrayBuffer();
+  };
+  // Keep at most one download ahead of the decoder, starting alongside synthesis.
+  const prefetchStem = (index: number) => {
+    const stem = mix.stems[index];
+    if (!stem) return undefined;
+    const pending = downloadStem(stem.url);
+    void pending.catch(() => undefined); // Observed when its turn reaches the decoder.
+    return pending;
+  };
+  let pendingStem = prefetchStem(0);
   const nativeClick = mix.metronome && (!mix.metronomeSound || mix.metronomeSound === "default");
   if (nativeClick || [...mix.tracks.values()].some((level) => level > 0)) {
     // Render the soundfont at AlphaTab's default rate, then downmix and halve the rate for storage.
@@ -121,12 +135,12 @@ export async function renderListeningMix(
 
   if (mix.stems.length) {
     const decoder = new OfflineAudioContext(1, 1, sampleRate);
-    for (const stem of mix.stems) {
+    for (const [index, stem] of mix.stems.entries()) {
       const start = Math.round((mix.start + (mix.advance + (stem.advance ?? 0)) / 1000) * sampleRate);
       signal.throwIfAborted();
-      const response = await fetch(stem.url, { signal });
-      if (!response.ok) throw new Error("A TeachMe track could not be loaded for background listening.");
-      const audio = await decoder.decodeAudioData(await response.arrayBuffer());
+      const bytes = await pendingStem!;
+      pendingStem = prefetchStem(index + 1);
+      const audio = await decoder.decodeAudioData(bytes);
       signal.throwIfAborted();
       const normalization = recordingGain(audio);
       const left = audio.getChannelData(0);

@@ -541,11 +541,18 @@ test("changes Background listening while the score keeps playing", async ({ page
     contentType: "application/xml", body: xml.replace('tempo="120"', 'tempo="60"')
   }));
   await page.addInitScript(() => {
+    const blobs = new Map<string, Blob>();
+    const createUrl = URL.createObjectURL;
+    URL.createObjectURL = (value) => {
+      const url = createUrl.call(URL, value);
+      if (value instanceof Blob) blobs.set(url, value);
+      return url;
+    };
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
       if (!this.src.startsWith("blob:") || this.hasAttribute("data-sheetplayer-keepalive")) return play.call(this);
       const audio = this;
-      Object.assign(window, { switchingMix: audio });
+      Object.assign(window, { switchingMix: audio, switchingMixBlob: blobs.get(audio.src) });
       return new Promise<void>((resolve, reject) => {
         Object.assign(window, { startSwitchingMix: () => { void play.call(audio).then(resolve, reject); } });
       });
@@ -581,6 +588,23 @@ test("changes Background listening while the score keeps playing", async ({ page
   await expect.poll(() => page.evaluate(() => Reflect.get(window, "switchingMix")?.paused)).toBe(true);
   await expect(pause).toBeEnabled();
   await expect.poll(readPosition).toBeGreaterThan(nativePosition + .15);
+
+  await page.evaluate(() => {
+    Reflect.set(window, "firstMixBlob", Reflect.get(window, "switchingMixBlob"));
+    Reflect.deleteProperty(window, "startSwitchingMix");
+  });
+  await background.click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, "startSwitchingMix"))).toBe("function");
+  expect(await page.evaluate(() => {
+    const first = Reflect.get(window, "firstMixBlob");
+    return first instanceof Blob && first === Reflect.get(window, "switchingMixBlob");
+  })).toBe(true);
+  await page.evaluate(() => Reflect.get(window, "startSwitchingMix")());
+  await expect.poll(() => page.evaluate(() => {
+    const mix = Reflect.get(window, "switchingMix") as HTMLAudioElement | undefined;
+    return Boolean(mix && !mix.paused && !mix.muted);
+  })).toBe(true);
+  await expect(pause).toBeEnabled();
   await pause.click();
   await expect(play).toBeEnabled();
 });

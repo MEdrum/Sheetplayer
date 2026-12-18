@@ -147,6 +147,7 @@
   let livePausedAt: number | undefined;
   let modeSwitch: { enabled: boolean; controller: AbortController } | undefined;
   let liveSwitchMuted = false;
+  let cachedListeningMix: { key: string; wave: Blob } | undefined;
   let listeningFrame = 0;
   let listeningFrameTime = 0;
   let seekFrame = 0;
@@ -626,6 +627,7 @@
     playAttempt++;
     cancelModeSwitch();
     liveSwitchMuted = false;
+    cachedListeningMix = undefined;
     clearLiveMedia();
     clearListening();
     renderer?.destroy();
@@ -1363,7 +1365,12 @@
       })]
     };
     const leadIn = Boolean(loopLeadIn);
-    const key = JSON.stringify({ ...mix, leadIn, tracks: [...mix.tracks] });
+    const renderKey = JSON.stringify({
+      ...mix,
+      tracks: [...mix.tracks],
+      recordingRevisions: mix.stems.map(({ url }) => sharedTiming.alignments?.[url]?.revision)
+    });
+    const key = JSON.stringify([renderKey, leadIn]);
     let candidate: typeof listening;
     audioError = "";
     try {
@@ -1377,10 +1384,20 @@
         }
         const controller = new AbortController();
         listeningAbort = controller;
-        const alphaTab = await loadNotationEngine();
         const signal = handoff ? AbortSignal.any([controller.signal, handoff]) : controller.signal;
-        signal.throwIfAborted();
-        const wave = await renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, signal);
+        let wave = cachedListeningMix?.key === renderKey ? cachedListeningMix.wave : undefined;
+        if (!wave) {
+          const alphaTab = await loadNotationEngine();
+          signal.throwIfAborted();
+          try {
+            wave = await renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, signal);
+          } catch (error) {
+            controller.abort();
+            throw error;
+          }
+          if (attempt !== playAttempt || api !== renderer || signal.aborted) return;
+          cachedListeningMix = { key: renderKey, wave };
+        }
         if (attempt !== playAttempt || signal.aborted || (handoff && !playing)) return;
         const url = URL.createObjectURL(wave);
         const audio = new Audio(url);
