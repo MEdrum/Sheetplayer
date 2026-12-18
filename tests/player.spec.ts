@@ -535,6 +535,56 @@ test("keeps the live engine and handles system media controls with a passive sil
   expect(await page.evaluate(() => navigator.mediaSession?.metadata?.title)).toBe("Evening Warmup");
 });
 
+test("changes Background listening while the score keeps playing", async ({ page }) => {
+  await catalog(page);
+  await page.route("**/api/scores/warmup/musicxml", (route) => route.fulfill({
+    contentType: "application/xml", body: xml.replace('tempo="120"', 'tempo="60"')
+  }));
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (!this.src.startsWith("blob:") || this.hasAttribute("data-sheetplayer-keepalive")) return play.call(this);
+      const audio = this;
+      Object.assign(window, { switchingMix: audio });
+      return new Promise<void>((resolve, reject) => {
+        Object.assign(window, { startSwitchingMix: () => { void play.call(audio).then(resolve, reject); } });
+      });
+    };
+  });
+
+  await page.goto("/?score=warmup");
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  const position = page.getByRole("slider", { name: "Playback position" });
+  const readPosition = async () => Number(await position.inputValue());
+  await expect(play).toBeEnabled({ timeout: 16000 });
+  await page.getByLabel("Speed").selectOption({ label: "50%" });
+  await play.click();
+  await expect(pause).toBeEnabled();
+  await expect.poll(readPosition).toBeGreaterThan(.3);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const background = page.getByRole("button", { name: "Background listening", exact: true });
+  await background.click();
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, "startSwitchingMix"))).toBe("function");
+  const before = await readPosition();
+  await expect.poll(readPosition).toBeGreaterThan(before + .1);
+  await expect(pause).toBeEnabled();
+  await page.evaluate(() => Reflect.get(window, "startSwitchingMix")());
+  await expect.poll(() => page.evaluate(() => {
+    const mix = Reflect.get(window, "switchingMix") as HTMLAudioElement | undefined;
+    return Boolean(mix && !mix.paused && !mix.muted);
+  })).toBe(true);
+  await expect(pause).toBeEnabled();
+  const nativePosition = await readPosition();
+  expect(nativePosition).toBeGreaterThan(before);
+  await background.click();
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, "switchingMix")?.paused)).toBe(true);
+  await expect(pause).toBeEnabled();
+  await expect.poll(readPosition).toBeGreaterThan(nativePosition + .15);
+  await pause.click();
+  await expect(play).toBeEnabled();
+});
+
 test("keeps a native rehearsal mix playing while hidden and restores the score position", async ({ page }) => {
   await catalog(page, true);
   await page.route("**/api/scores/warmup/audio/alto", (route) =>

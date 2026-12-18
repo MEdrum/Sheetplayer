@@ -145,6 +145,8 @@
   let liveKeeper: { audio: HTMLAudioElement; url: string } | undefined;
   let livePositionPublishedAt = -Infinity;
   let livePausedAt: number | undefined;
+  let modeSwitch: { enabled: boolean; controller: AbortController } | undefined;
+  let liveSwitchMuted = false;
   let listeningFrame = 0;
   let listeningFrameTime = 0;
   let seekFrame = 0;
@@ -443,16 +445,20 @@
       if (mode === "recorded") recordedLevels[track.index] = volume;
     }
     for (const entry of extraLevels) recordedLevels[entry.id] = entry.level * balance;
-    if (renderer && ready) renderer.masterVolume = (playbackMix ? 1 : outputVolume) * 0.45;
-    playbackMix?.update(outputVolume, levelVolume);
+    applyLiveOutput();
     engine?.setGains(Object.fromEntries(Object.entries(sharedTiming.alignments ?? {}).map(([url, analysis]) => [playbackRecordingUrl(url), analysis.gain])));
     engine?.setOffsets(Object.fromEntries([...tracks.map((track) => {
       const url = recordedUrl(track);
       return [track.index, trackOffset(track, url)];
     }), ...mixerRecordings.map(({ id, url }) => [id, mixerRecordingOffset(url)])]));
-    engine?.mix(recordedLevels, playbackMix ? 1 : outputVolume);
+    engine?.mix(recordedLevels, playbackMix ? 1 : liveSwitchMuted ? 0 : outputVolume);
     if (playing && liveMediaApi && !backgroundListening) updateLiveKeeper(liveMediaApi);
     if (renderer) paintStaffHighlights(renderer);
+  }
+
+  function applyLiveOutput() {
+    if (renderer && ready) renderer.masterVolume = (liveSwitchMuted ? 0 : playbackMix ? 1 : outputVolume) * 0.45;
+    playbackMix?.update(liveSwitchMuted ? 0 : outputVolume, levelVolume);
   }
 
   async function loadCatalog(restoreSelection = false) {
@@ -618,6 +624,8 @@
     seekFrame = 0;
     revealScrub = false;
     playAttempt++;
+    cancelModeSwitch();
+    liveSwitchMuted = false;
     clearLiveMedia();
     clearListening();
     renderer?.destroy();
@@ -1042,7 +1050,9 @@
       current = duration;
     } else {
       reachedEnd = false;
-      renderer.timePosition = scorePosition(renderer) * 1000 / speed;
+      const position = scorePosition(renderer);
+      if (liveSwitchMuted) current = position;
+      else renderer.timePosition = position * 1000 / speed;
     }
   }
 
@@ -1117,6 +1127,7 @@
       });
       setNativeMediaAction("pause", () => {
         if (!active()) return;
+        cancelModeSwitch();
         livePausedAt = reachedEnd ? duration : Math.max(current, scorePosition(api));
         playAttempt++;
         cancelCountIn();
@@ -1193,7 +1204,7 @@
     });
   }
 
-  function clearListening() {
+  function clearListening(keepPlaying = false) {
     listeningAbort?.abort();
     listeningAbort = undefined;
     if (!listening) return;
@@ -1204,7 +1215,7 @@
     audio.removeAttribute("src");
     audio.load();
     URL.revokeObjectURL(url);
-    playing = false;
+    if (!keepPlaying) playing = false;
     if (navigator.mediaSession) {
       for (const action of nativeMediaActions) setNativeMediaAction(action, null);
       navigator.mediaSession.metadata = null;
@@ -1218,34 +1229,115 @@
     if (audioSession) audioSession.type = type;
   }
 
-  function setBackgroundListening(enabled: boolean) {
+  function cancelModeSwitch() {
+    const pending = modeSwitch;
+    modeSwitch = undefined;
+    pending?.controller.abort();
+  }
+
+  function storeBackgroundMode(enabled: boolean) {
+    backgroundListening = enabled;
+    localStorage.setItem("sheetplayer-background-listening", enabled ? "on" : "off");
+  }
+
+  async function setBackgroundListening(enabled: boolean) {
+    cancelModeSwitch();
+    if (enabled === backgroundListening) return;
     const api = renderer;
     const position = api ? scorePosition(api) : 0;
-    const resume = playing;
-    playAttempt++;
-    preparing = playing = false;
-    clearListening();
-    clearLiveMedia();
-    api?.pause();
-    engine?.stop();
-    cancelCountIn();
-    backgroundListening = enabled;
-    if (!enabled) setAudioSessionType("auto");
-    localStorage.setItem("sheetplayer-background-listening", enabled ? "on" : "off");
-    if (!api || !ready) return;
-    api.timePosition = position * 1000 / speed;
-    if (resume) {
-      if (enabled) void playListening(api, position);
-      else void togglePlayback();
+    if (!api || !ready || !playing) {
+      playAttempt++;
+      preparing = false;
+      clearListening();
+      clearLiveMedia();
+      api?.pause();
+      engine?.stop();
+      cancelCountIn();
+      storeBackgroundMode(enabled);
+      if (!enabled) setAudioSessionType("auto");
+      if (api && ready) api.timePosition = position * 1000 / speed;
+      return;
+    }
+
+    const controller = new AbortController();
+    modeSwitch = { enabled, controller };
+    try {
+      if (enabled) await playListening(api, position, controller.signal);
+      else await switchToLive(api, controller.signal);
+    } finally {
+      if (modeSwitch?.controller === controller) modeSwitch = undefined;
     }
   }
 
-  async function playListening(api: AlphaTabApi, position: number) {
+  async function switchToLive(api: AlphaTabApi, signal: AbortSignal) {
+    const previous = listening;
+    const active = engine;
+    if (!previous) return;
+    const position = () => previous.start + previous.audio.currentTime;
+    const stillCurrent = () => !signal.aborted && renderer === api && listening === previous && !previous.audio.paused;
+    let starting = false;
+    try {
+      api.player?.output.activate();
+      await prepareSynthSound(api);
+      await active?.prepare(selectedStems(), true);
+      if (!stillCurrent()) return;
+      await active?.cue(position(), speed, teachMeAdvance);
+      if (!stillCurrent()) return;
+
+      liveSwitchMuted = true;
+      applyLiveOutput();
+      api.timePosition = position() * 1000 / speed;
+      starting = true;
+      if (!await startLiveForSwitch(api, signal)) {
+        if (stillCurrent()) audioError = "Live audio did not start. Background listening is still playing.";
+        return;
+      }
+      if (!stillCurrent()) return;
+      const at = position();
+      api.timePosition = at * 1000 / speed;
+      clearListening(true);
+      storeBackgroundMode(false);
+      setAudioSessionType("auto");
+      liveSwitchMuted = false;
+      applyLiveOutput();
+      active?.synchronize(at, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
+      startLiveMedia(api);
+      activateClick();
+    } catch (error) {
+      if (!signal.aborted && renderer === api) audioError = error instanceof Error ? error.message : "Live playback could not start.";
+    } finally {
+      if (starting && renderer === api && backgroundListening) {
+        api.pause();
+        active?.stop();
+        liveSwitchMuted = false;
+        applyLiveOutput();
+      }
+    }
+  }
+
+  function startLiveForSwitch(api: AlphaTabApi, signal: AbortSignal) {
+    return new Promise<boolean>((resolve) => {
+      const canceled = () => finish(false);
+      const changed = ({ state }: { state: number }) => { if (state === 1) finish(true); };
+      const timer = setTimeout(canceled, 3000);
+      function finish(started: boolean) {
+        clearTimeout(timer);
+        api.playerStateChanged.off(changed);
+        signal.removeEventListener("abort", canceled);
+        resolve(started);
+      }
+      api.playerStateChanged.on(changed);
+      signal.addEventListener("abort", canceled, { once: true });
+      if (signal.aborted || !api.play()) finish(false);
+    });
+  }
+
+  async function playListening(api: AlphaTabApi, position: number, handoff?: AbortSignal) {
     const attempt = ++playAttempt;
-    preparing = true;
+    if (!handoff) preparing = true;
     audioError = "";
     if (attempt !== playAttempt || api !== renderer) return;
-    if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
+    if (!handoff && pendingSharedTiming) applySharedTiming(pendingSharedTiming);
     else applyMix();
     const range = api.playbackRange ?? undefined;
     const scoreEnd = Math.round(api.endTime * speed) / 1000;
@@ -1272,11 +1364,12 @@
     };
     const leadIn = Boolean(loopLeadIn);
     const key = JSON.stringify({ ...mix, leadIn, tracks: [...mix.tracks] });
+    let candidate: typeof listening;
     audioError = "";
     try {
       if (listening?.key !== key) {
-        clearListening();
-        if (fullScoreMix) {
+        if (!handoff) clearListening();
+        if (!handoff && fullScoreMix) {
           manualLoopPlayback = true;
           manualLoopFirstPassEndTick = null;
           manualLoopSeekPending = false;
@@ -1285,14 +1378,16 @@
         const controller = new AbortController();
         listeningAbort = controller;
         const alphaTab = await loadNotationEngine();
-        controller.signal.throwIfAborted();
-        const wave = await renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, controller.signal);
-        if (attempt !== playAttempt) return;
+        const signal = handoff ? AbortSignal.any([controller.signal, handoff]) : controller.signal;
+        signal.throwIfAborted();
+        const wave = await renderListeningMix(api, new alphaTab.synth.AudioExportOptions(), mix, signal);
+        if (attempt !== playAttempt || signal.aborted || (handoff && !playing)) return;
         const url = URL.createObjectURL(wave);
         const audio = new Audio(url);
         audio.loop = Boolean(exportRange) && !leadIn;
         audio.preservesPitch = true;
-        listening = { audio, key, url, start };
+        candidate = { audio, key, url, start };
+        if (!handoff) listening = candidate;
         const updateState = () => {
           if (listening?.audio !== audio) return;
           playing = !audio.paused && !audio.ended;
@@ -1326,6 +1421,40 @@
           clearListening();
           audioError = "Background audio could not play. Try again or turn off background listening in Settings.";
         });
+      }
+      if (handoff) {
+        if (!candidate) return;
+        const { audio } = candidate;
+        audio.playbackRate = speed;
+        audio.muted = true;
+        const at = scorePosition(api);
+        audio.currentTime = Math.max(0, Math.min(end - start, at - start));
+        if (!await startListeningForSwitch(audio, handoff)) {
+          if (!handoff.aborted && attempt === playAttempt) audioError = "The background mix did not start. Live playback is still playing.";
+          return;
+        }
+        if (attempt !== playAttempt || handoff.aborted || !playing) return;
+        const aligned = scorePosition(api);
+        if (aligned >= end) return;
+        if (Math.abs(audio.currentTime - (aligned - start)) > .08) {
+          audio.currentTime = Math.max(0, aligned - start);
+          if (!await waitForSwitchSeek(audio, handoff) || attempt !== playAttempt || handoff.aborted || !playing) return;
+        }
+        storeBackgroundMode(true);
+        api.pause();
+        engine?.stop();
+        clearLiveMedia();
+        if (fullScoreMix) {
+          manualLoopPlayback = true;
+          manualLoopFirstPassEndTick = null;
+          manualLoopSeekPending = false;
+          if (api.playbackRange) api.playbackRange = null;
+        }
+        listening = candidate;
+        audio.muted = false;
+      }
+      if (candidate && listening === candidate) {
+        const { audio } = candidate;
         setAudioSessionType("playback");
         const session = navigator.mediaSession;
         if (session) {
@@ -1338,7 +1467,7 @@
               if (listening?.audio === audio) audioError = "Use Play in Sheetplayer to resume background audio.";
             });
           });
-          setNativeMediaAction("pause", () => audio.pause());
+          setNativeMediaAction("pause", () => { cancelModeSwitch(); audio.pause(); });
           setNativeMediaAction("stop", stop);
           setNativeMediaAction("seekto", ({ seekTime }) => {
             if (seekTime !== undefined) seekListening(start + seekTime);
@@ -1347,20 +1476,68 @@
           setNativeMediaAction("seekforward", ({ seekOffset }) => seekListening(start + audio.currentTime + (seekOffset ?? 10)));
         }
       }
+      if (handoff) {
+        publishListeningPosition();
+        watchListeningPosition();
+        return;
+      }
+      if (!listening) return;
       listening.audio.playbackRate = speed;
       seekListening(position >= end ? start : position);
       await listening.audio.play();
     } catch (error) {
-      if (attempt !== playAttempt) return;
+      if (attempt !== playAttempt || handoff?.aborted) return;
       audioError = error instanceof DOMException && error.name === "NotAllowedError"
         ? "The mix is ready. Press Play again to start."
         : error instanceof Error ? error.message : "Background audio could not start.";
     } finally {
+      if (candidate && candidate !== listening) {
+        candidate.audio.pause();
+        candidate.audio.removeAttribute("src");
+        candidate.audio.load();
+        URL.revokeObjectURL(candidate.url);
+      }
       if (attempt === playAttempt) {
-        preparing = false;
+        if (!handoff) preparing = false;
         listeningAbort = undefined;
       }
     }
+  }
+
+  function waitForSwitchSeek(audio: HTMLAudioElement, signal: AbortSignal) {
+    if (!audio.seeking) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      const canceled = () => finish(false);
+      const ready = () => finish(true);
+      const timer = setTimeout(canceled, 1500);
+      function finish(ok: boolean) {
+        clearTimeout(timer);
+        audio.removeEventListener("seeked", ready);
+        signal.removeEventListener("abort", canceled);
+        resolve(ok);
+      }
+      audio.addEventListener("seeked", ready);
+      signal.addEventListener("abort", canceled, { once: true });
+      if (signal.aborted) finish(false);
+    });
+  }
+
+  function startListeningForSwitch(audio: HTMLAudioElement, signal: AbortSignal) {
+    return new Promise<boolean>((resolve) => {
+      const canceled = () => finish(false);
+      const started = () => finish(true);
+      const timer = setTimeout(canceled, 6000);
+      function finish(ok: boolean) {
+        clearTimeout(timer);
+        audio.removeEventListener("playing", started);
+        signal.removeEventListener("abort", canceled);
+        resolve(ok);
+      }
+      audio.addEventListener("playing", started);
+      signal.addEventListener("abort", canceled, { once: true });
+      if (signal.aborted) finish(false);
+      else void audio.play().then(started, canceled);
+    });
   }
 
   function refreshListeningRange(api: AlphaTabApi, position = scorePosition(api)) {
@@ -1478,6 +1655,7 @@
   async function togglePlayback(resuming = false) {
     const api = renderer;
     if (!api || !ready) return;
+    cancelModeSwitch();
     if (countInPending) {
       cancelCountIn();
       playAttempt++;
@@ -1551,6 +1729,7 @@
   }
 
   function stop() {
+    cancelModeSwitch();
     livePausedAt = undefined;
     cancelCountIn();
     reachedEnd = restoreEnd = false;
@@ -3516,6 +3695,7 @@
       systemPalette.removeEventListener("change", updateSystemPalette);
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
+      cancelModeSwitch();
       clearLiveMedia();
       clearListening();
       if (backgroundListening) setAudioSessionType("auto");
@@ -3581,7 +3761,7 @@
           <SingingPreferences bind:configured={singingConfigured} {groups} {voiceGroups} scoreId={selected?.id ?? null} scoreGroups={selected?.groups ?? []}
             tracks={tracks.map((track) => ({ index: track.index, name: displayTrackName(track, midiVoiceAssignments), family: singingFamily(track) }))}
             on:selectionchange={updateSingingSelection} />
-          <button type="button" aria-pressed={backgroundListening} on:click={() => setBackgroundListening(!backgroundListening)}>Background listening</button>
+          <button type="button" aria-pressed={modeSwitch?.enabled ?? backgroundListening} on:click={() => setBackgroundListening(!(modeSwitch?.enabled ?? backgroundListening))}>Background listening</button>
           {#if backgroundListening}<p class="muted">Uses a prepared mix for screen lock and background playback. Pause and play to apply mixer, click, and transposition changes.</p>{/if}
         </section>
         <ChoirConcerts bind:groups bind:concerts {scores} {hiddenScores} {openScore} {title} updateCatalog={async () => {
