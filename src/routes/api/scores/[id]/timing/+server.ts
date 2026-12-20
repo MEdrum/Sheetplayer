@@ -70,7 +70,7 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
     return json({ advance: null }, { headers });
   }
   if (typeof recording !== "string" || typeof automatic !== "boolean" ||
-      !Number.isInteger(advance) || Math.abs(advance) > (recording ? (automatic ? 10250 : 10000) : 250) ||
+      !Number.isInteger(advance) || Math.abs(advance) > (recording ? (automatic ? 10250 : 120000) : 250) ||
       (!recording && automatic)) throw error(400, "Invalid timing offset.");
   if (recording && !recordings.has(recording)) throw error(404, "Shared recording not found.");
   return json({ advance: accessStore().saveSharedTiming(score.id, recording, advance, automatic) }, { headers });

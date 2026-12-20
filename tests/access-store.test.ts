@@ -277,3 +277,36 @@ it("imports PDF page starts only once and keeps edits scoped to the companion PD
   expect(access.pdfBoundaries("song", "replacement")).toBeNull();
   expect(access.pdfBoundaries("other-song", "pdf")).toBeNull();
 });
+
+it("counts reusable invite redemptions, expires grants and revokes only the affected link", async () => {
+  const { access, settings } = open();
+  const choir = access.createGroup("Access");
+  const browser = "same-browser";
+  await settings.update(browser, { tempo: 75 });
+  const profile = settings.profile(browser);
+  const input = {
+    name: "Invite", groupIds: [choir.id], accent: "#000000", secondaryAccent: "#ffffff", expiresAt: null
+  };
+  const expiring = access.createInvitation({ ...input, sessionDays: 1 });
+  access.savePersonalAudio(profile, "piece", 0, { id: "take", name: "Mine.wav", mime: "audio/wav", shared: false });
+  expect(access.acceptInvitation(profile, expiring.token, Date.now() - 172800000)).not.toBeNull();
+  expect(access.groupsForProfile(profile)).toEqual([]);
+  expect(access.acceptInvitation(profile, expiring.token)).not.toBeNull();
+  const other = access.createInvitation(input);
+  access.acceptInvitation(profile, other.token);
+  access.acceptInvitation("other-profile", expiring.token);
+  expect(access.listInvitations()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: expiring.invitation.id, uses: 3, sessionDays: 1 })
+  ]));
+  expect(access.revokeInvitationAccess(expiring.invitation.id)).toBe(true);
+  expect(access.groupsForProfile("other-profile")).toEqual([]);
+  expect(access.acceptInvitation("new-profile", expiring.token)).toBeNull();
+  expect(access.groupsForProfile(profile)).toEqual([choir]);
+  expect(access.revokeInvitationAccess(other.invitation.id)).toBe(true);
+  expect(access.groupsForProfile(profile)).toEqual([]);
+  const replacement = access.createInvitation(input);
+  access.acceptInvitation(settings.profile(browser), replacement.token);
+  expect(access.groupsForProfile(profile)).toEqual([choir]);
+  expect(access.accessibleAudio(profile, "piece").map(({ id }) => id)).toEqual(["take"]);
+  expect((await settings.get(browser)).tempo).toBe(75);
+});

@@ -16,7 +16,7 @@ export const POST: RequestHandler = async ({ cookies, request, url, setHeaders }
   requireAdmin(cookies);
   let body: {
     name?: unknown; groupIds?: unknown; accent?: unknown;
-    secondaryAccent?: unknown; expiresIn?: unknown;
+    secondaryAccent?: unknown; expiresIn?: unknown; sessionDays?: unknown;
   };
   try {
     body = await request.json();
@@ -33,15 +33,19 @@ export const POST: RequestHandler = async ({ cookies, request, url, setHeaders }
       typeof body.secondaryAccent !== "string" || !color.test(body.secondaryAccent)) {
     return json({ message: "Choose valid theme colors." }, { status: 400 });
   }
-  if (body.expiresIn !== "never" && !(typeof body.expiresIn === "string" && body.expiresIn in expiry)) {
+  if (body.expiresIn !== "never" && !(typeof body.expiresIn === "string" && Object.hasOwn(expiry, body.expiresIn))) {
     return json({ message: "Choose a valid invitation expiry." }, { status: 400 });
+  }
+  const sessionDays = body.sessionDays ?? null;
+  if (sessionDays !== null && (typeof sessionDays !== "number" || !Number.isInteger(sessionDays) || sessionDays < 1 || sessionDays > 3650)) {
+    return json({ message: "Choose an access duration from 1 to 3650 days, or leave it blank." }, { status: 400 });
   }
   const expiresAt = body.expiresIn === "never" ? null :
     Date.now() + expiry[body.expiresIn as keyof typeof expiry] * 24 * 60 * 60 * 1000;
   try {
     const result = accessStore().createInvitation({
       name: body.name, groupIds: body.groupIds as string[], accent: body.accent,
-      secondaryAccent: body.secondaryAccent, expiresAt
+      secondaryAccent: body.secondaryAccent, expiresAt, sessionDays
     });
     return json({
       invitation: result.invitation,

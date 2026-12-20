@@ -140,8 +140,7 @@ test("rehearses one voice at a slower tempo, looping a measure", async ({ page }
   await expect.poll(async () => (await surface.boundingBox())!.width).toBeCloseTo(initialSurface.width, -1);
   expect(await page.evaluate(() => window.innerWidth)).toBe(initialViewport);
   for (let step = 0; step < 12; step++) await page.keyboard.press("Control+Minus");
-  const zoomedOutSurface = (await surface.boundingBox())!;
-  expect(zoomedOutSurface.width).toBeLessThan(initialSurface.width);
+  await expect.poll(async () => (await surface.boundingBox())!.width).toBeLessThan(initialSurface.width);
   expect(await page.evaluate(() => window.innerWidth)).toBe(initialViewport);
   await page.keyboard.press("Control+0");
   await expect(page.getByLabel("Show")).toBeVisible();
@@ -452,7 +451,16 @@ test("pairs independent browser profiles, synchronizes edits and unlinks", async
 });
 
 test("exposes the PWA manifest and service worker", async ({ request }) => {
-  expect((await request.get("/manifest.webmanifest")).ok()).toBe(true);
+  const response = await request.get("/manifest.webmanifest");
+  expect(response.ok()).toBe(true);
+  const manifest = await response.json();
+  expect(manifest.display).toBe("standalone");
+  for (const size of [192, 512]) {
+    const icon = manifest.icons.find(({ sizes }: { sizes: string }) => sizes === size + "x" + size);
+    const png = await (await request.get(icon.src)).body();
+    expect(png.readUInt32BE(16)).toBe(size);
+    expect(png.readUInt32BE(20)).toBe(size);
+  }
   expect((await request.get("/sw.js")).ok()).toBe(true);
 });
 
@@ -1824,7 +1832,7 @@ test("uses cached automatic renditions and restores the detected offset after cl
   const player = recording.locator("audio");
   const offset = recording.getByLabel("Advance (ms)", { exact: true });
   await expect(warp).toHaveAttribute("aria-pressed", "true");
-  await expect(warp).toContainText("83%");
+  await expect(warp).toContainText("Pitch fit 83 / 100");
   await expect(player).toHaveAttribute("src", /\?processed=warp$/);
   await expect(offset).toHaveValue("197");
   await expect(page.getByRole("region", { name: "Other.wav" }).getByRole("button", { name: /Time warp/ })).toBeDisabled();
@@ -1885,7 +1893,7 @@ test("shows a quiet right-channel recording in the timing editor", async ({ page
   await page.getByRole("button", { name: "Score audio", exact: true }).click();
   const clip = page.waitForRequest((request) => new URL(request.url()).searchParams.has("preview"));
   await page.getByRole("button", { name: "Adjust timing", exact: true }).click();
-  expect(new URL((await clip).url()).searchParams.get("preview")).toBe("0,16");
+  expect(new URL((await clip).url()).searchParams.get("preview")).toBe("0,17");
   const editor = page.getByRole("dialog", { name: "Adjust recording timing" });
   await expect(editor.getByRole("button", { name: "Play preview" })).toBeVisible();
   await expect.poll(() => editor.locator("canvas").evaluate((element: HTMLCanvasElement) => {
@@ -1903,6 +1911,16 @@ test("shows a quiet right-channel recording in the timing editor", async ({ page
   });
   await expect.poll(async () => (await starts()).length).toBe(2);
   await expect(editor.getByText("80 ms", { exact: true })).toBeVisible();
+  await editor.getByLabel("Preview section").selectOption("2");
+  await expect(editor.getByText(/Preview from 4 s/)).toBeVisible();
+  const priorStarts = (await starts()).length;
+  await editor.getByRole("button", { name: "Play preview" }).click();
+  await expect.poll(async () => (await starts()).length).toBeGreaterThanOrEqual(priorStarts + 2);
+  const base = editor.getByLabel("Base advance (seconds)");
+  await base.fill("25");
+  await base.press("Tab");
+  await expect(editor.getByText("25000 ms", { exact: true })).toBeVisible();
+  await expect(editor.getByRole("slider", { name: "Fine advance" })).toHaveAttribute("step", "1");
 });
 
 test("uses the chosen instrument and metronome sound during playback", async ({ page }) => {

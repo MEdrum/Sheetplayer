@@ -8,3 +8,24 @@ export const DELETE: RequestHandler = ({ cookies, params, setHeaders }) => {
   if (!accessStore().revokeInvitation(params.id ?? "")) return json({ message: "Invitation not found." }, { status: 404 });
   return json({ revoked: true });
 };
+
+export const POST: RequestHandler = ({ cookies, params, request, url, setHeaders }) => {
+  setHeaders({ "cache-control": "private, no-store" });
+  requireAdmin(cookies);
+  if (request.headers.get("origin") !== url.origin) return json({ message: "Invalid request origin." }, { status: 403 });
+  if (!accessStore().revokeInvitationAccess(params.id ?? "")) return json({ message: "Invitation access already revoked or not found." }, { status: 404 });
+  return json({ revoked: true });
+};
+
+export const PATCH: RequestHandler = async ({ cookies, params, request, url, setHeaders }) => {
+  setHeaders({ "cache-control": "private, no-store" });
+  requireAdmin(cookies);
+  if (request.headers.get("origin") !== url.origin) return json({ message: "Invalid request origin." }, { status: 403 });
+  const body = await request.json().catch(() => null);
+  const days: unknown = body?.sessionDays;
+  if (days !== null && (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 3650)) {
+    return json({ message: "Choose an access duration from 1 to 3650 days, or leave it blank." }, { status: 400 });
+  }
+  if (!accessStore().setInvitationSessionDays(params.id ?? "", days)) return json({ message: "Active invitation not found." }, { status: 404 });
+  return json({ updated: true });
+};

@@ -6,7 +6,7 @@
   type Share = { id: string; name: string; url: string; groups: Group[] };
   type Invitation = {
     id: string; name: string; groups: Group[]; createdAt: number;
-    expiresAt: number | null; revokedAt: number | null;
+    expiresAt: number | null; revokedAt: number | null; accessRevokedAt: number | null; uses: number; sessionDays: number | null;
   };
   type AdminStatus = { authenticated: boolean; linked: boolean; passwordRequired: boolean };
   type CacheStats = {
@@ -37,6 +37,7 @@
   let accent = "#7554a4";
   let secondaryAccent = "#d97755";
   let expiresIn = "week";
+  let sessionDays: number | undefined;
   let generatedUrl = "";
   let message = "";
   let busy = false;
@@ -261,7 +262,7 @@
     generatedUrl = "";
     try {
       const result = await api<{ url: string }>("/api/admin/invitations", "POST", {
-        name: inviteName, groupIds: selectedGroups, accent, secondaryAccent, expiresIn
+        name: inviteName, groupIds: selectedGroups, accent, secondaryAccent, expiresIn, sessionDays: sessionDays ?? null
       });
       generatedUrl = result.url;
       inviteName = "";
@@ -273,17 +274,31 @@
     }
   }
 
-  async function revokeInvitation(invitation: Invitation) {
+  async function revokeInvitation(invitation: Invitation, revokeAccess = false) {
+    if (revokeAccess && !confirm("Disable this link and revoke all choir access granted through it?")) return;
     try {
-      await api(`/api/admin/invitations/${encodeURIComponent(invitation.id)}`, "DELETE");
+      await api(`/api/admin/invitations/${encodeURIComponent(invitation.id)}`, revokeAccess ? "POST" : "DELETE");
       await refresh();
     } catch (error) {
       message = error instanceof Error ? error.message : "Could not revoke invitation.";
     }
   }
 
+  async function changeInvitationDuration(invitation: Invitation, input: HTMLInputElement) {
+    if (!input.reportValidity()) return;
+    const sessionDays = input.value ? input.valueAsNumber : null;
+    try {
+      await api(`/api/admin/invitations/${encodeURIComponent(invitation.id)}`, "PATCH", { sessionDays });
+      invitations = invitations.map((item) => item.id === invitation.id ? { ...item, sessionDays } : item);
+    } catch (error) {
+      input.value = invitation.sessionDays?.toString() ?? "";
+      message = error instanceof Error ? error.message : "Could not update access duration.";
+    }
+  }
+
   function expiryLabel(invitation: Invitation) {
-    if (invitation.revokedAt) return "Revoked";
+    if (invitation.accessRevokedAt) return "Access revoked";
+    if (invitation.revokedAt) return "Link disabled";
     if (invitation.expiresAt === null) return "Never expires";
     return invitation.expiresAt <= Date.now() ? "Expired" : `Expires ${new Date(invitation.expiresAt).toLocaleDateString()}`;
   }
@@ -465,6 +480,7 @@
         <div class="row">
           <label>Primary color <input type="color" bind:value={accent} /></label>
           <label>Secondary color <input type="color" bind:value={secondaryAccent} /></label>
+          <label>Access duration in days <input type="number" min="1" max="3650" placeholder="Indefinite" bind:value={sessionDays} /></label>
           <label>Link expires
             <select bind:value={expiresIn}>
               <option value="day">In 1 day</option>
@@ -487,8 +503,13 @@
         <ul>
           {#each invitations as invitation (invitation.id)}
             <li>
-              <span><strong>{invitation.name}</strong><small>{invitation.groups.map((group) => group.name).join(", ")} · {expiryLabel(invitation)}</small></span>
-              {#if !invitation.revokedAt}<button type="button" onclick={() => revokeInvitation(invitation)}>Revoke</button>{/if}
+              <span><strong>{invitation.name}</strong><small>{invitation.groups.map((group) => group.name).join(", ")} · {expiryLabel(invitation)} · {invitation.uses} recorded {invitation.uses === 1 ? "use" : "uses"} · {invitation.sessionDays === null ? "Indefinite access" : invitation.sessionDays + " days per use"}</small></span>
+              {#if !invitation.revokedAt}
+                <label>Future access days <input type="number" min="1" max="3650" placeholder="Indefinite"
+                  value={invitation.sessionDays ?? ""} onchange={(event) => changeInvitationDuration(invitation, event.currentTarget)} /></label>
+                <button type="button" onclick={() => revokeInvitation(invitation)}>Disable link</button>
+              {/if}
+              {#if !invitation.accessRevokedAt}<button type="button" onclick={() => revokeInvitation(invitation, true)}>Revoke access</button>{/if}
             </li>
           {/each}
         </ul>

@@ -27,6 +27,9 @@ export interface Invitation {
   createdAt: number;
   expiresAt: number | null;
   revokedAt: number | null;
+  accessRevokedAt: number | null;
+  sessionDays: number | null;
+  uses: number;
 }
 
 export interface NewInvitation {
@@ -35,6 +38,7 @@ export interface NewInvitation {
   accent: string;
   secondaryAccent: string;
   expiresAt: number | null;
+  sessionDays?: number | null;
 }
 
 export interface Share {
@@ -137,6 +141,31 @@ export class AccessStore {
       CREATE TABLE IF NOT EXISTS midi_voice_assignments (
         score_id TEXT PRIMARY KEY, track_names TEXT NOT NULL, assignments TEXT NOT NULL
       );
+    `);
+    const invitationColumns = this.db.prepare("PRAGMA table_info(invitations)").all();
+    if (!invitationColumns.some(({ name }) => name === "uses")) {
+      this.db.exec(`
+        BEGIN IMMEDIATE;
+        ALTER TABLE invitations ADD COLUMN uses INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE invitations ADD COLUMN session_days INTEGER;
+        ALTER TABLE invitations ADD COLUMN access_revoked_at INTEGER;
+        UPDATE invitations SET uses = (SELECT COUNT(DISTINCT profile) FROM memberships WHERE invitation_id = invitations.id);
+        COMMIT;
+      `);
+    }
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS invitation_grants (
+        profile TEXT NOT NULL, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        invitation_id TEXT NOT NULL, added_at INTEGER NOT NULL, expires_at INTEGER,
+        PRIMARY KEY (profile, group_id, invitation_id)
+      );
+      INSERT OR IGNORE INTO invitation_grants(profile, group_id, invitation_id, added_at)
+        SELECT profile, group_id, invitation_id, added_at FROM memberships;
+      CREATE VIEW IF NOT EXISTS active_memberships AS
+        SELECT DISTINCT grants.profile, grants.group_id FROM invitation_grants grants
+        LEFT JOIN invitations ON invitations.id = grants.invitation_id
+        WHERE invitations.access_revoked_at IS NULL
+          AND (grants.expires_at IS NULL OR grants.expires_at > unixepoch('subsec') * 1000);
     `);
     if (!this.db.prepare("PRAGMA table_info(concerts)").all().some((column) => column.name === "time")) {
       this.db.exec("ALTER TABLE concerts ADD COLUMN time TEXT NOT NULL DEFAULT ''");
@@ -396,7 +425,7 @@ export class AccessStore {
       FROM uploads
       WHERE EXISTS (
         SELECT 1 FROM upload_groups
-        JOIN memberships ON memberships.group_id = upload_groups.group_id
+        JOIN active_memberships AS memberships ON memberships.group_id = upload_groups.group_id
         WHERE upload_groups.upload_id = uploads.id AND memberships.profile = ?
       ) OR (uploads.owner_profile = ? AND NOT EXISTS (
         SELECT 1 FROM upload_groups WHERE upload_groups.upload_id = uploads.id
@@ -424,14 +453,14 @@ export class AccessStore {
     const invitationId = id();
     const inviteToken = token();
     this.db.prepare(`
-      INSERT INTO invitations (id, token_hash, name, group_ids, accent, secondary_accent, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO invitations (id, token_hash, name, group_ids, accent, secondary_accent, created_at, expires_at, session_days)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(invitationId, digest(inviteToken), input.name.trim(), JSON.stringify(input.groupIds),
-      input.accent, input.secondaryAccent, now, input.expiresAt);
+      input.accent, input.secondaryAccent, now, input.expiresAt, input.sessionDays ?? null);
     return {
       invitation: {
         id: invitationId, name: input.name.trim(), groups, accent: input.accent,
-        secondaryAccent: input.secondaryAccent, createdAt: now, expiresAt: input.expiresAt, revokedAt: null
+        secondaryAccent: input.secondaryAccent, createdAt: now, expiresAt: input.expiresAt, revokedAt: null, accessRevokedAt: null, sessionDays: input.sessionDays ?? null, uses: 0
       },
       token: inviteToken
     };
@@ -440,11 +469,11 @@ export class AccessStore {
   listInvitations(): Invitation[] {
     const rows = this.db.prepare(`
       SELECT id, name, group_ids AS groupIds, accent, secondary_accent AS secondaryAccent,
-        created_at AS createdAt, expires_at AS expiresAt, revoked_at AS revokedAt
+        created_at AS createdAt, expires_at AS expiresAt, revoked_at AS revokedAt, access_revoked_at AS accessRevokedAt, session_days AS sessionDays, uses
       FROM invitations ORDER BY created_at DESC
     `).all() as {
       id: string; name: string; groupIds: string; accent: string; secondaryAccent: string;
-      createdAt: number; expiresAt: number | null; revokedAt: number | null;
+      createdAt: number; expiresAt: number | null; revokedAt: number | null; accessRevokedAt: number | null; sessionDays: number | null; uses: number;
     }[];
     const groups = this.listGroups();
     return rows.map(({ groupIds, ...invitation }) => {
@@ -458,40 +487,69 @@ export class AccessStore {
       .run(now, invitationId).changes > 0;
   }
 
+  setInvitationSessionDays(invitationId: string, days: number | null): boolean {
+    return this.db.prepare("UPDATE invitations SET session_days = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(days, invitationId).changes > 0;
+  }
+
+  revokeInvitationAccess(invitationId: string, now = Date.now()): boolean {
+    return this.db.prepare(`
+      UPDATE invitations SET revoked_at = COALESCE(revoked_at, ?), access_revoked_at = ?
+      WHERE id = ? AND access_revoked_at IS NULL
+    `).run(now, now, invitationId).changes > 0;
+  }
+
   acceptInvitation(profile: string, inviteToken: string, now = Date.now()): { accent: string; secondaryAccent: string } | null {
-    const invitation = this.db.prepare(`
-      SELECT id, group_ids AS groupIds, accent, secondary_accent AS secondaryAccent, expires_at AS expiresAt, revoked_at AS revokedAt
-      FROM invitations WHERE token_hash = ?
-    `).get(digest(inviteToken)) as {
-      id: string; groupIds: string; accent: string; secondaryAccent: string;
-      expiresAt: number | null; revokedAt: number | null;
-    } | undefined;
-    if (!invitation || invitation.revokedAt || (invitation.expiresAt !== null && invitation.expiresAt <= now)) return null;
-    const invitedGroups: string[] = JSON.parse(invitation.groupIds);
-    const existingGroups = new Set(this.listGroups().map((group) => group.id));
-    const groups = invitedGroups.filter((group) => existingGroups.has(group));
-    if (!groups.length) return null;
-    const insert = this.db.prepare(`
-      INSERT OR IGNORE INTO memberships (profile, group_id, invitation_id, added_at) VALUES (?, ?, ?, ?)
-    `);
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      for (const group of groups) insert.run(profile, group, invitation.id, now);
+      const invitation = this.db.prepare(`
+        SELECT id, group_ids AS groupIds, accent, secondary_accent AS secondaryAccent, expires_at AS expiresAt, revoked_at AS revokedAt, session_days AS sessionDays
+        FROM invitations WHERE token_hash = ?
+      `).get(digest(inviteToken)) as {
+        id: string; groupIds: string; accent: string; secondaryAccent: string;
+        expiresAt: number | null; revokedAt: number | null; sessionDays: number | null;
+      } | undefined;
+      if (!invitation || invitation.revokedAt !== null || (invitation.expiresAt !== null && invitation.expiresAt <= now)) {
+        this.db.exec("COMMIT");
+        return null;
+      }
+      const invitedGroups: string[] = JSON.parse(invitation.groupIds);
+      const existingGroups = new Set(this.listGroups().map((group) => group.id));
+      const groups = invitedGroups.filter((group) => existingGroups.has(group));
+      if (!groups.length) {
+        this.db.exec("COMMIT");
+        return null;
+      }
+      const insert = this.db.prepare(`
+        INSERT INTO invitation_grants (profile, group_id, invitation_id, added_at, expires_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(profile, group_id, invitation_id) DO UPDATE SET expires_at = excluded.expires_at
+      `);
+      const expiresAt = invitation.sessionDays === null ? null : now + invitation.sessionDays * 86400000;
+      for (const group of groups) insert.run(profile, group, invitation.id, now, expiresAt);
+      this.db.prepare("UPDATE invitations SET uses = uses + 1 WHERE id = ?").run(invitation.id);
+      this.db.exec("COMMIT");
+      return { accent: invitation.accent, secondaryAccent: invitation.secondaryAccent };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  leaveGroup(profile: string, groupId: string): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("DELETE FROM memberships WHERE profile = ? AND group_id = ?").run(profile, groupId);
+      this.db.prepare("DELETE FROM invitation_grants WHERE profile = ? AND group_id = ?").run(profile, groupId);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
-    return { accent: invitation.accent, secondaryAccent: invitation.secondaryAccent };
-  }
-
-  leaveGroup(profile: string, groupId: string): void {
-    this.db.prepare("DELETE FROM memberships WHERE profile = ? AND group_id = ?").run(profile, groupId);
   }
 
   choirVisibility(profile: string) {
     return this.db.prepare(`SELECT group_id AS groupId, score_id AS scoreId, recording, enabled
-      FROM choir_visibility JOIN memberships USING (group_id) WHERE profile = ?`)
+      FROM choir_visibility JOIN active_memberships AS memberships USING (group_id) WHERE profile = ?`)
       .all(profile) as { groupId: string; scoreId: string; recording: string; enabled: number }[];
   }
 
@@ -499,7 +557,7 @@ export class AccessStore {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const update = this.db.prepare(`INSERT INTO choir_visibility (group_id, score_id, recording, enabled)
-        SELECT group_id, ?, ?, ? FROM memberships WHERE profile = ? AND group_id = ?
+        SELECT group_id, ?, ?, ? FROM active_memberships AS memberships WHERE profile = ? AND group_id = ?
         ON CONFLICT (group_id, score_id, recording) DO UPDATE SET enabled = excluded.enabled`);
       for (const id of groupIds) update.run(score, recording, Number(enabled), profile, id);
       this.db.exec("COMMIT");
@@ -513,7 +571,7 @@ export class AccessStore {
     const concerts = this.db.prepare(`
       SELECT concerts.id, group_id AS groupId, name, date, time FROM concerts
       WHERE EXISTS (
-        SELECT 1 FROM memberships WHERE profile = ?
+        SELECT 1 FROM active_memberships AS memberships WHERE profile = ?
         AND (memberships.group_id = concerts.group_id OR EXISTS (
           SELECT 1 FROM concert_choirs WHERE concert_id = concerts.id AND group_id = memberships.group_id
         ))
@@ -534,7 +592,7 @@ export class AccessStore {
     try {
       const inserted = this.db.prepare(`
         INSERT INTO concerts (id, group_id, name, date, time)
-        SELECT ?, group_id, ?, ?, ? FROM memberships WHERE profile = ? AND group_id = ?
+        SELECT ?, group_id, ?, ?, ? FROM active_memberships AS memberships WHERE profile = ? AND group_id = ?
         AND (? = '' OR EXISTS (
           SELECT 1 FROM concerts WHERE id = ? AND (concerts.group_id = memberships.group_id OR EXISTS (
             SELECT 1 FROM concert_choirs WHERE concert_id = concerts.id AND group_id = memberships.group_id
@@ -562,7 +620,7 @@ export class AccessStore {
     try {
       const updated = this.db.prepare(`UPDATE concerts SET name = ?, date = ?, time = ?
         WHERE id = ? AND EXISTS (
-          SELECT 1 FROM memberships WHERE profile = ? AND (memberships.group_id = concerts.group_id OR EXISTS (
+          SELECT 1 FROM active_memberships AS memberships WHERE profile = ? AND (memberships.group_id = concerts.group_id OR EXISTS (
             SELECT 1 FROM concert_choirs WHERE concert_id = concerts.id AND group_id = memberships.group_id
           ))
         )`)
@@ -581,7 +639,7 @@ export class AccessStore {
 
   private addConcertChoirs(profile: string, concertId: string, groupIds: string[]) {
     const insert = this.db.prepare(`INSERT OR IGNORE INTO concert_choirs (concert_id, group_id)
-      SELECT ?, group_id FROM memberships WHERE profile = ? AND group_id = ?
+      SELECT ?, group_id FROM active_memberships AS memberships WHERE profile = ? AND group_id = ?
       AND group_id <> (SELECT group_id FROM concerts WHERE id = ?)`);
     for (const groupId of groupIds) insert.run(concertId, profile, groupId, concertId);
   }
@@ -692,7 +750,7 @@ export class AccessStore {
   groupsForProfile(profile: string): Group[] {
     return this.db.prepare(`
       SELECT groups.id, groups.name, groups.created_at AS createdAt
-      FROM groups JOIN memberships ON memberships.group_id = groups.id
+      FROM groups JOIN active_memberships AS memberships ON memberships.group_id = groups.id
       WHERE memberships.profile = ? ORDER BY groups.name COLLATE NOCASE
     `).all(profile).map((row) => ({ id: String(row.id), name: String(row.name), createdAt: Number(row.createdAt) }));
   }

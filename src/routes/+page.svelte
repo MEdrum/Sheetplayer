@@ -108,11 +108,28 @@
   let visibilityMessage = "";
   let visibilityRequest = 0;
   let preview: HTMLAudioElement | undefined;
+  type InstallPrompt = Event & { prompt: () => Promise<unknown>; userChoice: Promise<{ outcome: string }> };
+  let installPrompt: InstallPrompt | undefined;
+  let installed = false;
+  let showInstallHelp = false;
+
+  async function installApp() {
+    const prompt = installPrompt;
+    if (!prompt) {
+      showInstallHelp = !showInstallHelp;
+      return;
+    }
+    installPrompt = undefined;
+    try {
+      await prompt.prompt();
+      if ((await prompt.userChoice).outcome === "accepted") installed = true;
+    } catch { showInstallHelp = true; }
+  }
+
   let timingPreview: {
-    url: string; name: string; start: number; length: number; initialOffset: number;
-    beats: { time: number; accent: boolean }[];
-    renderReference: (signal: AbortSignal) => Promise<AudioBuffer>;
-    movePlayhead: (seconds: number) => void;
+    url: string; name: string; initialOffset: number; sections: string[];
+    sectionAt: (index: number) => { start: number; length: number; beats: { time: number; accent: boolean }[] };
+    renderReference: (start: number, end: number, signal: AbortSignal) => Promise<AudioBuffer>;
   } | null = null;
   let uploads: { part: number; id: string; name: string; shared: boolean; owned: boolean }[] = [];
   let audioWorking = false;
@@ -622,6 +639,7 @@
     followObserver?.disconnect();
     smoothContentHeight = 0;
     cancelAnimationFrame(seekFrame);
+    clearTimeout(zoomTimer);
     seekFrame = 0;
     revealScrub = false;
     playAttempt++;
@@ -1814,7 +1832,16 @@
     } else if (!seekListening(target)) api.timePosition = target * 1000 / speed;
   }
 
+  let zoomTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function queueScoreZoom() {
+    clearTimeout(zoomTimer);
+    zoomTimer = setTimeout(updateDisplay, 70);
+  }
+
   function updateDisplay() {
+    clearTimeout(zoomTimer);
+    zoomTimer = undefined;
     if (!renderer) return;
     renderer.settings.display.scale = zoom / 100;
     renderer.settings.display.layoutMode = horizontal || followMode === "smooth" ? 1 : 0;
@@ -1842,15 +1869,20 @@
   function changeScoreZoom(direction: number) {
     if (followMode === "smooth" && smoothFit) zoom = smoothZoom;
     smoothFit = false;
-    zoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom) : 300, zoom + direction * 10));
-    updateDisplay();
+    zoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom + 100) : 300, zoom + direction * 10));
+    queueScoreZoom();
   }
 
   function zoomScoreWithWheel(event: WheelEvent) {
     if (!(event.target instanceof Element) || !event.target.closest(".score-frame")) return;
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
-    changeScoreZoom(event.deltaY < 0 ? 1 : -1);
+    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1);
+    const previous = followMode === "smooth" && smoothFit ? smoothZoom : zoom;
+    smoothFit = false;
+    zoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom + 100) : 300,
+      previous * Math.exp(-Math.max(-120, Math.min(120, delta)) / 1200)));
+    queueScoreZoom();
   }
 
   function touchDistance(touches: TouchList) {
@@ -1867,11 +1899,11 @@
     if (event.touches.length !== 2 || !pinchStartDistance) return;
     event.preventDefault();
     const scaledZoom = pinchStartZoom * touchDistance(event.touches) / pinchStartDistance;
-    const nextZoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom) : 300, Math.round(scaledZoom / 5) * 5));
+    const nextZoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom + 100) : 300, Math.round(scaledZoom / 5) * 5));
     if (nextZoom === zoom) return;
     smoothFit = false;
     zoom = nextZoom;
-    updateDisplay();
+    queueScoreZoom();
   }
 
   function endScorePinch(event: TouchEvent) {
@@ -2923,7 +2955,7 @@
 
   function setRecordingOffset(url: string, value: number | null) {
     if (!selected || (value !== null && !Number.isFinite(value))) return;
-    const advance = value === null ? null : Math.round(Math.max(-10000, Math.min(10000, value)));
+    const advance = value === null ? null : Math.round(Math.max(-120000, Math.min(120000, value)));
     const previous = selectedStems();
     if (advance === null) {
       audioOffsets = Object.fromEntries(Object.entries(audioOffsets).filter(([key]) => key !== url && !key.endsWith(":" + url)));
@@ -2999,22 +3031,23 @@
     if (!api || !score || !bars?.length) return;
     if (playing || countInPending) void togglePlayback();
     preview?.pause();
-    const startTick = barAtTick(api, api.tickPosition)?.start ?? 0;
-    const start = secondsAtTick(api, startTick);
-    const endTick = bars.find((bar) => bar.end > startTick && secondsAtTick(api, bar.end) >= start + 12)?.end
-      ?? bars[bars.length - 1].end;
-    const end = secondsAtTick(api, endTick);
-    if (end <= start) return;
     const indexes = recordingReference(url);
+    const sectionAt = (index: number) => {
+      const startTick = bars[index].start;
+      const start = secondsAtTick(api, startTick);
+      const endTick = bars.slice(index).find((bar) => secondsAtTick(api, bar.end) >= start + 12)?.end
+        ?? bars[bars.length - 1].end;
+      return {
+        start, length: secondsAtTick(api, endTick) - start,
+        beats: metronomeTicks.filter(({ tick }) => tick >= startTick && tick < endTick)
+          .map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent }))
+      };
+    };
     audioDialog.close();
     timingPreview = {
-      url, name, start, length: end - start, initialOffset: knownRecordingOffset(url) ?? 0,
-      beats: metronomeTicks.filter(({ tick }) => tick >= startTick && tick < endTick)
-        .map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })),
-      movePlayhead(seconds) {
-        if (renderer === api && !playing) api.timePosition = seconds * 1000 / speed;
-      },
-      async renderReference(signal) {
+      url, name, initialOffset: knownRecordingOffset(url) ?? 0, sectionAt,
+      sections: bars.map(({ masterBar }) => "Measure " + (masterBar.index + 1)),
+      async renderReference(start, end, signal) {
         const alphaTab = await loadNotationEngine();
         signal.throwIfAborted();
         const notes = alignmentNotes(alphaTab.midi.MidiFileGenerator, score, indexes, end);
@@ -3036,12 +3069,8 @@
     return tracks.filter((track) => !track.isPercussion && track.playbackInfo.primaryChannel !== 9).map(({ index }) => index);
   }
 
-  function recordingReference(url: string, wholeScore = false) {
-    if (wholeScore) return tuttiReference();
-    const recording = scoreRecordings().find((item) => item.url === url);
-    if (!recording) return [];
-    const parts = tracks.filter((track) => recordingMatchesVoice(recording.name, recordingVoice(track, sharedMidiVoices), voiceGroups))
-      .map(({ index }) => index).sort((a, b) => a - b);
+  function recordingReference(url: string) {
+    const parts = recordingParts(url);
     return parts.length ? parts : tuttiReference();
   }
 
@@ -3651,6 +3680,14 @@
   }
 
   onMount(() => {
+    const standalone = matchMedia("(display-mode: standalone)");
+    const updateInstalled = () => { installed = standalone.matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone); };
+    const captureInstall = (event: Event) => { event.preventDefault(); installPrompt = event as InstallPrompt; };
+    const appInstalled = () => { installed = true; installPrompt = undefined; };
+    updateInstalled();
+    standalone.addEventListener("change", updateInstalled);
+    window.addEventListener("beforeinstallprompt", captureInstall);
+    window.addEventListener("appinstalled", appInstalled);
     setupDismissed = localStorage.getItem("sheetplayer-setup-dismissed") === "on";
     deviceLinked = localStorage.getItem("sheetplayer-setup-linked") === "on";
     if (!setupDismissed && !deviceLinked) void loadDevices();
@@ -3682,8 +3719,8 @@
     if (secondary && /^#[\da-f]{6}$/i.test(secondary)) secondaryAccent = secondary;
     const inviteTimer = setTimeout(() => { inviteNotice = false; }, 5000);
     if (data.invitationTheme) {
-      accent = data.invitationTheme.accent;
-      secondaryAccent = data.invitationTheme.secondaryAccent;
+      if (!primary) accent = data.invitationTheme.accent;
+      if (!secondary) secondaryAccent = data.invitationTheme.secondaryAccent;
       localStorage.setItem("sheetplayer-accent", accent);
       localStorage.setItem("sheetplayer-secondary-accent", secondaryAccent);
     }
@@ -3706,12 +3743,16 @@
     if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     return () => {
       request?.abort();
+      standalone.removeEventListener("change", updateInstalled);
+      window.removeEventListener("beforeinstallprompt", captureInstall);
+      window.removeEventListener("appinstalled", appInstalled);
       clearTimeout(inviteTimer);
       clearInterval(timingPoll);
       cancelCountIn();
       systemPalette.removeEventListener("change", updateSystemPalette);
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
+      clearTimeout(zoomTimer);
       cancelModeSwitch();
       clearLiveMedia();
       clearListening();
@@ -3728,6 +3769,7 @@
 
 <svelte:head>
   <title>{selected ? title(selected) : "Sheetplayer"}</title>
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <meta name="theme-color" content={themeColors[activeTheme]} />
 </svelte:head>
 
@@ -3818,6 +3860,10 @@
         {#if settingsError}<p class="feedback" role="alert">{settingsError}</p>{/if}
         <p class="muted"><a href="https://github.com/MEdrum/Sheetplayer" target="_blank" rel="noopener noreferrer">Star Sheetplayer on GitHub</a></p>
         <p class="muted">Sheetplayer by MEdrum and contributors · <a href="https://github.com/MEdrum/Sheetplayer#testing-and-licenses" target="_blank" rel="noopener noreferrer">Credits and licenses</a></p>
+        {#if !installed}
+          <button type="button" on:click={installApp}>Install Sheetplayer</button>
+          {#if showInstallHelp}<p class="muted">Open your browser menu and choose Install app or Add to Home Screen. In Safari on iPhone or iPad, use Share, then Add to Home Screen.</p>{/if}
+        {/if}
         <p class="muted settings-revision">Revision {__SHEETPLAYER_REVISION__}</p>
       </section>
     {#if !settingsOpen && settingsError}
@@ -3877,7 +3923,7 @@
                 </div>
               </fieldset>
               <div class="toolbar">
-                <label>Advance (ms) <input type="number" min="-10000" max="10000" step="5" placeholder="Unknown" value={recordingOffset ?? ""}
+                <label>Advance (ms) <input type="number" min="-120000" max="120000" step="5" placeholder="Unknown" value={recordingOffset ?? ""}
                   on:change={(event) => setRecordingOffset(recording.url, event.currentTarget.value === "" ? null : event.currentTarget.valueAsNumber)} /></label>
                 <button type="button" data-recording-command="clearOffset" disabled={manual === undefined}
                   on:click={() => setRecordingOffset(recording.url, null)}>Use detected offset <ShortcutBadge binding={shortcutFor("clearOffset", overrides)} /></button>
@@ -3906,7 +3952,7 @@
                       ? (analysis && !analysis.preparing ? "No improved version available" : "Analysis is pending") : undefined}
                     on:click={() => chooseRecordingVersion(recording.url, version === key && key !== "original" ? "original" : key)}>
                     {recordingVersionLabels[key]}
-                    {#if analysis?.fits[key] != null} · {Math.round(analysis.fits[key]! * 100)}%{:else if analysis} · —{/if}
+                    {#if analysis?.fits[key] != null} <small>· Pitch fit {Math.round(analysis.fits[key]! * 100)} / 100</small>{:else if analysis} <small>· Fit unavailable</small>{/if}
                     {#if key === "warp"}<ShortcutBadge binding={shortcutFor("warpRecording", overrides)} />{/if}
                   </button>
                 {/each}

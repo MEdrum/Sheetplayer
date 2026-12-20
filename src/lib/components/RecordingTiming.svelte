@@ -5,20 +5,18 @@
 
   export let name: string;
   export let url: string;
-  export let start: number;
-  export let length: number;
+  export let sections: string[];
+  export let sectionAt: (index: number) => { start: number; length: number; beats: { time: number; accent: boolean }[] };
   export let scoreAdvance: number;
   export let initialOffset: number;
-  export let beats: { time: number; accent: boolean }[];
-  export let movePlayhead: (seconds: number) => void;
-  export let renderReference: (signal: AbortSignal) => Promise<AudioBuffer>;
+  export let renderReference: (start: number, end: number, signal: AbortSignal) => Promise<AudioBuffer>;
   export let save: (offset: number) => void;
   export let close: () => void;
 
   let dialog: HTMLDialogElement;
   let canvas: HTMLCanvasElement;
-  let reference: AudioBuffer;
-  let recording: AudioBuffer;
+  let reference: AudioBuffer | undefined;
+  let recording: AudioBuffer | undefined;
   let recordingStart = 0;
   let audio: AudioContext;
   let fixed: AudioBufferSourceNode | undefined;
@@ -29,8 +27,11 @@
   let takeOutput: GainNode | undefined;
   let pendingAdvance: number | undefined;
   let nextShiftAt = 0;
-  let rough = Math.round(initialOffset / 100) * 100;
-  let fine = initialOffset - rough;
+  let section = 0;
+  let { start, length, beats } = sectionAt(section);
+  let base = Math.round(initialOffset / 1000) * 1000;
+  let rough = Math.round((initialOffset - base) / 100) * 100;
+  let fine = initialOffset - base - rough;
   let position = 0;
   let started = 0;
   let animation = 0;
@@ -38,25 +39,40 @@
   let message = "";
   let controller: AbortController;
 
-  $: offset = Math.max(-10000, Math.min(10000, rough + fine));
+  const limit = 120000;
+  $: offset = Math.max(-limit, Math.min(limit, base + rough + fine));
   $: if (canvas && (reference || recording)) draw(scoreAdvance + offset - recordingStart * 1000, reference, recording);
 
   onMount(() => {
     dialog.showModal();
+    loadSection();
+    return () => {
+      controller.abort();
+      stop();
+      void audio?.close();
+    };
+  });
+
+  function loadSection() {
+    controller?.abort();
+    stop();
+    message = "";
+    reference = recording = undefined;
+    ({ start, length, beats } = sectionAt(section));
     controller = new AbortController();
     const signal = controller.signal;
     const decoder = new OfflineAudioContext(1, 1, 22050);
     const fail = () => {
       if (!signal.aborted) message = "Could not load audio for timing preview.";
     };
-    void renderReference(signal).then((buffer) => {
+    void renderReference(start, start + length, signal).then((buffer) => {
       if (!signal.aborted) reference = buffer;
     }).catch(fail);
     const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
     const previewUrl = new URL(url, window.location.href);
-    // Include enough padding for the entire +/-10 second adjustment range.
-    const first = Math.max(0, Math.floor(start + scoreAdvance / 1000 - 10));
-    const duration = Math.ceil(start + scoreAdvance / 1000 + length + 10 - first);
+    const center = start + (scoreAdvance + base) / 1000;
+    const first = Math.max(0, Math.floor(center - 11));
+    const duration = Math.max(1, Math.ceil(center + length + 11 - first));
     previewUrl.searchParams.set("preview", `${first},${duration}`);
     if (new Audio().canPlayType('audio/ogg; codecs="opus"')) previewUrl.searchParams.set("codec", "opus");
     async function loadRecording(preview: boolean): Promise<void> {
@@ -78,12 +94,7 @@
       }
     }
     void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
-    return () => {
-      controller.abort();
-      stop();
-      void audio?.close();
-    };
-  });
+  }
 
   function draw(advance: number, synthesized?: AudioBuffer, recorded?: AudioBuffer) {
     const context = canvas.getContext("2d");
@@ -139,6 +150,7 @@
   }
 
   function shift(advance: number) {
+    if (!recording) return;
     const now = audio.currentTime;
     const when = Math.max(now + .012, started);
     // Let each crossfade finish before replacing the incoming source.
@@ -191,13 +203,19 @@
     audio ??= new AudioContext();
     await audio.resume();
     if (controller.signal.aborted || playing) return;
-    let lastSeek = -1;
+    playCycle();
+  }
+
+  function playCycle() {
+    if (!reference || !recording || controller.signal.aborted) return;
     started = audio.currentTime + .035;
     fixed = audio.createBufferSource();
     fixed.buffer = reference;
     const guideVolume = audio.createGain();
     guideVolume.gain.value = .45;
     fixed.connect(guideVolume).connect(audio.destination);
+    const guide = fixed;
+    guide.onended = () => { guide.disconnect(); guideVolume.disconnect(); };
     fixed.start(started);
     playing = true;
     takeOutput = audio.createGain();
@@ -210,16 +228,14 @@
     }
     const frame = () => {
       position = Math.max(0, audio.currentTime - started);
-      if (position >= length) stop();
+      if (position >= length) {
+        stop();
+        playCycle();
+      }
       else {
         if (pendingAdvance !== undefined && audio.currentTime >= nextShiftAt) {
           shift(pendingAdvance);
           pendingAdvance = undefined;
-        }
-        const step = Math.floor(position * 10);
-        if (step !== lastSeek) {
-          movePlayhead(start + position);
-          lastSeek = step;
         }
         animation = requestAnimationFrame(frame);
       }
@@ -231,7 +247,7 @@
     const value = Number((event.currentTarget as HTMLInputElement).value);
     if (coarse) rough = value;
     else fine = value;
-    if (playing) pendingAdvance = Math.max(-10000, Math.min(10000, rough + fine));
+    if (playing) pendingAdvance = Math.max(-limit, Math.min(limit, base + rough + fine));
   }
 </script>
 
@@ -239,6 +255,11 @@
   on:cancel|preventDefault={close}>
   <h2 id="recording-timing-title">Adjust recording timing</h2>
   <p>{name}</p>
+  <label>Preview section
+    <select bind:value={section} on:change={loadSection}>
+      {#each sections as label, index}<option value={index}>{label}</option>{/each}
+    </select>
+  </label>
   <p class="muted">Preview from {Math.round(start)} s · Synthesized guide above · Recording below</p>
   <div class="waveforms">
     <canvas bind:this={canvas} width="1000" height="180" aria-label="Score and recording waveforms with metronome beat lines"></canvas>
@@ -251,7 +272,16 @@
   {:else}
     <button type="button" on:click={play}>{playing ? "Stop preview" : "Play preview"}</button>
   {/if}
-  <label>Coarse advance <input type="range" min="-10000" max="10000" step="100" value={rough} on:input={(event) => slide(event, true)} /></label>
+  <label>Base advance (seconds)
+    <input type="number" min="-120" max="120" step=".1" value={base / 1000}
+      on:change={(event) => {
+        if (!Number.isFinite(event.currentTarget.valueAsNumber)) return;
+        base = Math.round(Math.max(-120, Math.min(120, event.currentTarget.valueAsNumber)) * 1000);
+        rough = fine = 0;
+        loadSection();
+      }} />
+  </label>
+  <label>Coarse adjustment relative to base <input type="range" min="-10000" max="10000" step="100" value={rough} on:input={(event) => slide(event, true)} /></label>
   <label>Fine advance <input type="range" min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
   <p>{offset} ms</p>
   <div class="toolbar">
