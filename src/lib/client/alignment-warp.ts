@@ -5,7 +5,11 @@ export const warpSearchSeconds = 25;
 const frameSeconds = .1;
 const hop = Math.round(frameSeconds * 1000 / alignmentFrameMs);
 const hold = (frame: number) => Math.floor(frame / 6) % 5 === 2;
-export type WarpComparison = { originalFit: number | null; speedFit: number | null; warpFit: number | null; speed: WarpPoint[] | null; warp: WarpPoint[] | null };
+export type WarpComparison = {
+  originalFit: number | null; speedFit: number | null; warpFit: number | null;
+  speed: WarpPoint[] | null; warp: WarpPoint[] | null;
+  preferred: "original" | "speed" | "warp";
+};
 export type WarpPoint = { score: number; recording: number };
 
 function frames(features: PitchFeatures) {
@@ -22,7 +26,7 @@ function frames(features: PitchFeatures) {
 
 /** Fit using pitch activity, withholding short phrases to check against a fixed offset. */
 export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFeatures, allowProcessed = true): WarpComparison {
-  const result: WarpComparison = { originalFit: null, speedFit: null, warpFit: null, speed: null, warp: null };
+  const result: WarpComparison = { originalFit: null, speedFit: null, warpFit: null, speed: null, warp: null, preferred: "original" };
   const score = frames(expected);
   const recording = frames(observed);
   const n = score.length, m = recording.length;
@@ -69,11 +73,13 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
     if (result.speedFit >= Math.max(.36, result.originalFit + .035)) {
       result.speed = [{ score: 0, recording: speed.offset * frameSeconds },
         { score: n * frameSeconds, recording: (speed.offset + speed.rate * n) * frameSeconds }];
+      result.preferred = "speed";
     }
   }
   if (m < n * .65) return result;
   const center = speed.match >= 0 ? speed : { offset: Math.max(0, lag), rate: 1 };
   const threshold = Math.max(.36, result.originalFit + .035, (result.speed ? result.speedFit! : 0) + .015);
+  let rejectedFit: number | null = null;
   // Widen the band if the path runs into its edge or the fit is weak.
   for (const width of [30, 80]) {
     const alignment = findWarpPath(n, m, center, width, similarity);
@@ -91,13 +97,22 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
       const { x, y } = knots[segment], right = knots[segment + 1];
       return Math.round(y + (right.y - y) * (frame - x) / (right.x - x));
     }, true);
-    result.warpFit = Math.max(result.warpFit ?? 0, warped);
-    if (safeRates && !touchesEdge && warped >= threshold) {
+    const changesPace = knots.some(({ x, y }) => Math.abs(y - x - knots[0].y) >= 2);
+    if (!safeRates || touchesEdge || !changesPace) {
+      rejectedFit = Math.max(rejectedFit ?? 0, warped);
+      if (safeRates && !touchesEdge && !changesPace && Math.abs(warped - result.originalFit) < .015) break;
+      continue;
+    }
+    if (result.warpFit === null || warped > result.warpFit) {
       result.warpFit = warped;
       result.warp = knots.map(({ x, y }) => ({ score: x * frameSeconds, recording: y * frameSeconds }));
+    }
+    if (warped >= threshold) {
+      result.preferred = "warp";
       break;
     }
   }
+  result.warpFit ??= rejectedFit;
   return result;
 }
 

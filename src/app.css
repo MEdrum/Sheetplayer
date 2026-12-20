@@ -440,6 +440,20 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 .score-frame {
   position: relative; flex: 1 1 0; min-width: 0; min-height: 0; isolation: isolate; z-index: 0;
 }
+.notation-zoom-preview {
+  transform: scale(var(--notation-zoom-preview, 1));
+  will-change: transform;
+}
+.score-zoom-preview-label {
+  position: absolute;
+  inset: auto .8rem .8rem auto;
+  pointer-events: none;
+  padding: .2rem .55rem;
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+}
 .inverted-score .notation { color: #fff; background: #000; color-scheme: dark; }
 .inverted-score :where(.at-surface-svg [style*="--original-fill"]) {
   fill: oklch(from var(--original-fill) calc(1 - l) c h);

@@ -11,10 +11,12 @@ it("finds tempo drift and prefers a fixed offset for an in-time control", () => 
   const expected = scoreFeatures(notes);
 
   const corrected = compareRecordingWarp(expected, shifted(1.16));
+  expect(corrected.preferred).toBe("speed");
   expect(corrected.speed).not.toBeNull();
   expect(corrected.speed![0].recording).toBeCloseTo(1.2, 0);
   expect(corrected.speed!.at(-1)!.recording).toBeCloseTo(19.76, 0);
   const control = compareRecordingWarp(expected, shifted(1));
+  expect(control.preferred).toBe("original");
   expect(control.speed).toBeNull();
   expect(control.warp).toBeNull();
 });
@@ -26,9 +28,11 @@ it("follows a local change in tempo and returns to the original pace", () => {
     start: index * 500, end: index * 500 + 430
   }));
   const stretch = (time: number) => time + 900 + Math.max(0, 900 - Math.abs(time - 16000) * .225);
-  const map = compareRecordingWarp(scoreFeatures(notes), scoreFeatures(notes.map(({ pitch, start, end }) => ({
+  const alignment = compareRecordingWarp(scoreFeatures(notes), scoreFeatures(notes.map(({ pitch, start, end }) => ({
     pitch, start: stretch(start), end: stretch(end)
-  })))).warp;
+  }))));
+  expect(alignment.preferred).toBe("warp");
+  const map = alignment.warp;
   expect(map?.length).toBeGreaterThan(2);
   for (const time of [8000, 16000, 24000]) {
     const right = map!.findIndex((point) => point.score >= time / 1000);

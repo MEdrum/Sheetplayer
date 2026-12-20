@@ -639,7 +639,8 @@
     followObserver?.disconnect();
     smoothContentHeight = 0;
     cancelAnimationFrame(seekFrame);
-    clearTimeout(zoomTimer);
+    finishScoreZoom();
+    zoomRendering = false;
     seekFrame = 0;
     revealScrub = false;
     playAttempt++;
@@ -864,6 +865,8 @@
       }, { signal: controller.signal });
       api.error.on((error) => {
         if (controller.signal.aborted) return;
+        finishScoreZoom();
+        zoomRendering = false;
         scoreLoading = false;
         scoreError = error.message || "The notation could not be rendered.";
       });
@@ -877,6 +880,10 @@
           alignScoreCursors();
           paintStaffHighlights(api);
           paintLoop(api, visibleLoopRange, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
+          if (zoomRendering) {
+            zoomRendering = false;
+            if (zoomTimer === undefined && zoomFeedback !== null) commitScoreZoom();
+          }
         }
       });
       const metronomeEvent = alphaTab.midi.MidiEventType.AlphaTabMetronome;
@@ -1833,15 +1840,55 @@
   }
 
   let zoomTimer: ReturnType<typeof setTimeout> | undefined;
+  let zoomLayers: HTMLElement[] = [];
+  let zoomFeedback: number | null = null;
+  let zoomRendering = false;
 
-  function queueScoreZoom() {
+  function queueScoreZoom(pointer?: { clientX: number; clientY: number }) {
+    if (!renderer || !scoreHost || pdfView) return;
+    if (zoomFeedback === null) {
+      const bounds = scoreHost.getBoundingClientRect();
+      const x = scoreHost.scrollLeft + (pointer ? pointer.clientX - bounds.left : scoreHost.clientWidth / 2);
+      const y = scoreHost.scrollTop + (pointer ? pointer.clientY - bounds.top : scoreHost.clientHeight / 2);
+      zoomLayers = Array.from(scoreHost.querySelectorAll<HTMLElement>(":scope > .at-surface, :scope > .at-cursors"));
+      for (const layer of zoomLayers) {
+        layer.style.transformOrigin = `${x - layer.offsetLeft}px ${y - layer.offsetTop}px`;
+        layer.classList.add("notation-zoom-preview");
+      }
+    }
+    const scale = zoom / 100 / renderer.settings.display.scale;
+    for (const layer of zoomLayers) layer.style.setProperty("--notation-zoom-preview", String(scale));
+    zoomFeedback = Math.round(zoom);
     clearTimeout(zoomTimer);
-    zoomTimer = setTimeout(updateDisplay, 70);
+    zoomTimer = setTimeout(() => {
+      zoomTimer = undefined;
+      if (!zoomRendering) commitScoreZoom();
+    }, 140);
+  }
+
+  function commitScoreZoom() {
+    if (!renderer || pdfView || renderer.settings.display.scale === zoom / 100) {
+      finishScoreZoom();
+      return;
+    }
+    zoomRendering = true;
+    updateDisplay();
+  }
+
+  function finishScoreZoom() {
+    clearTimeout(zoomTimer);
+    zoomTimer = undefined;
+    for (const layer of zoomLayers) {
+      layer.classList.remove("notation-zoom-preview");
+      layer.style.removeProperty("--notation-zoom-preview");
+      layer.style.removeProperty("transform-origin");
+    }
+    zoomLayers = [];
+    zoomFeedback = null;
   }
 
   function updateDisplay() {
-    clearTimeout(zoomTimer);
-    zoomTimer = undefined;
+    finishScoreZoom();
     if (!renderer) return;
     renderer.settings.display.scale = zoom / 100;
     renderer.settings.display.layoutMode = horizontal || followMode === "smooth" ? 1 : 0;
@@ -1867,6 +1914,7 @@
   }
 
   function changeScoreZoom(direction: number) {
+    if (!renderer || pdfView) return;
     if (followMode === "smooth" && smoothFit) zoom = smoothZoom;
     smoothFit = false;
     zoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom + 100) : 300, zoom + direction * 10));
@@ -1874,6 +1922,7 @@
   }
 
   function zoomScoreWithWheel(event: WheelEvent) {
+    if (!renderer || pdfView || scoreLoading) return;
     if (!(event.target instanceof Element) || !event.target.closest(".score-frame")) return;
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
@@ -1882,7 +1931,7 @@
     smoothFit = false;
     zoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom + 100) : 300,
       previous * Math.exp(-Math.max(-120, Math.min(120, delta)) / 1200)));
-    queueScoreZoom();
+    queueScoreZoom(event);
   }
 
   function touchDistance(touches: TouchList) {
@@ -1890,7 +1939,7 @@
   }
 
   function startScorePinch(event: TouchEvent) {
-    if (event.touches.length !== 2) return;
+    if (event.touches.length !== 2 || !renderer || scoreLoading) return;
     pinchStartDistance = touchDistance(event.touches);
     pinchStartZoom = followMode === "smooth" && smoothFit ? smoothZoom : zoom;
   }
@@ -1899,11 +1948,14 @@
     if (event.touches.length !== 2 || !pinchStartDistance) return;
     event.preventDefault();
     const scaledZoom = pinchStartZoom * touchDistance(event.touches) / pinchStartDistance;
-    const nextZoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom + 100) : 300, Math.round(scaledZoom / 5) * 5));
-    if (nextZoom === zoom) return;
+    const nextZoom = Math.max(10, Math.min(followMode === "smooth" ? Math.max(300, smoothZoom + 100) : 300, Math.round(scaledZoom)));
+    if (nextZoom === (smoothFit && followMode === "smooth" ? smoothZoom : zoom)) return;
     smoothFit = false;
     zoom = nextZoom;
-    queueScoreZoom();
+    queueScoreZoom({
+      clientX: (event.touches[0].clientX + event.touches[1].clientX) / 2,
+      clientY: (event.touches[0].clientY + event.touches[1].clientY) / 2
+    });
   }
 
   function endScorePinch(event: TouchEvent) {
@@ -1911,7 +1963,7 @@
   }
 
   function zoomScoreWithKeyboard(event: KeyboardEvent) {
-    if (!selected || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (!renderer || pdfView || scoreLoading || !(event.ctrlKey || event.metaKey) || event.altKey) return;
     const target = event.target as HTMLElement | null;
     const editingText = target?.closest('textarea, [contenteditable]:not([contenteditable=false]), input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=url], [type=tel])');
     if (editingText) return;
@@ -3752,7 +3804,7 @@
       systemPalette.removeEventListener("change", updateSystemPalette);
       if (warm !== undefined) window.cancelIdleCallback(warm);
       cancelAnimationFrame(seekFrame);
-      clearTimeout(zoomTimer);
+      finishScoreZoom();
       cancelModeSwitch();
       clearLiveMedia();
       clearListening();
@@ -3949,10 +4001,14 @@
                   <button type="button" data-recording-command={key === "warp" ? "warpRecording" : key === "speed" ? "speedRecording" : "originalRecording"}
                     aria-pressed={version === key} disabled={key !== "original" && !analysis?.available[key]}
                     title={key !== "original" && !analysis?.available[key]
-                      ? (analysis && !analysis.preparing ? "No improved version available" : "Analysis is pending") : undefined}
+                      ? (analysis && !analysis.preparing
+                        ? (key === "warp" ? "No usable warp found" : "Speed correction did not improve the fit")
+                        : "Analysis is pending") : undefined}
                     on:click={() => chooseRecordingVersion(recording.url, version === key && key !== "original" ? "original" : key)}>
                     {recordingVersionLabels[key]}
-                    {#if analysis?.fits[key] != null} <small>· Pitch fit {Math.round(analysis.fits[key]! * 100)} / 100</small>{:else if analysis} <small>· Fit unavailable</small>{/if}
+                    {#if analysis?.fits[key] != null}
+                      <small>· {key !== "original" && !analysis.available[key] ? "Candidate fit" : "Pitch fit"} {Math.round(analysis.fits[key]! * 100)} / 100</small>
+                    {:else if analysis} <small>· Fit unavailable</small>{/if}
                     {#if key === "warp"}<ShortcutBadge binding={shortcutFor("warpRecording", overrides)} />{/if}
                   </button>
                 {/each}
@@ -3967,7 +4023,9 @@
                 <p class="muted">
                   {manual === undefined ? "Automatic timing." : "Manual offset for the original."}
                   {#if analysis.offsetMs !== null} Detected offset {analysis.offsetMs} ms.{:else} No reliable fixed offset.{/if}
-                  Pitch fit compares the recording with held-back parts of the score. Volume adjusted {Math.round(20 * Math.log10(analysis.gain))} dB.
+                  Pitch fit measures how well pitches line up in passages reserved for checking the result.
+                  Automatic version: {recordingVersionLabels[manual === undefined ? analysis.preferred : "original"]}.
+                  Volume adjusted {Math.round(20 * Math.log10(analysis.gain))} dB.
                   {#if analysis.preparing}Preparing improved versions…{/if}
                 </p>
               {:else}<p class="muted" role="status">Automatic analysis pending…</p>{/if}
@@ -4279,6 +4337,9 @@
           {#key selected.id}<ScorePdf url={selected.pdfUrl} measure={currentMeasure} follow={followMode !== "off"} />{/key}
         {/if}
         {#if !pdfView && followMode === "smooth" && playing}<span class="fixed-cursor" aria-hidden="true"></span>{/if}
+        {#if !pdfView && (zoomFeedback !== null || zoomRendering)}
+          <span class="score-zoom-preview-label" aria-hidden="true">{zoomFeedback ?? Math.round(zoom)}%</span>
+        {/if}
       </div>
       <div class="transport-dock">
         <div class="transport">

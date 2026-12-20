@@ -23,7 +23,7 @@ const execute = promisify(execFile);
 const running = new Map<string, Promise<void>>();
 const attempts = new Map<string, number>();
 let queue = Promise.resolve();
-const algorithm = 3; // Bump when offset, speed, or warp analysis changes.
+const algorithm = 4; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
 const renderRate = 48000;
@@ -138,7 +138,7 @@ function processSegment(input: Buffer, filter: string, size: number) {
 
 export type RecordingSource = { key: string; name: string; load: () => Promise<Buffer | undefined> };
 type Processed = Exclude<RecordingVersion, "original">;
-type SavedAnalysis = Pick<RecordingAlignment, "offsetMs" | "gain" | "fits"> & {
+type SavedAnalysis = Pick<RecordingAlignment, "offsetMs" | "gain" | "fits" | "preferred"> & {
   maps: Record<Processed, WarpPoint[] | null>;
 };
 const processed = ["speed", "warp"] as const;
@@ -172,7 +172,7 @@ export function recordingAlignment(score: Score, source: RecordingSource): Recor
   };
   return { offsetMs: saved.offsetMs, gain: saved.gain, fits: saved.fits, available,
     revision: key, preparing: running.has(key),
-    preferred: available.warp ? "warp" : available.speed ? "speed" : "original" };
+    preferred: saved.preferred === "warp" && available.warp ? "warp" : available.speed ? "speed" : "original" };
 }
 
 export function queueRecordingAlignment(score: Score, source: RecordingSource): Promise<void> {
@@ -203,6 +203,7 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource): 
             ? timing.offsetMs : null,
           gain,
           fits: { original: comparison?.originalFit ?? null, speed: comparison?.speedFit ?? null, warp: comparison?.warpFit ?? null },
+          preferred: comparison?.preferred ?? "original",
           maps: { speed: comparison?.speed ?? null, warp: comparison?.warp ?? null }
         };
         cache.saveRecordingAnalysis(key, saved);

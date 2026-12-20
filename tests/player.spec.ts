@@ -211,13 +211,16 @@ test("pinches to zoom only the score on mobile", async ({ page }, testInfo) => {
   const initialWidth = (await surface.boundingBox())!.width;
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touchPoints(60) });
   await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touchPoints(100) });
+  await expect(page.locator(".score-zoom-preview-label")).toBeVisible();
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect(page.locator(".score-zoom-preview-label")).toBeHidden();
   await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(initialWidth);
   expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(browserScale);
   const zoomedInWidth = (await surface.boundingBox())!.width;
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touchPoints(100) });
   await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touchPoints(40) });
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect(page.locator(".score-zoom-preview-label")).toBeHidden();
   await expect.poll(async () => (await surface.boundingBox())!.width).toBeLessThan(zoomedInWidth);
   expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(browserScale);
 });
@@ -1812,7 +1815,7 @@ test("uses cached automatic renditions and restores the detected offset after cl
       [alto]: { offsetMs: 237, gain: 1, fits: { original: .55, speed: .7, warp: .83 },
         available: { speed: true, warp: true }, preferred: "warp" },
       [other]: { offsetMs: 0, gain: 1, fits: { original: .9, speed: .8, warp: .84 },
-        available: { speed: false, warp: false }, preferred: "original" }
+        available: { speed: false, warp: true }, preferred: "original" }
     } } });
   });
   await page.route(/\/api\/scores\/warmup\/audio\//, (route) => {
@@ -1835,7 +1838,14 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await expect(warp).toContainText("Pitch fit 83 / 100");
   await expect(player).toHaveAttribute("src", /\?processed=warp$/);
   await expect(offset).toHaveValue("197");
-  await expect(page.getByRole("region", { name: "Other.wav" }).getByRole("button", { name: /Time warp/ })).toBeDisabled();
+  const otherRecording = page.getByRole("region", { name: "Other.wav" });
+  const otherWarp = otherRecording.getByRole("button", { name: /Time warp/ });
+  await expect(otherRecording.getByRole("button", { name: /Speed corrected/ })).toBeDisabled();
+  await expect(otherWarp).toHaveAttribute("aria-pressed", "false");
+  await otherWarp.click();
+  await expect(otherRecording.locator("audio")).toHaveAttribute("src", /\?processed=warp$/);
+  await otherRecording.getByRole("button", { name: /Use automatic version/ }).click();
+  await expect(otherRecording.locator("audio")).toHaveAttribute("src", /\/audio\/other$/);
   await expect(page.getByRole("button", { name: /Analyze|Prepare time warp/ })).toHaveCount(0);
   await recording.getByRole("button", { name: /Speed corrected/ }).click();
   await expect(player).toHaveAttribute("src", /\?processed=speed$/);
