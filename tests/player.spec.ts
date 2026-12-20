@@ -199,6 +199,7 @@ test("pinches to zoom only the score on mobile", async ({ page }, testInfo) => {
   const score = page.getByLabel("Sheet music", { exact: true });
   const surface = score.locator(".at-surface");
   await expect(surface).toBeVisible({ timeout: 15000 });
+  await expect(surface.locator("svg").first()).toBeVisible();
   const bounds = (await score.boundingBox())!;
   const centerX = bounds.x + bounds.width / 2;
   const centerY = bounds.y + bounds.height / 2;
@@ -212,8 +213,13 @@ test("pinches to zoom only the score on mobile", async ({ page }, testInfo) => {
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: touchPoints(60) });
   await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: touchPoints(100) });
   await expect(page.locator(".score-zoom-preview-label")).toBeVisible();
+  // Holding a pinch still should preserve the live preview until the gesture ends.
+  await page.waitForTimeout(200);
+  await expect(surface).toHaveClass(/notation-zoom-preview/);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await expect(page.locator(".score-zoom-preview-label")).toBeHidden();
+  await expect(surface.locator("svg").first()).toBeVisible();
+  expect(await score.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
   await expect.poll(async () => (await surface.boundingBox())!.width).toBeGreaterThan(initialWidth);
   expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(browserScale);
   const zoomedInWidth = (await surface.boundingBox())!.width;

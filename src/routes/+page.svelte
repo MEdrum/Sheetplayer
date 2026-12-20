@@ -640,7 +640,7 @@
     smoothContentHeight = 0;
     cancelAnimationFrame(seekFrame);
     finishScoreZoom();
-    zoomRendering = false;
+    pinchStartDistance = 0;
     seekFrame = 0;
     revealScrub = false;
     playAttempt++;
@@ -817,7 +817,7 @@
         const { y, h } = beat.barBounds.masterBarBounds.lineAlignedBounds;
         element.transitionToX(0, x);
         element.setBounds(x, y, 1, h);
-        if (listening && playing && !document.hidden && followMode === "smooth") {
+        if (listening && playing && !document.hidden && followMode === "smooth" && !zoomRendering) {
           scoreHost.scrollLeft = Math.max(0, x + api.settings.player.scrollOffsetX);
         }
       };
@@ -866,7 +866,6 @@
       api.error.on((error) => {
         if (controller.signal.aborted) return;
         finishScoreZoom();
-        zoomRendering = false;
         scoreLoading = false;
         scoreError = error.message || "The notation could not be rendered.";
       });
@@ -880,10 +879,7 @@
           alignScoreCursors();
           paintStaffHighlights(api);
           paintLoop(api, visibleLoopRange, loopStart, loopEnd, pickLoop === "end" ? pickedStart : null);
-          if (zoomRendering) {
-            zoomRendering = false;
-            if (zoomTimer === undefined && zoomFeedback !== null) commitScoreZoom();
-          }
+          if (zoomRendering) revealRenderedZoom(api);
         }
       });
       const metronomeEvent = alphaTab.midi.MidiEventType.AlphaTabMetronome;
@@ -1843,13 +1839,20 @@
   let zoomLayers: HTMLElement[] = [];
   let zoomFeedback: number | null = null;
   let zoomRendering = false;
+  let zoomPoint = { x: 0, y: 0 };
+  let zoomAnchor: { x: number; y: number; scale: number; bar?: number; fractionX: number; offsetY: number };
+  let zoomSnapshot: HTMLDivElement | undefined;
+  let zoomPaintFrame = 0;
 
   function queueScoreZoom(pointer?: { clientX: number; clientY: number }) {
     if (!renderer || !scoreHost || pdfView) return;
-    if (zoomFeedback === null) {
+    if (zoomFeedback === null && !zoomRendering) {
       const bounds = scoreHost.getBoundingClientRect();
-      const x = scoreHost.scrollLeft + (pointer ? pointer.clientX - bounds.left : scoreHost.clientWidth / 2);
-      const y = scoreHost.scrollTop + (pointer ? pointer.clientY - bounds.top : scoreHost.clientHeight / 2);
+      zoomPoint = pointer
+        ? { x: pointer.clientX - bounds.left - scoreHost.clientLeft, y: pointer.clientY - bounds.top - scoreHost.clientTop }
+        : { x: scoreHost.clientWidth / 2, y: scoreHost.clientHeight / 2 };
+      const x = scoreHost.scrollLeft + zoomPoint.x;
+      const y = scoreHost.scrollTop + zoomPoint.y;
       zoomLayers = Array.from(scoreHost.querySelectorAll<HTMLElement>(":scope > .at-surface, :scope > .at-cursors"));
       for (const layer of zoomLayers) {
         layer.style.transformOrigin = `${x - layer.offsetLeft}px ${y - layer.offsetTop}px`;
@@ -1860,7 +1863,7 @@
     for (const layer of zoomLayers) layer.style.setProperty("--notation-zoom-preview", String(scale));
     zoomFeedback = Math.round(zoom);
     clearTimeout(zoomTimer);
-    zoomTimer = setTimeout(() => {
+    zoomTimer = pinchStartDistance ? undefined : setTimeout(() => {
       zoomTimer = undefined;
       if (!zoomRendering) commitScoreZoom();
     }, 140);
@@ -1871,11 +1874,95 @@
       finishScoreZoom();
       return;
     }
+    const surface = scoreHost.querySelector<HTMLElement>(":scope > .at-surface");
+    if (!surface) {
+      updateDisplay();
+      return;
+    }
+    const x = scoreHost.scrollLeft + zoomPoint.x - surface.offsetLeft;
+    const y = scoreHost.scrollTop + zoomPoint.y - surface.offsetTop;
+    const system = renderer.boundsLookup?.staffSystems.find(({ realBounds: box }) =>
+      y >= box.y && y <= box.y + box.h);
+    const bar = system?.bars.find(({ realBounds: box }) => x <= box.x + box.w) ?? system?.bars.at(-1);
+    const box = bar?.realBounds;
+    zoomAnchor = { x, y, scale: renderer.settings.display.scale, bar: bar?.index,
+      fractionX: box ? (x - box.x) / Math.max(1, box.w) : 0, offsetY: box ? y - box.y : 0 };
+
+    // AlphaTab clears its lazy tiles as soon as it starts laying out the new score.
+    const viewport = scoreHost.getBoundingClientRect();
+    zoomSnapshot = document.createElement("div");
+    zoomSnapshot.className = "score-zoom-snapshot";
+    zoomSnapshot.setAttribute("aria-hidden", "true");
+    for (const layer of zoomLayers) {
+      const clone = layer.cloneNode(layer !== surface) as HTMLElement;
+      if (layer === surface) {
+        for (const tile of surface.children) {
+          if (!tile.childElementCount) continue;
+          const rect = tile.getBoundingClientRect();
+          if (rect.left < viewport.right && rect.right > viewport.left &&
+              rect.top < viewport.bottom && rect.bottom > viewport.top) clone.append(tile.cloneNode(true));
+        }
+      }
+      Object.assign(clone.style, {
+        position: "absolute",
+        left: layer.offsetLeft - scoreHost.scrollLeft + "px",
+        top: layer.offsetTop - scoreHost.scrollTop + "px"
+      });
+      zoomSnapshot.append(clone);
+    }
+    scoreHost.after(zoomSnapshot);
     zoomRendering = true;
-    updateDisplay();
+    updateDisplay(true);
   }
 
-  function finishScoreZoom() {
+  function revealRenderedZoom(api: AlphaTabApi) {
+    const surface = scoreHost.querySelector<HTMLElement>(":scope > .at-surface");
+    if (!surface) return;
+    const ratio = api.settings.display.scale / zoomAnchor.scale;
+    const box = zoomAnchor.bar === undefined ? undefined : api.boundsLookup?.findMasterBarByIndex(zoomAnchor.bar)?.realBounds;
+    const left = surface.offsetLeft + (box ? box.x + box.w * zoomAnchor.fractionX : zoomAnchor.x * ratio) - zoomPoint.x;
+    const top = surface.offsetTop + (box ? box.y + zoomAnchor.offsetY * ratio : zoomAnchor.y * ratio) - zoomPoint.y;
+    scoreHost.scrollTo({ left, top, behavior: "instant" });
+    cancelAnimationFrame(zoomPaintFrame);
+    const deadline = performance.now() + 2000;
+    const revealWhenPainted = () => {
+      const visibleLeft = scoreHost.scrollLeft - surface.offsetLeft;
+      const visibleTop = scoreHost.scrollTop - surface.offsetTop;
+      // The unclassed direct children are AlphaTab's lazy notation tiles.
+      const waiting = Array.from(surface.querySelectorAll<HTMLElement>(":scope > div:not([class])")).some((tile) =>
+        !tile.childElementCount && tile.offsetWidth > 0 && tile.offsetHeight > 0 &&
+        tile.offsetLeft < visibleLeft + scoreHost.clientWidth && tile.offsetLeft + tile.offsetWidth > visibleLeft &&
+        tile.offsetTop < visibleTop + scoreHost.clientHeight && tile.offsetTop + tile.offsetHeight > visibleTop);
+      if (waiting && performance.now() < deadline) {
+        zoomPaintFrame = requestAnimationFrame(revealWhenPainted);
+        return;
+      }
+      const queued = zoomFeedback !== null;
+      clearZoomSnapshot();
+      if (queued) {
+        zoomFeedback = null;
+        const bounds = scoreHost.getBoundingClientRect();
+        queueScoreZoom({ clientX: bounds.left + scoreHost.clientLeft + zoomPoint.x,
+          clientY: bounds.top + scoreHost.clientTop + zoomPoint.y });
+      }
+    };
+    zoomPaintFrame = requestAnimationFrame(revealWhenPainted);
+  }
+
+  function clearZoomSnapshot() {
+    cancelAnimationFrame(zoomPaintFrame);
+    zoomSnapshot?.remove();
+    zoomSnapshot = undefined;
+    const wasRendering = zoomRendering;
+    zoomRendering = false;
+    if (wasRendering && renderer) {
+      updateFollowOffset();
+      renderer.updateSettings();
+    }
+  }
+
+  function finishScoreZoom(keepSnapshot = false) {
+    if (!keepSnapshot) clearZoomSnapshot();
     clearTimeout(zoomTimer);
     zoomTimer = undefined;
     for (const layer of zoomLayers) {
@@ -1887,8 +1974,8 @@
     zoomFeedback = null;
   }
 
-  function updateDisplay() {
-    finishScoreZoom();
+  function updateDisplay(keepSnapshot = false) {
+    finishScoreZoom(keepSnapshot);
     if (!renderer) return;
     renderer.settings.display.scale = zoom / 100;
     renderer.settings.display.layoutMode = horizontal || followMode === "smooth" ? 1 : 0;
@@ -1959,7 +2046,9 @@
   }
 
   function endScorePinch(event: TouchEvent) {
-    if (event.touches.length < 2) pinchStartDistance = 0;
+    if (event.touches.length >= 2 || !pinchStartDistance) return;
+    pinchStartDistance = 0;
+    if (!zoomRendering && zoomFeedback !== null) commitScoreZoom();
   }
 
   function zoomScoreWithKeyboard(event: KeyboardEvent) {
@@ -1994,7 +2083,7 @@
     if (!renderer) return false;
     const anchor = followMode === "smooth" ? (scoreHost.offsetWidth - 2) / 3 : 0;
     const changed = renderer.settings.player.scrollOffsetX !== -anchor;
-    renderer.settings.player.scrollMode = followMode === "smooth" ? 3 : 0;
+    renderer.settings.player.scrollMode = followMode === "smooth" && !zoomRendering ? 3 : 0;
     renderer.settings.player.scrollOffsetX = -anchor;
     renderer.settings.display.padding = anchor
       ? [Math.ceil(anchor), smoothVerticalPadding, Math.ceil(anchor * 2), smoothVerticalPadding]
@@ -2015,7 +2104,7 @@
   }
 
   function followAhead(api: AlphaTabApi, index: number, position: number, endTick: number, seek: boolean, tempo: number) {
-    if (followMode !== "regular") return;
+    if (followMode !== "regular" || zoomRendering) return;
     const lookup = api.boundsLookup;
     const bar = lookup?.findMasterBarByIndex(index);
     if (!bar) return;
