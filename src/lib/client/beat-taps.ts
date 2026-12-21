@@ -11,6 +11,12 @@ export type BeatTapRun = {
 
 export type TapCalibration = { bias: number; tolerance: number };
 
+export function tapRunCountIn(from: number, first?: number, second?: number) {
+  const period = first !== undefined && second !== undefined && second > first ? second - first : .6;
+  const phase = first === undefined ? 0 : Math.max(0, Math.min(period, first - from));
+  return { clicks: Array.from({ length: 4 }, (_, beat) => beat * period), recordingDelay: 4 * period - phase };
+}
+
 function median(values: number[]) {
   const sorted = [...values].sort((a, b) => a - b);
   const center = Math.floor(sorted.length / 2);

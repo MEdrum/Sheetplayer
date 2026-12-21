@@ -3,7 +3,7 @@
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { clickSamples, scheduleClick } from "$lib/client/playback-sounds";
   import { scoreTimeAt, sourceTimeAt, warpPreviewDelta, type LocalTimingPreview, type TapHints, type WarpAnchor, type WarpPoint } from "$lib/score-timing";
-  import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, type BeatTapRun, type TapCalibration } from "$lib/client/beat-taps";
+  import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, tapRunCountIn, type BeatTapRun, type TapCalibration } from "$lib/client/beat-taps";
   import { auditionBuffer, auditionTime } from "$lib/client/timing-audition";
 
   export let name: string;
@@ -569,16 +569,15 @@
       source.connect(audio.destination);
       tapSource = source;
       const [first, second] = local.beatsIn(tapFrom, tapEnd);
-      const period = first && second ? second.time - first.time : .6;
-      const phase = first ? Math.max(0, Math.min(period, first.time - tapFrom)) : 0;
+      const { clicks, recordingDelay } = tapRunCountIn(tapFrom, first?.time, second?.time);
       const firstClick = audio.currentTime + .05;
-      tapStarted = firstClick + 4 * period - phase;
+      tapStarted = firstClick + recordingDelay;
       tapCountOutput = audio.createGain();
       tapCountOutput.connect(audio.destination);
       tapCountingIn = true;
-      for (let beat = 0; beat < 4; beat++) {
+      for (const [beat, when] of clicks.entries()) {
         scheduleClick(audio, clickSamples("wood", beat === 0, audio.sampleRate), .55,
-          firstClick + beat * period, tapCountOutput);
+          firstClick + when, tapCountOutput);
       }
       source.onended = () => { if (tapSource === source) finishTapRun(); };
       source.start(tapStarted, Math.max(0, tapFrom - chunk.recordingStart), chunk.length);

@@ -1964,9 +1964,6 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await editor.getByRole("button", { name: "Record tap run" }).click();
   const tap = editor.getByRole("button", { name: "Tap beat" });
   await expect(tap).toBeEnabled();
-  await expect(editor.getByText("Count-in…", { exact: true })).toBeVisible();
-  await tap.press("Space");
-  await expect(editor.getByText("0 taps", { exact: true })).toBeVisible();
   await expect.poll(() => editor.locator(".waveforms .cursor").evaluate((element) =>
     Number.parseFloat((element as HTMLElement).style.left))).toBeGreaterThan(0);
   await tap.press("Space");

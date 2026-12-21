@@ -1,8 +1,15 @@
 import { expect, it } from "vitest";
-import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, type BeatTapRun } from "../src/lib/client/beat-taps";
+import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, tapRunCountIn, type BeatTapRun } from "../src/lib/client/beat-taps";
 import { sourceTimeAt, warpPreviewDelta } from "../src/lib/score-timing";
 
 const beats = Array.from({ length: 5 }, (_, i) => ({ key: i + 1, time: i, label: "1." + (i + 1) }));
+
+it("keeps the first recording beat in phase with the four count-in clicks", () => {
+  const { clicks, recordingDelay } = tapRunCountIn(1.75, 2, 2.5);
+  expect(clicks).toEqual([0, .5, 1, 1.5]);
+  expect(recordingDelay).toBe(1.75);
+  expect(recordingDelay + (2 - 1.75) - clicks.at(-1)!).toBe(.5);
+});
 
 it("leaves a duplicate tap and a missed beat unassigned without shifting later beats", () => {
   expect(alignBeatTaps(beats, [.08, .15, 2.12, 3.09, 4.1])).toEqual([1, null, 3, 4, 5]);
