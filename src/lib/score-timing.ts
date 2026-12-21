@@ -1,6 +1,6 @@
 export type RecordingVersion = "original" | "speed" | "warp";
 export type WarpPoint = { score: number; recording: number };
-export type WarpAnchor = WarpPoint & { index: number; automatic: number; fit: number | null; min: number; max: number };
+export type WarpAnchor = WarpPoint & { index: number; automatic: number; fit: number | null; min: number; max: number; affectedFrom: number; affectedTo: number };
 export type LocalTimingPreview = {
   anchors: WarpAnchor[];
   shared: boolean;

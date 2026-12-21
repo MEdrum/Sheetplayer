@@ -1817,7 +1817,7 @@ test("uses cached automatic renditions and restores the detected offset after cl
   let analysis = {
     offsetMs: 237, gain: 1, fits: { original: .55, speed: .7, warp: .83 }, revision: "initial",
     available: { speed: true, warp: true }, preferred: "warp",
-    anchors: [{ index: 1, score: 2, recording: 2.4, automatic: 2.4, fit: .23, min: 2, max: 3 }]
+    anchors: [{ index: 1, score: 2, recording: 2.4, automatic: 2.4, fit: .23, min: 2, max: 3, affectedFrom: 0, affectedTo: 4 }]
   };
   await page.route("**/api/scores/warmup/timing", (route) => {
     if (route.request().method() === "PATCH") {
@@ -1886,6 +1886,8 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await recording.getByRole("button", { name: "Adjust local timing" }).click();
   const editor = page.getByRole("dialog", { name: "Adjust local timing" });
   await expect(editor.getByRole("button", { name: "Play preview" })).toBeVisible();
+  await expect(editor.getByText(/Preview 0–6 s/)).toBeVisible();
+  await expect(editor.locator(".affected-passage")).toBeVisible();
   await editor.getByRole("slider", { name: "Fine advance" }).fill("80");
   await editor.getByRole("button", { name: "Save for everyone" }).click();
   await expect(editor).toBeHidden();

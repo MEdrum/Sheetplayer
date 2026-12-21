@@ -3183,8 +3183,9 @@
     const indexes = recordingReference(url);
     const sectionAt = (index: number) => {
       if (localAdjustment) {
-        const start = Math.max(0, anchors[index].score - 2);
-        const end = Math.min(secondsAtTick(api, bars.at(-1)!.end), anchors[index].score + 2);
+        const { affectedFrom, affectedTo } = anchors[index];
+        const start = Math.max(0, affectedFrom - 6);
+        const end = Math.min(secondsAtTick(api, bars.at(-1)!.end), affectedTo + 6);
         return { start, length: end - start,
           beats: metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent }))
             .filter(({ time }) => time >= start && time < end) };

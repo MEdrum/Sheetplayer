@@ -30,6 +30,7 @@ export function editableWarpAnchors(automatic: WarpPoint[], map: WarpPoint[], fi
     const before = point.score - left.score, after = right.score - point.score;
     return {
       ...point, index, automatic: automatic[index].recording, fit: fits?.[index] ?? null,
+      affectedFrom: left.score, affectedTo: right.score,
       min: Math.max(left.recording + before * warpMinRate, right.recording - after * warpMaxRate),
       max: Math.min(left.recording + before * warpMaxRate, right.recording - after * warpMinRate)
     };

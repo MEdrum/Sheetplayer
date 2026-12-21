@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { clickSamples, scheduleClick } from "$lib/client/playback-sounds";
-  import type { LocalTimingPreview } from "$lib/score-timing";
+  import type { LocalTimingPreview, WarpAnchor } from "$lib/score-timing";
 
   export let name: string;
   export let url: string;
@@ -45,7 +45,7 @@
   const limit = 120000;
   $: offset = Math.max(-limit, Math.min(limit, base + rough + fine));
   $: anchor = local?.anchors[section];
-  $: if (canvas && (reference || recording)) draw(scoreAdvance + offset - recordingStart * 1000, reference, recording, anchor?.score);
+  $: if (canvas && (reference || recording)) draw(offset / 1000, scoreAdvance / 1000 - recordingStart, reference, recording, anchor);
 
   onMount(() => {
     dialog.showModal();
@@ -75,8 +75,9 @@
     const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
     const previewUrl = new URL(url, window.location.href);
     const center = start + (scoreAdvance + base) / 1000;
-    const first = Math.max(0, Math.floor(center - 11));
-    const duration = Math.max(1, Math.ceil(center + length + 11 - first));
+    const padding = local ? 2 : 11;
+    const first = Math.max(0, Math.floor(center - padding));
+    const duration = Math.max(1, Math.ceil(center + length + padding - first));
     previewUrl.searchParams.set("preview", `${first},${duration}`);
     if (new Audio().canPlayType('audio/ogg; codecs="opus"')) previewUrl.searchParams.set("codec", "opus");
     async function loadRecording(preview: boolean): Promise<void> {
@@ -100,7 +101,14 @@
     void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
   }
 
-  function draw(advance: number, synthesized?: AudioBuffer, recorded?: AudioBuffer, anchorTime?: number) {
+  function localShift(time: number, point: WarpAnchor, advance: number) {
+    const progress = time <= point.score
+      ? (time - point.affectedFrom) / (point.score - point.affectedFrom)
+      : (point.affectedTo - time) / (point.affectedTo - point.score);
+    return advance * Math.max(0, Math.min(1, progress));
+  }
+
+  function draw(advance: number, baseShift: number, synthesized?: AudioBuffer, recorded?: AudioBuffer, point?: WarpAnchor) {
     const context = canvas.getContext("2d");
     if (!context) return;
     const { width, height } = canvas;
@@ -115,17 +123,16 @@
       context.lineTo(x, height);
       context.stroke();
     }
-    function waveform(buffer: AudioBuffer, from: number, center: number, color: string, normalize = false) {
+    function waveform(buffer: AudioBuffer, sampleTime: (time: number) => number, center: number, color: string, normalize = false) {
       if (!context) return;
       const channels = Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel));
-      const samplesPerPixel = length * buffer.sampleRate / width;
-      const firstSample = from * buffer.sampleRate;
+      const secondsPerPixel = length / width;
       const lows = new Float32Array(width);
       const highs = new Float32Array(width);
       let peak = 0;
       for (let x = 0; x < width; x++) {
-        const first = Math.max(0, Math.floor(firstSample + x * samplesPerPixel));
-        const last = Math.min(buffer.length, Math.ceil(firstSample + (x + 1) * samplesPerPixel));
+        const first = Math.max(0, Math.floor(sampleTime(x * secondsPerPixel) * buffer.sampleRate));
+        const last = Math.min(buffer.length, Math.ceil(sampleTime((x + 1) * secondsPerPixel) * buffer.sampleRate));
         let low = 0;
         let high = 0;
         for (const data of channels) {
@@ -149,10 +156,11 @@
       }
       context.stroke();
     }
-    if (synthesized) waveform(synthesized, 0, height / 4, colors.getPropertyValue("--accent"));
-    if (recorded) waveform(recorded, start + advance / 1000, height * .75, colors.getPropertyValue("--secondary"), true);
-    if (anchorTime !== undefined) {
-      const x = (anchorTime - start) * width / length;
+    if (synthesized) waveform(synthesized, (time) => time, height / 4, colors.getPropertyValue("--accent"));
+    if (recorded) waveform(recorded, (time) => start + time + baseShift +
+      (point ? localShift(start + time, point, advance) : advance), height * .75, colors.getPropertyValue("--secondary"), true);
+    if (point) {
+      const x = (point.score - start) * width / length;
       context.strokeStyle = colors.color;
       context.setLineDash([6, 4]);
       context.beginPath();
@@ -179,7 +187,9 @@
       take = undefined;
     }
     const cursor = when - started;
-    const from = start + cursor + (scoreAdvance + advance) / 1000 - recordingStart;
+    const time = start + cursor;
+    const seconds = advance / 1000;
+    const from = time + scoreAdvance / 1000 - recordingStart + (anchor ? localShift(time, anchor, seconds) : seconds);
     if (from >= recording.duration || cursor >= length) return;
     const source = audio.createBufferSource();
     const gain = audio.createGain();
@@ -188,6 +198,16 @@
     source.connect(gain).connect(takeOutput!);
     source.onended = () => { source.disconnect(); gain.disconnect(); };
     const startsAt = when + Math.max(0, -from);
+    if (anchor) {
+      const segments = [
+        { time: anchor.affectedFrom, rate: 1 + seconds / (anchor.score - anchor.affectedFrom) },
+        { time: anchor.score, rate: 1 - seconds / (anchor.affectedTo - anchor.score) },
+        { time: anchor.affectedTo, rate: 1 }
+      ];
+      for (const segment of segments) {
+        source.playbackRate.setValueAtTime(segment.rate, Math.max(startsAt, started + segment.time - start));
+      }
+    }
     gain.gain.setValueAtTime(0, startsAt);
     gain.gain.linearRampToValueAtTime(takeLevel, startsAt + fadeSeconds);
     source.start(startsAt, Math.max(0, from));
@@ -303,12 +323,20 @@
     </select>
   </label>
   {#if anchor}
-    <p class="muted">Passages with the lowest checked fit appear first. The timing point is at {(anchor.score - start).toFixed(1)} s in this preview. Saving adjusts the audio between the neighboring timing points.</p>
+    <p class="muted">The shaded passage shows where the adjustment applies. The dashed line marks the timing point.</p>
     <p class="muted">Automatic advance {Math.round((anchor.automatic - anchor.score) * 1000)} ms · Current advance {Math.round((anchor.recording - anchor.score) * 1000)} ms</p>
   {/if}
-  <p class="muted">Preview from {Math.round(start)} s · Synthesized guide above · Recording below</p>
+  <p class="muted">
+    {local ? "Preview " + Math.round(start) + "–" + Math.round(start + length) + " s" : "Preview from " + Math.round(start) + " s"}
+    · Synthesized guide above · Recording below
+  </p>
   <div class="waveforms">
     <canvas bind:this={canvas} width="1000" height="180" aria-label="Score and recording waveforms with metronome beat lines"></canvas>
+    {#if anchor}
+      <span class="affected-passage" aria-hidden="true"
+        style:left={100 * (anchor.affectedFrom - start) / length + "%"}
+        style:width={100 * (Math.min(anchor.affectedTo, start + length) - anchor.affectedFrom) / length + "%"}></span>
+    {/if}
     <span class="cursor" style:left={100 * position / length + "%"} aria-hidden="true"></span>
   </div>
   {#if message}
@@ -350,5 +378,6 @@
   .waveforms { position: relative; margin-block: .6rem; }
   canvas { display: block; width: 100%; height: clamp(5rem, 14vh, 11rem); border: 1px solid var(--line); }
   .cursor { position: absolute; inset-block: 0; width: 1px; background: currentColor; pointer-events: none; }
+  .affected-passage { position: absolute; inset-block: 1px; background: color-mix(in srgb, var(--accent) 15%, transparent); pointer-events: none; }
   label { display: grid; margin-block: .6rem; gap: .3rem; }
 </style>
