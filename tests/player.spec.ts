@@ -1958,6 +1958,9 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await expect(editor.getByText("Buffering playback…", { exact: true })).toBeHidden();
   await editor.getByRole("button", { name: "Pause playback" }).click();
   await editor.getByRole("button", { name: "Beat taps", exact: true }).click();
+  await editor.getByRole("button", { name: "Calibrate taps", exact: true }).click();
+  await expect(editor.getByRole("button", { name: "Tap beat" })).toBeEnabled();
+  await editor.getByRole("button", { name: "Cancel calibration" }).click();
   await editor.getByRole("button", { name: "Record tap run" }).click();
   const tap = editor.getByRole("button", { name: "Tap beat" });
   await expect(tap).toBeEnabled();

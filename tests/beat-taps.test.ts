@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignBeatTaps, combineBeatTapRuns, type BeatTapRun } from "../src/lib/client/beat-taps";
+import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, type BeatTapRun } from "../src/lib/client/beat-taps";
 import { sourceTimeAt, warpPreviewDelta } from "../src/lib/score-timing";
 
 const beats = Array.from({ length: 5 }, (_, i) => ({ key: i + 1, time: i, label: "1." + (i + 1) }));
@@ -15,8 +15,15 @@ it("combines reviewed runs on the automatic warp timeline and honors edits", () 
   const result = combineBeatTapRuns([
     run(2.12, true, { 4: -110 }), run(2.14, true), run(2.5, true), run(2.9, false)
   ]);
-  expect(result).toContainEqual({ key: 3, time: 2, advance: 140, count: 3, disagreement: 20 });
-  expect(result).toContainEqual({ key: 4, time: 3, advance: -110, count: 1, disagreement: 0 });
+  expect(result).toContainEqual({ key: 3, time: 2, advance: 140, count: 3, disagreement: 20, tolerance: 150 });
+  expect(result).toContainEqual({ key: 4, time: 3, advance: -110, count: 1, disagreement: 0, tolerance: 150 });
+});
+
+it("estimates late tapping and its variability without following an outlier", () => {
+  const expected = [1, 2, 3, 4, 5, 6, 7];
+  const calibration = calibrateBeatTaps(expected, [1.11, 2.09, 3.1, 4.4, 5.09, 6.12, 7.1]);
+  expect(calibration).toEqual({ bias: 100, tolerance: 90 });
+  expect(calibrateBeatTaps(expected, [1.1, 3.1])).toBeUndefined();
 });
 
 it("keeps a saved slider offset while auditioning the same source point on a newer warp", () => {

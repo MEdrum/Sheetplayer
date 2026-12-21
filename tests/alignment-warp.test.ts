@@ -89,6 +89,19 @@ it("refits intervening notes while passing through exact user timing points", ()
   expect(fitConstrainedWarp(expected, observed, [pins[0], { score: 1, recording: 4 }])).toBeNull();
 });
 
+it("uses tap guidance with a tolerance instead of forcing the tapped time", () => {
+  const expected = scoreFeatures([{ pitch: 60, start: 0, end: 16000 }], 17);
+  const observed = scoreFeatures([{ pitch: 60, start: 0, end: 16000 }], 17);
+  const pins = [{ score: 0, recording: 0 }, { score: 16, recording: 16 }];
+  const hints = [7.4, 8, 8.6].map((score) => ({ score, recording: score + .55, tolerance: .15 }));
+  const unguided = fitConstrainedWarp(expected, observed, pins)!;
+  const guided = fitConstrainedWarp(expected, observed, pins, 0, hints)!;
+  expect(warpRecordingAt(guided, 8)).toBeGreaterThan(warpRecordingAt(unguided, 8));
+  expect(warpRecordingAt(guided, 8)).not.toBeCloseTo(8.55, 2);
+  const pinned = fitConstrainedWarp(expected, observed, [pins[0], { score: 8, recording: 8 }, pins[1]], 0, hints)!;
+  expect(warpRecordingAt(pinned, 8)).toBe(8);
+});
+
 it("widens the search around the overall speed for a larger local tempo change", () => {
   const notes = Array.from({ length: 240 }, (_, index) => ({
     pitch: 55 + ((index * 19 ^ index * index * 7) >>> 0) % 29,

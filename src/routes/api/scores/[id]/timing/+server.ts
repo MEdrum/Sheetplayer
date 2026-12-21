@@ -79,11 +79,12 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
   const body = await request.json().catch(() => null);
   const { recording, advance, automatic = false } = body ?? {};
   if (body && Object.hasOwn(body, "offsets")) {
-    const { offsets, revision, preview } = body;
+    const { offsets, revision, preview, tapHints = {} } = body;
     const voices = recordingVoiceSet(body.voices);
     if (typeof recording !== "string" || typeof revision !== "string" ||
         (body.voices !== undefined && !voices) || !offsets || typeof offsets !== "object" || Array.isArray(offsets) ||
-        Object.keys(offsets).length > 4096) {
+        Object.keys(offsets).length > 4096 || !tapHints || typeof tapHints !== "object" || Array.isArray(tapHints) ||
+        Object.keys(tapHints).length > 4096) {
       throw error(400, "Invalid local timing adjustment.");
     }
     const source = recordingSources(score, profile).get(recording);
@@ -94,12 +95,12 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || !Number.isInteger(index)) {
         throw error(400, "Invalid preview range.");
       }
-      const result = await previewRecordingAnchors(score, source, revision, offsets, index, start, end, request.signal);
+      const result = await previewRecordingAnchors(score, source, revision, offsets, index, start, end, request.signal, tapHints);
       return new Response(new Uint8Array(result.bytes), { headers: {
         ...headers, "content-type": "audio/mp4", "x-sheetplayer-preview-map": JSON.stringify(result.map)
       } });
     }
-    return json(await editRecordingAnchors(score, source, revision, offsets), { headers });
+    return json(await editRecordingAnchors(score, source, revision, offsets, tapHints), { headers });
   }
   if (typeof recording === "string" && recording && advance === null && automatic === false) {
     if (!recordings.has(recording)) throw error(404, "Shared recording not found.");

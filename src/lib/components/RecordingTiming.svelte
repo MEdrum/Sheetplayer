@@ -2,8 +2,8 @@
   import { onMount, tick } from "svelte";
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { clickSamples, scheduleClick } from "$lib/client/playback-sounds";
-  import { scoreTimeAt, sourceTimeAt, warpPreviewDelta, type LocalTimingPreview, type WarpAnchor, type WarpPoint } from "$lib/score-timing";
-  import { alignBeatTaps, combineBeatTapRuns, type BeatTapRun } from "$lib/client/beat-taps";
+  import { scoreTimeAt, sourceTimeAt, warpPreviewDelta, type LocalTimingPreview, type TapHints, type WarpAnchor, type WarpPoint } from "$lib/score-timing";
+  import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, type BeatTapRun, type TapCalibration } from "$lib/client/beat-taps";
   import { auditionBuffer, auditionTime } from "$lib/client/timing-audition";
 
   export let name: string;
@@ -58,7 +58,15 @@
   let captured: number[] = [];
   let runs: BeatTapRun[] = [];
   let activeRun = 0;
-  let tapSuggestions: Record<number, number> = {};
+  let legacyTapOffsets: Record<number, number> = {};
+  let tapHints: TapHints = { ...local?.tapHints };
+  let calibration: TapCalibration | undefined;
+  let calibrating = false;
+  let calibrationTimer: ReturnType<typeof setTimeout> | undefined;
+  let calibrationOutput: GainNode | undefined;
+  let calibrationBeats: number[] = [];
+  let calibrationTaps: number[] = [];
+  const calibrationKey = "sheetplayer-tap-calibration";
   let tapSummary = "";
   let continuous = false;
   let continuousRequest: AbortController | undefined;
@@ -95,14 +103,21 @@
       try {
         const cached = JSON.parse(localStorage.getItem(local.tapKey) ?? "{}");
         runs = Array.isArray(cached.runs) ? cached.runs : [];
-        tapSuggestions = cached.suggestions ?? {};
+        legacyTapOffsets = cached.suggestions ?? {};
+        calibration = JSON.parse(localStorage.getItem(calibrationKey) ?? "null") ?? undefined;
         activeRun = Math.max(0, runs.length - 1);
+        for (const [key, advance] of Object.entries(legacyTapOffsets)) {
+          if (!advance || drafts[Number(key)] !== advance) continue;
+          drafts = { ...drafts, [key]: 0 };
+          tapHints = { ...tapHints, [key]: { advance, tolerance: 150 } };
+        }
       } catch { /* Start a fresh tap history if storage is unreadable. */ }
     }
     restoreSliders();
     loadSection();
     return () => {
       if (tapping) finishTapRun(false);
+      finishCalibration(false);
       submitLocalDraft();
       continuousRequest?.abort();
       cancelLocalPreview();
@@ -159,7 +174,7 @@
     const point = local?.beats[section]?.anchor;
     previewedOffset = point ? local?.offsets[point.index] ?? 0 : 0;
     void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
-    if (point && (drafts[point.index] ?? 0) !== previewedOffset) void loadLocalPreview();
+    if (point && ((drafts[point.index] ?? 0) !== previewedOffset || hintsChanged())) void loadLocalPreview();
   }
 
   function cancelLocalPreview() {
@@ -179,7 +194,7 @@
     try {
       const advance = drafts[point.index] ?? 0;
       const signal = AbortSignal.any([request.signal, controller.signal]);
-      const { bytes, map } = await local.preview(drafts, point.index, start, start + length, signal);
+      const { bytes, map } = await local.preview(drafts, tapHints, point.index, start, start + length, signal);
       const buffer = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(bytes);
       if (signal.aborted) return;
       recordingStart = start;
@@ -196,6 +211,7 @@
 
   function previewDelta(advance: number, point: WarpAnchor | undefined, rendered: WarpPoint[] | undefined, previous: number) {
     if (!local || !point) return advance / 1000;
+    if (!advance && !(local.offsets[point.index] ?? 0)) return 0;
     if (!local.automaticMap || !rendered) return (advance - previous) / 1000;
     return warpPreviewDelta(local.automaticMap, rendered, point.score, advance);
   }
@@ -372,6 +388,7 @@
   function goToBeat(index: number) {
     if (!local) return;
     if (tapping) finishTapRun(false);
+    finishCalibration(false);
     continuous = false;
     continuousRequest?.abort();
     resumeAt = undefined;
@@ -524,7 +541,7 @@
   }
 
   function storeTapRuns() {
-    if (local?.tapKey) localStorage.setItem(local.tapKey, JSON.stringify({ runs, suggestions: tapSuggestions }));
+    if (local?.tapKey) localStorage.setItem(local.tapKey, JSON.stringify({ runs, suggestions: legacyTapOffsets }));
   }
 
   async function startTapRun() {
@@ -567,12 +584,64 @@
     }
   }
 
-  function recordTap(event: Event) {
-    if (!tapSource || captured.length >= 512) return;
+  function outputTime(event: Event) {
     const clock = audio.getOutputTimestamp?.();
-    const exposed = clock?.performanceTime && clock.contextTime !== undefined
+    return clock?.performanceTime && clock.contextTime !== undefined
       ? clock.contextTime + (event.timeStamp - clock.performanceTime) / 1000 : audio.currentTime;
-    const time = tapFrom + exposed - tapStarted;
+  }
+
+  async function startCalibration() {
+    stop();
+    calibrating = true;
+    calibrationBeats = [];
+    calibrationTaps = [];
+    tapSummary = "";
+    audio ??= new AudioContext();
+    try {
+      await audio.resume();
+      if (!calibrating) return;
+      const start = audio.currentTime + .45;
+      calibrationOutput = audio.createGain();
+      calibrationOutput.connect(audio.destination);
+      calibrationBeats = Array.from({ length: 8 }, (_, i) => start + (i + 2) * .6);
+      for (let i = 0; i < 10; i++) {
+        const when = start + i * .6;
+        scheduleClick(audio, clickSamples("wood", i < 2, audio.sampleRate), .55, when, calibrationOutput);
+      }
+      void tick().then(() => { if (calibrating) tapButton?.focus(); });
+      calibrationTimer = setTimeout(() => finishCalibration(), 6500);
+    } catch {
+      finishCalibration(false);
+      tapSummary = "Could not start the calibration metronome.";
+    }
+  }
+
+  function finishCalibration(save = true) {
+    if (!calibrating) return;
+    calibrating = false;
+    clearTimeout(calibrationTimer);
+    calibrationOutput?.disconnect();
+    calibrationOutput = undefined;
+    if (!save) return;
+    const result = calibrateBeatTaps(calibrationBeats, calibrationTaps);
+    if (!result) {
+      tapSummary = "Tap at least four beats after the two count-in clicks.";
+      return;
+    }
+    calibration = result;
+    localStorage.setItem(calibrationKey, JSON.stringify(result));
+    tapSummary = "Calibration saved.";
+  }
+
+  function recordTap(event: Event) {
+    if (calibrating) {
+      if (!calibrationBeats.length || calibrationTaps.length >= 24) return;
+      const time = outputTime(event);
+      if (time >= calibrationBeats[0] - .35) calibrationTaps = [...calibrationTaps, time];
+      return;
+    }
+    if (!tapSource || captured.length >= 512) return;
+    const time = tapFrom + outputTime(event) - tapStarted;
     if (time >= tapFrom && time < tapEnd) captured = [...captured, time];
   }
 
@@ -591,10 +660,11 @@
       const expected = local.beats.filter(({ time }) => time >= tapFrom && time < last)
         .map(({ time, measure, beat, anchor }) => ({ time, key: anchor.index, label: measure + "." + beat }));
       const rendered = local.renderedMap, automatic = local.automaticMap;
+      const adjusted = captured.map((time) => time - (calibration?.bias ?? 0) / 1000);
       const baselineTaps = rendered && automatic
-        ? captured.map((time) => scoreTimeAt(automatic, sourceTimeAt(rendered, time))) : [...captured];
+        ? adjusted.map((time) => scoreTimeAt(automatic, sourceTimeAt(rendered, time))) : adjusted;
       runs = [...runs, { beats: expected, taps: captured, baselineTaps,
-        matches: alignBeatTaps(expected, captured), added: {}, reviewed: false }];
+        matches: alignBeatTaps(expected, adjusted), added: {}, reviewed: false, tolerance: calibration?.tolerance }];
       activeRun = runs.length - 1;
       storeTapRuns();
     }
@@ -618,26 +688,23 @@
 
   function useTapRuns() {
     const combined = combineBeatTapRuns(runs);
-    const manual = local?.marks.filter(({ key }) => Boolean(drafts[key]) && drafts[key] !== tapSuggestions[key]) ?? [];
+    const manual = local?.marks.filter(({ key }) => Boolean(drafts[key]) && drafts[key] !== legacyTapOffsets[key]) ?? [];
     const selected: typeof combined = [];
     for (const point of combined.sort((a, b) => b.count - a.count || Math.abs(b.advance) - Math.abs(a.advance))) {
       const current = local?.renderedMap && local.automaticMap
         ? (scoreTimeAt(local.automaticMap, sourceTimeAt(local.renderedMap, point.time)) - point.time) * 1000 : 0;
-      if (Math.abs(point.advance - current) < 50 || point.disagreement > 200 ||
+      if ((Math.abs(point.advance - current) < 50 && !tapHints[point.key] && !legacyTapOffsets[point.key]) ||
+          point.disagreement > 200 ||
           manual.some((mark) => Math.abs(point.time - mark.time) < 1.5) ||
           selected.some((mark) => Math.abs(point.time - mark.time) < 1.5)) continue;
       selected.push(point);
     }
-    const additions: Record<number, number> = Object.fromEntries(selected.map(({ key, advance }) => [key, advance]));
-    for (const mark of local?.marks ?? []) {
-      if (drafts[mark.key] && drafts[mark.key] === tapSuggestions[mark.key] &&
-          selected.some(({ key, time }) => key !== mark.key && Math.abs(time - mark.time) < 1.5)) additions[mark.key] = 0;
+    tapHints = { ...tapHints, ...Object.fromEntries(selected.map(({ key, advance, tolerance }) => [key, { advance, tolerance }])) };
+    for (const { key } of selected) {
+      if (drafts[key] && drafts[key] === legacyTapOffsets[key]) drafts = { ...drafts, [key]: 0 };
     }
-    tapSuggestions = { ...tapSuggestions, ...additions };
-    drafts = { ...drafts, ...additions };
     local?.remember(drafts);
-    storeTapRuns();
-    tapSummary = selected.length ? selected.length + " tap corrections added to the draft." : "No new corrections above 50 ms.";
+    tapSummary = selected.length ? selected.length + " tap suggestions added as timing guidance." : "No new suggestions above 50 ms.";
     restoreSliders();
     loadSection();
   }
@@ -677,10 +744,14 @@
     loadSection();
   }
 
+  function hintsChanged() {
+    return JSON.stringify(tapHints) !== JSON.stringify(local?.tapHints ?? {});
+  }
+
   function submitLocalDraft() {
-    if (!submitted && local && Object.entries(drafts).some(([index, value]) => value !== (local?.offsets[Number(index)] ?? 0))) {
+    if (!submitted && local && (hintsChanged() || Object.entries(drafts).some(([index, value]) => value !== (local?.offsets[Number(index)] ?? 0)))) {
       submitted = true;
-      local.save(drafts);
+      local.save(drafts, tapHints);
     }
   }
 
@@ -767,17 +838,17 @@
   {:else if (!reference || !recording) && !message && !previewPending}
     <p role="status">{recording ? "Preparing synthesized guide…" : "Loading recording waveform…"}</p>
   {:else if reference && recording}
-    <button type="button" disabled={continuous || tapping} on:click={play}>{playing && !continuous ? "Stop preview" : "Play preview"}</button>
+    <button type="button" disabled={continuous || tapping || calibrating} on:click={play}>{playing && !continuous ? "Stop preview" : "Play preview"}</button>
   {/if}
   {#if local}
-    <button type="button" disabled={tapping} on:click={toggleContinuous}>{continuous ? "Pause playback" : "Play through"}</button>
-    <button type="button" disabled={tapping || continuous} aria-pressed={tapPanel} on:click={() => { tapPanel = !tapPanel; }}>Beat taps</button>
+    <button type="button" disabled={tapping || calibrating} on:click={toggleContinuous}>{continuous ? "Pause playback" : "Play through"}</button>
+    <button type="button" disabled={tapping || continuous || calibrating} aria-pressed={tapPanel} on:click={() => { tapPanel = !tapPanel; }}>Beat taps</button>
     {#if tapPanel}
       <section class="tap-review" aria-label="Beat tap runs">
-        <p class="muted">Tap along to the recording in this preview. Repeat the passage to improve the estimate. Reviewed runs are combined for corrections of 50 ms or more.</p>
+        <p class="muted">Tap along to the recording in this preview. Repeat the passage to improve the estimate. Reviewed runs guide the fit without fixing a beat. Calibrate to the metronome to account for consistent early or late taps.</p>
         <div class="toolbar">
-          {#if tapping}
-            <button type="button" class="primary" disabled={!tapSource} bind:this={tapButton}
+          {#if tapping || calibrating}
+            <button type="button" class="primary" disabled={calibrating ? !calibrationBeats.length : !tapSource} bind:this={tapButton}
               on:pointerdown={(event) => { if (event.isPrimary && event.button === 0) recordTap(event); }}
               on:keydown={(event) => {
                 if (event.key !== " " && event.key !== "Enter") return;
@@ -785,15 +856,25 @@
                 if (!event.repeat) recordTap(event);
               }}
               on:click={(event) => { if (event.detail === 0) recordTap(event); }}>Tap beat</button>
-            <button type="button" on:click={() => finishTapRun()}>Finish run</button>
-            <span>{captured.length} {captured.length === 1 ? "tap" : "taps"}</span>
+            {#if calibrating}
+              <button type="button" on:click={() => finishCalibration(false)}>Cancel calibration</button>
+              <span>{calibrationTaps.length} taps · Tap after two count-in clicks</span>
+            {:else}
+              <button type="button" on:click={() => finishTapRun()}>Finish run</button>
+              <span>{captured.length} {captured.length === 1 ? "tap" : "taps"}</span>
+            {/if}
           {:else}
+            <button type="button" disabled={continuous} on:click={startCalibration}>{calibration ? "Recalibrate taps" : "Calibrate taps"}</button>
             <button type="button" disabled={continuous} on:click={startTapRun}>Record tap run</button>
             <button type="button" disabled={continuous || !runs.some(({ reviewed }) => reviewed)} on:click={useTapRuns}>Use reviewed runs</button>
+            {#if Object.keys(tapHints).length}
+              <button type="button" disabled={continuous} on:click={() => { tapHints = {}; loadSection(); }}>Clear tap guidance</button>
+            {/if}
           {/if}
         </div>
         {#if tapSummary}<p role="status">{tapSummary}</p>{/if}
-        {#if review && !tapping}
+        {#if calibration && !calibrating}<p class="muted">Calibration: {calibration.bias} ms bias · ±{calibration.tolerance} ms tolerance.</p>{/if}
+        {#if review && !tapping && !calibrating}
           <label>Tap run
             <select bind:value={activeRun}>
               {#each runs as run, index}<option value={index}>Run {index + 1} · {run.beats[0]?.label ?? "—"} to {run.beats.at(-1)?.label ?? "—"}{run.reviewed ? " · included" : ""}</option>{/each}
@@ -840,14 +921,14 @@
       }} />
   </label>{/if}
   <label>{local ? "Adjust passage (ms)" : "Coarse adjustment relative to base"}
-    <input type="range" disabled={continuous || tapping} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
+    <input type="range" disabled={continuous || tapping || calibrating} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
   </label>
-  <label>Fine advance <input type="range" disabled={continuous || tapping} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
+  <label>Fine advance <input type="range" disabled={continuous || tapping || calibrating} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
   <p>{offset} ms</p>
   <div class="toolbar">
     {#if local}
       <button type="button" class="primary" on:click={dismiss}>Done</button>
-      <button type="button" disabled={!offset || continuous || tapping} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>
+      <button type="button" disabled={!offset || continuous || tapping || calibrating} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>
       {#if local.shared}<span class="muted">Changes apply for everyone when you close the editor.</span>{/if}
     {:else}
       <button type="button" class="primary" on:click={saveTiming}>Save timing</button>

@@ -1,5 +1,5 @@
 import { alignmentFrameMs, type PitchFeatures } from "./alignment-features";
-import type { WarpAnchor, WarpPoint } from "../score-timing";
+import type { WarpAnchor, WarpHint, WarpPoint } from "../score-timing";
 export type { WarpPoint } from "../score-timing";
 
 export const warpMaxRate = 1.55;
@@ -51,8 +51,18 @@ function frames(features: PitchFeatures) {
 
 /** Refit pitch activity between hard anchors. Times on the supplied pins stay exact. */
 export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatures, pins: WarpPoint[],
-    recordingStart = 0): WarpPoint[] | null {
+    recordingStart = 0, hints: WarpHint[] = []): WarpPoint[] | null {
   const score = frames(expected), recording = frames(observed);
+  const guidance = new Map<number, { recording: number; tolerance: number; weight: number }>();
+  for (const hint of hints) {
+    const center = Math.round(hint.score / frameSeconds);
+    for (let distance = -3; distance <= 3; distance++) {
+      const weight = .55 * (1 - Math.abs(distance) / 4);
+      if ((guidance.get(center + distance)?.weight ?? 0) >= weight) continue;
+      guidance.set(center + distance, { recording: hint.recording - recordingStart + distance * frameSeconds,
+        tolerance: hint.tolerance, weight });
+    }
+  }
   const map = [pins[0]];
   for (let index = 1; index < pins.length; index++) {
     const left = pins[index - 1], right = pins[index];
@@ -65,8 +75,11 @@ export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatu
     if (b - a >= 5 && d > c) {
       const path = findWarpPath(b - a, d - c, { offset: 0, rate: (d - c) / (b - a) }, 45, (i, j) => {
         const heard = recording[c + j], target = score[a + i];
-        if (!heard || !target) return 0;
-        return target.reduce((sum, weight, pitch) => sum + weight * heard[pitch], 0);
+        const fit = heard && target ? target.reduce((sum, weight, pitch) => sum + weight * heard[pitch], 0) : 0;
+        const guide = guidance.get(a + i);
+        if (!guide) return fit;
+        const beyond = Math.max(0, Math.abs((c + j) * frameSeconds - guide.recording) - guide.tolerance);
+        return fit - guide.weight * Math.min(1, beyond / .35);
       }, true);
       if (!path) return null;
       // Sample the fitted path, limiting rates in both directions so the next hard pin stays reachable.

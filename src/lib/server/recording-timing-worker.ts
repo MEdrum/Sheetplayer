@@ -7,6 +7,7 @@ import { alignmentNotes } from "../client/alignment-score";
 import { alignmentFrameMs, alignmentRate, alignmentSearchSeconds, alignmentSeconds, recordingFeatures, scoreFeatures } from "../client/alignment-features";
 import { matchPitchFeatures } from "../client/alignment-match";
 import { compareRecordingWarp, fitConstrainedWarp, warpMaxRate, warpSearchSeconds, type WarpPoint } from "../client/alignment-warp";
+import type { WarpHint } from "../score-timing";
 import { recordingGain } from "../client/recording-gain";
 import { recordingMatchesVoice } from "../client/recording-voices";
 import { voiceId } from "../client/rehearsal";
@@ -18,10 +19,10 @@ const controller = new AbortController();
 parentPort!.on("message", () => controller.abort());
 
 async function analyze() {
-  const { path, pcmPath, ffmpeg, allowedFormats, xml, name, groups, assignments, voices, pins } = workerData as {
+  const { path, pcmPath, ffmpeg, allowedFormats, xml, name, groups, assignments, voices, pins, hints } = workerData as {
     path: string; pcmPath: string; ffmpeg: string; allowedFormats: string; xml: string; name: string;
     groups: VoiceGroup[]; assignments: MidiTrackAssignments | null;
-    voices?: number[]; pins?: WarpPoint[];
+    voices?: number[]; pins?: WarpPoint[]; hints?: WarpHint[];
   };
   const score = importer.ScoreLoader.loadScoreFromBytes(new TextEncoder().encode(xml));
   const indexes = score.tracks.filter(({ name: label, index }) => {
@@ -55,7 +56,7 @@ async function analyze() {
     channels[1][i] = pcm.readFloatLE(i * 8 + 4);
     mono[i] = (channels[0][i] + channels[1][i]) * .5;
   }
-  if (pins) return { map: fitConstrainedWarp(scoreFeatures(notes, Infinity), recordingFeatures([mono], decodeSeconds), pins, recordingStart) };
+  if (pins) return { map: fitConstrainedWarp(scoreFeatures(notes, Infinity), recordingFeatures([mono], decodeSeconds), pins, recordingStart, hints) };
   const gain = recordingGain({ sampleRate: alignmentRate, numberOfChannels: channels.length, getChannelData: (index) => channels[index] });
   if (!notes.length) return { timing: null, gain, comparison: null };
   const observed = recordingFeatures([mono], seconds);

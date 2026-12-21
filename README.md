@@ -81,7 +81,7 @@ On a score with a new mixer setup, Sheetplayer adds the best available full-choi
 
 Use the **Recording version** menu in Score audio to switch renditions. Changing the assigned voices uses a warp fitted to those voices and reuses an existing fit for the same selection when available. **Adjust local timing** opens near the weakest checked fit. Use the fit overview, measure and beat controls, or **Play through** to find a passage, then loop its preview and adjust the beat. Diamonds mark manual corrections. Use **Reset to 0 ms** to remove a correction. Closing the editor applies the changes together and refits the recording with the edited points held fixed. Edits to shared recordings are available to everyone with access to the recording.
 
-Use **Beat taps** to listen to the recording alone and tap along in the current preview. Repeat a passage, review the missed beats and extra taps in each run, and include the reviewed runs you want to combine. **Use reviewed runs** adds timing suggestions to the draft while keeping nearby manual corrections. Tap history is stored on the device.
+Use **Beat taps** to listen to the recording alone and tap along in the current preview. **Calibrate taps** estimates consistent early or late tapping and how much it varies. Repeat passages and review missed beats and extra taps before including runs. **Use reviewed runs** gives the warp a timing range to prefer. Manual corrections stay fixed. Tap history and calibration are stored on the device.
 
 ## Configuration and deployment
 

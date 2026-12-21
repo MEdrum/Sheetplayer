@@ -6,7 +6,24 @@ export type BeatTapRun = {
   matches: (number | null)[];
   added: Record<number, number>;
   reviewed: boolean;
+  tolerance?: number;
 };
+
+export type TapCalibration = { bias: number; tolerance: number };
+
+function median(values: number[]) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const center = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[center] : (sorted[center - 1] + sorted[center]) / 2;
+}
+
+export function calibrateBeatTaps(expected: number[], taps: number[]): TapCalibration | undefined {
+  const matches = alignBeatTaps(expected.map((time, key) => ({ key, time, label: "" })), taps);
+  const errors = matches.flatMap((key, index) => key === null ? [] : [(taps[index] - expected[key]) * 1000]);
+  if (errors.length < 4) return;
+  const bias = median(errors);
+  return { bias: Math.round(bias), tolerance: Math.round(Math.max(70, Math.min(500, 60 + 3 * median(errors.map((error) => Math.abs(error - bias)))))) };
+}
 
 export function alignBeatTaps(beats: TapBeat[], taps: number[]): (number | null)[] {
   const width = beats.length + 1;
@@ -42,22 +59,22 @@ export function alignBeatTaps(beats: TapBeat[], taps: number[]): (number | null)
 }
 
 export function combineBeatTapRuns(runs: BeatTapRun[]) {
-  const values = new Map<number, { time: number; advances: number[] }>();
+  const values = new Map<number, { time: number; advances: number[]; tolerances: number[] }>();
   for (const run of runs.filter(({ reviewed }) => reviewed)) {
     const taps = new Map(run.matches.flatMap((key, i) => key === null ? [] : [[key, run.baselineTaps[i]] as const]));
     for (const { key, time } of run.beats) {
       const sample = run.added[key] ?? (taps.has(key) ? (taps.get(key)! - time) * 1000 : undefined);
       if (sample === undefined || !Number.isFinite(sample) || Math.abs(sample) > 1600) continue;
-      const entry = values.get(key) ?? { time, advances: [] };
+      const entry = values.get(key) ?? { time, advances: [], tolerances: [] };
       entry.advances.push(sample);
+      entry.tolerances.push(run.tolerance ?? 150);
       values.set(key, entry);
     }
   }
-  return [...values].map(([key, { time, advances }]) => {
-    const sorted = advances.sort((a, b) => a - b);
-    const center = Math.floor(sorted.length / 2);
-    const advance = Math.round(sorted.length % 2 ? sorted[center] : (sorted[center - 1] + sorted[center]) / 2);
-    const deviations = sorted.map((value) => Math.abs(value - advance)).sort((a, b) => a - b);
-    return { key, time, advance, count: sorted.length, disagreement: Math.round(deviations[center]) };
+  return [...values].map(([key, { time, advances, tolerances }]) => {
+    const advance = Math.round(median(advances));
+    const disagreement = Math.round(median(advances.map((value) => Math.abs(value - advance))));
+    const tolerance = Math.round(Math.min(500, Math.max(70, median(tolerances), disagreement * 2)));
+    return { key, time, advance, count: advances.length, disagreement, tolerance };
   });
 }

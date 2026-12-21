@@ -1,5 +1,7 @@
 export type RecordingVersion = "original" | "speed" | "warp";
 export type WarpPoint = { score: number; recording: number };
+export type TapHints = Record<number, { advance: number; tolerance: number }>;
+export type WarpHint = WarpPoint & { tolerance: number };
 function interpolateTiming(points: WarpPoint[], time: number, reverse: boolean) {
   const input = (point: WarpPoint) => reverse ? point.recording : point.score;
   const output = (point: WarpPoint) => reverse ? point.score : point.recording;
@@ -38,8 +40,9 @@ export type LocalTimingPreview = {
   offsets: Record<number, number>;
   draft?: Record<number, number>;
   remember: (offsets: Record<number, number>) => void;
-  save: (offsets: Record<number, number>) => void;
-  preview: (offsets: Record<number, number>, index: number, start: number, end: number, signal: AbortSignal) =>
+  tapHints?: TapHints;
+  save: (offsets: Record<number, number>, hints: TapHints) => void;
+  preview: (offsets: Record<number, number>, hints: TapHints, index: number, start: number, end: number, signal: AbortSignal) =>
     Promise<{ bytes: ArrayBuffer; map?: WarpPoint[] }>;
 };
 
@@ -58,6 +61,7 @@ export interface RecordingAlignment {
   automaticMap?: WarpPoint[];
   renderedMap?: WarpPoint[];
   baselineRevision?: string;
+  tapHints?: TapHints;
 }
 
 export interface SharedScoreTiming {
