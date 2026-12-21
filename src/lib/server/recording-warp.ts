@@ -16,6 +16,7 @@ import { voiceGroupOptions } from "../voice-groups";
 import { accessStore } from "./access-instance";
 import { serveAudioFile } from "./audio-range";
 import { recordingPreview } from "./recording-preview";
+import { RecordingAnalysisQueue } from "./recording-analysis-queue";
 import { getMusicXml, scoreShareFile } from "./score-cache";
 import { shareCache } from "./share-source";
 import type { ShareFile } from "./share-file-cache";
@@ -25,7 +26,7 @@ const running = new Map<string, Promise<void>>();
 const attempts = new Map<string, number>();
 const controllers = new Map<string, AbortController>();
 const voiceRequests = new Map<string, { key: string; updated: number }>();
-let queue = Promise.resolve();
+const queue = new RecordingAnalysisQueue();
 const algorithm = 7; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
@@ -231,22 +232,23 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource, r
         if (voiceRequests.get(identity)?.key === requestKey) return queueRecordingAlignment(score, source, requester);
       });
     }
+    if (requester) queue.prioritize(requestKey);
     return existing;
   }
   const ready = recordingAlignment(score, source);
   const previous = shareCache().recordingAnalysis<SavedAnalysis>(requestKey);
   if ((ready && previous && processed.every((version) => !previous.maps[version] || ready.available[version])) ||
-      (attempts.get(requestKey) ?? 0) > Date.now() || running.size >= 24) return Promise.resolve();
+      (attempts.get(requestKey) ?? 0) > Date.now() || (!requester && running.size >= 24)) return Promise.resolve();
 
   const controller = new AbortController();
   controllers.set(requestKey, controller);
-  const { signal } = controller;
-  const task = queue.then(async () => {
+  const task = queue.enqueue(requestKey, Boolean(requester), controller.signal, async (signal) => {
     signal.throwIfAborted();
     const bytes = await source.load();
     if (!bytes) return;
     signal.throwIfAborted();
     const xml = await getMusicXml(score, false);
+    signal.throwIfAborted();
     const key = fileKey(score, source);
     const cache = shareCache();
     let saved = cache.recordingAnalysis<SavedAnalysis>(key);
@@ -283,16 +285,15 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource, r
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }).catch((cause) => { if (!signal.aborted) console.warn("Could not prepare recording alignment", { score: score.id, cause }); })
+  }).catch((cause) => { if (!controller.signal.aborted) console.warn("Could not prepare recording alignment", { score: score.id, cause }); })
     .finally(() => {
       running.delete(requestKey);
       controllers.delete(requestKey);
-      if (signal.aborted) return;
+      if (controller.signal.aborted) return;
       if (attempts.size >= 4096) attempts.delete(attempts.keys().next().value!);
       attempts.set(requestKey, Date.now() + 5 * 60_000);
     });
   running.set(requestKey, task);
-  queue = task;
   return task;
 }
 
@@ -377,7 +378,8 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
   if (next === revision) return recordingAlignment(score, source);
   const controller = new AbortController();
   controllers.set(key, controller);
-  const task = queue.then(async () => {
+  const task = queue.enqueue(key, true, controller.signal, async () => {
+    controller.signal.throwIfAborted();
     let map = automatic;
     await cache.get(rendition(next, source, "warp", async () => {
       if (targets.length) {
@@ -410,7 +412,6 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
     controllers.delete(key);
   });
   running.set(key, settled);
-  queue = settled;
   await task;
   await settled;
   return recordingAlignment(score, source);
