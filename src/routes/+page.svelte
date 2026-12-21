@@ -9,7 +9,7 @@
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { clickSamples, metronomeSounds, scheduleClick, synthSounds, type MetronomeSound } from "$lib/client/playback-sounds";
   import { playCountIn } from "$lib/client/count-in";
-  import { emptyScoreTiming, type LocalTimingPreview, type RecordingAlignment, type RecordingVersion, type SharedScoreTiming } from "$lib/score-timing";
+  import { beatTimingKey, beatTimingSeconds, emptyScoreTiming, type LocalTimingPreview, type RecordingAlignment, type RecordingVersion, type SharedScoreTiming, type WarpAnchor } from "$lib/score-timing";
   import { renderTimingGuide } from "$lib/client/timing-guide";
   import { alignmentNotes } from "$lib/client/alignment-score";
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
@@ -3227,21 +3227,43 @@
     if (!api || !score || !bars?.length || !activeScore) return;
     const analysis = sharedTiming.alignments?.[url];
     const anchors = localAdjustment && analysis?.available.warp
-      ? [...(analysis.anchors ?? [])].sort((a, b) => (a.fit ?? Infinity) - (b.fit ?? Infinity) || a.score - b.score)
+      ? [...(analysis.anchors ?? [])].sort((a, b) => a.score - b.score)
       : [];
     if (localAdjustment && (!anchors.length || !analysis?.revision)) return;
     const revision = analysis?.revision;
     if (playing || countInPending) void togglePlayback();
     preview?.pause();
     const indexes = recordingReference(url);
+    const duration = Math.min(secondsAtTick(api, bars.at(-1)!.end), analysis?.warpDuration ?? Infinity);
+    const ticks = new Map(metronomeTicks.map(({ tick, accent }) => [tick, accent]));
+    for (const bar of bars) ticks.set(bar.start, ticks.get(bar.start) ?? true);
+    const pulse = [...ticks].sort(([a], [b]) => a - b).map(([tick, accent]) =>
+      ({ tick, accent, time: secondsAtTick(api, tick) }));
+    const navigation = localAdjustment ? bars.flatMap((bar, measureIndex) => pulse
+      .filter(({ tick, time }) => tick >= bar.start && tick < bar.end && time < duration)
+      .map(({ time }, beatIndex) => {
+        const existing = anchors.find((point) => Math.abs(point.score - time) < .001);
+        const left = anchors.findLast((point) => point.score < time);
+        const right = anchors.find((point) => point.score > time);
+        const nearest = !left || right && right.score - time < time - left.score ? right : left;
+        const affectedFrom = anchors.findLast((point) => point.score <= time - 2)?.score ?? 0;
+        const affectedTo = anchors.find((point) => point.score >= time + 2)?.score ?? duration;
+        return { measure: bar.masterBar.index + 1, occurrence: measureIndex, beat: beatIndex + 1, time,
+          anchor: { ...(existing ?? { index: beatTimingKey(time), score: time, recording: time, automatic: time,
+            fit: nearest?.fit ?? null, min: 0, max: duration }), affectedFrom, affectedTo } };
+      })) : [];
+    if (localAdjustment && !navigation.length) return;
+    const weakest = anchors.reduce<WarpAnchor | undefined>((best, point) =>
+      point.fit != null && (!best || point.fit < (best.fit ?? Infinity)) ? point : best, undefined);
+    const initialBeat = weakest ? navigation.reduce((best, point, index) =>
+      Math.abs(point.time - weakest.score) < Math.abs(navigation[best].time - weakest.score) ? index : best, 0) : 0;
+    const beatsIn = (start: number, end: number) => pulse.filter(({ time }) => time >= start && time < end);
     const sectionAt = (index: number) => {
       if (localAdjustment) {
-        const { affectedFrom, affectedTo } = anchors[index];
-        const start = Math.max(0, affectedFrom - 6);
-        const end = Math.min(secondsAtTick(api, bars.at(-1)!.end), affectedTo + 6);
-        return { start, length: end - start,
-          beats: metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent }))
-            .filter(({ time }) => time >= start && time < end) };
+        const center = navigation[index].time;
+        const start = Math.max(0, center - 10);
+        const end = Math.min(duration, center + 10);
+        return { start, length: end - start, beats: beatsIn(start, end) };
       }
       const startTick = bars[index].start;
       const start = secondsAtTick(api, startTick);
@@ -3272,7 +3294,9 @@
       return response;
     }
     const local: LocalTimingPreview | undefined = localAdjustment ? {
-      anchors, shared, offsets,
+      beats: navigation, confidence: anchors, duration, beatsIn, initialBeat, shared, offsets,
+      marks: [...anchors.map(({ index, score }) => ({ key: index, time: score })),
+        ...navigation.filter(({ anchor }) => anchor.index < 0).map(({ anchor }) => ({ key: anchor.index, time: beatTimingSeconds(anchor.index) }))],
       draft: JSON.parse(localStorage.getItem(draftKey) ?? "null") ?? undefined,
       remember: (changes) => localStorage.setItem(draftKey, JSON.stringify(changes)),
       async preview(changes, index, start, end, signal) {
@@ -3300,11 +3324,7 @@
     timingPreview = {
       url: local ? playbackRecordingUrl(url, { [url]: "warp" }) : url,
       name, initialOffset: local ? 0 : knownRecordingOffset(url) ?? 0, sectionAt, local,
-      sections: local ? anchors.map(({ score, fit }) => {
-        const bar = bars.findLast((bar) => secondsAtTick(api, bar.start) <= score);
-        return "Measure " + ((bar?.masterBar.index ?? 0) + 1) + " · " + score.toFixed(1) + " s"
-          + (fit == null ? "" : " · Automatic fit " + Math.round(fit * 100) + " / 100");
-      }) : bars.map(({ masterBar }) => "Measure " + (masterBar.index + 1)),
+      sections: bars.map(({ masterBar }) => "Measure " + (masterBar.index + 1)),
       async renderReference(start, end, signal) {
         const alphaTab = await loadNotationEngine();
         signal.throwIfAborted();

@@ -79,7 +79,7 @@ Use **+** in the voice mixer to play a full choir recording or another take alon
 
 On a score with a new mixer setup, Sheetplayer adds the best available full-choir take above 40/100 pitch fit. TeachMes are excluded. Removing the strip saves that choice.
 
-Use the **Recording version** menu in Score audio to switch renditions. Changing the assigned voices uses a warp fitted to those voices and reuses an existing fit for the same selection when available. **Adjust local timing** opens the passages with the lowest checked fit first. Listen to a pitch-preserving preview, adjust timing points, and use **Reset to 0 ms** to remove a correction. Closing the editor applies the changes together and refits the full recording with the edited points held fixed. Edits to shared recordings are available to everyone with access to the recording.
+Use the **Recording version** menu in Score audio to switch renditions. Changing the assigned voices uses a warp fitted to those voices and reuses an existing fit for the same selection when available. **Adjust local timing** opens near the weakest checked fit. Use the fit overview, measure and beat controls, or **Play through** to find a passage, then loop its preview and adjust the beat. Diamonds mark manual corrections. Use **Reset to 0 ms** to remove a correction. Closing the editor applies the changes together and refits the recording with the edited points held fixed. Edits to shared recordings are available to everyone with access to the recording.
 
 ## Configuration and deployment
 

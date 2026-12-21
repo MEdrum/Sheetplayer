@@ -10,7 +10,7 @@ import { env } from "$env/dynamic/private";
 import workerSource from "virtual:recording-timing-worker";
 import { editableWarpAnchors, warpRecordingAt, type WarpComparison, type WarpPoint } from "../client/alignment-warp";
 import type { AlignmentResult } from "../client/alignment-match";
-import type { RecordingAlignment, RecordingVersion } from "../score-timing";
+import { beatTimingSeconds, type RecordingAlignment, type RecordingVersion } from "../score-timing";
 import type { Score } from "../types";
 import { voiceGroupOptions } from "../voice-groups";
 import { accessStore } from "./access-instance";
@@ -210,6 +210,7 @@ export function recordingAlignment(score: Score, source: RecordingSource): Recor
     anchors: saved.maps.warp ? editableWarpAnchors(saved.maps.warp, saved.maps.warp, saved.localFits)
       .map((point) => ({ ...point, recording: saved.edited ? warpRecordingAt(saved.edited.map, point.score) : point.recording })) : undefined,
     offsets: saved.edited?.offsets ?? legacyOffsets(saved.maps.warp, saved.edited),
+    warpDuration: saved.maps.warp?.at(-1)?.score,
     voices: source.voices,
     revision: saved.edited?.revision ?? key, preparing: running.has(key),
     preferred: (saved.edited || saved.preferred === "warp") && available.warp ? "warp" : available.speed ? "speed" : "original" };
@@ -306,15 +307,25 @@ function savedWarp(score: Score, source: RecordingSource, revision: string) {
   return { key, saved, automatic: saved.maps.warp };
 }
 
+function pointTime(automatic: WarpPoint[], key: number) {
+  if (!Number.isSafeInteger(key) || key === 0 || key >= automatic.length - 1) throw error(400, "Invalid timing point.");
+  const time = key < 0 ? beatTimingSeconds(key) : automatic[key].score;
+  if (time >= automatic.at(-1)!.score) throw error(400, "Invalid timing point.");
+  return time;
+}
+
 function timingPins(automatic: WarpPoint[], offsets: Record<number, number>) {
   const pins: WarpPoint[] = [];
   for (const [id, advance] of Object.entries(offsets)) {
-    const index = Number(id);
-    const point = automatic[index];
-    if (!Number.isInteger(index) || index < 1 || index >= automatic.length - 1 ||
-        !Number.isInteger(advance) || Math.abs(advance) > 1600) throw error(400, "Invalid timing point.");
+    if (!Number.isInteger(advance) || Math.abs(advance) > 1600) throw error(400, "Invalid timing point.");
+    const time = pointTime(automatic, Number(id));
     if (!advance) continue;
-    pins.push({ score: point.score, recording: warpRecordingAt(automatic, point.score + advance / 1000) });
+    const shifted = time + advance / 1000;
+    const first = automatic[0], next = automatic[1];
+    const recording = shifted < first.score
+      ? first.recording + (shifted - first.score) * (next.recording - first.recording) / (next.score - first.score)
+      : warpRecordingAt(automatic, shifted);
+    pins.push({ score: time, recording });
   }
   return pins.sort((left, right) => left.score - right.score);
 }
@@ -349,14 +360,16 @@ export async function previewRecordingAnchors(score: Score, source: RecordingSou
   const from = Math.max(0, Math.min(start, automatic.at(-1)!.score));
   const to = Math.min(end, automatic.at(-1)!.score);
   if (to - from < .25 || to - from > 40) throw error(400, "Invalid preview range.");
-  const anchor = automatic[index];
-  if (!anchor || index < 1 || index >= automatic.length - 1 || anchor.score <= from || anchor.score >= to) {
+  const time = pointTime(automatic, index);
+  if (time < from || time >= to) {
     throw error(400, "Invalid preview timing point.");
   }
-  const left = Math.max(from, automatic[index - 1].score), right = Math.min(to, automatic[index + 1].score);
+  const left = Math.max(from, automatic.findLast((point) => point.score <= time - 2)?.score ?? from);
+  const right = Math.min(to, automatic.find((point) => point.score >= time + 2)?.score ?? to);
   const at = (score: number) => ({ score, recording: warpRecordingAt(current, score) });
-  const target = timingPins(automatic, { [index]: offsets[index] ?? 0 })[0] ?? anchor;
-  const bounds = [at(left), target, at(right)];
+  const target = timingPins(automatic, { [index]: offsets[index] ?? 0 })[0] ??
+    { score: time, recording: warpRecordingAt(automatic, time) };
+  const bounds = [...(left < time ? [at(left)] : []), target, at(right)];
   const before = from < left ? [at(from), ...current.filter(({ score }) => score > from && score < left)] : [];
   const after = right < to ? [...current.filter(({ score }) => score > right && score < to), at(to)] : [];
   if (activePreviews >= 3) throw error(429, "Timing preview is busy. Try again shortly.");
@@ -383,7 +396,8 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
     let map = automatic;
     await cache.get(rendition(next, source, "warp", async () => {
       if (targets.length) {
-        const rendered = await renderConstrained(score, source, [automatic[0], ...targets, automatic.at(-1)!], controller.signal);
+        const pins = [...(targets[0].score > automatic[0].score ? [automatic[0]] : []), ...targets, automatic.at(-1)!];
+        const rendered = await renderConstrained(score, source, pins, controller.signal);
         map = rendered.map;
         cache.saveRecordingAnalysis(next + "-map", { key, map });
         return rendered.bytes;

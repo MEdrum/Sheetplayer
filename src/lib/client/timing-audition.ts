@@ -2,11 +2,11 @@ import type { WarpAnchor } from "../score-timing";
 
 export function auditionTime(time: number, anchor: WarpAnchor, delta: number): number {
   const { affectedFrom, score, affectedTo } = anchor;
-  if (time <= affectedFrom || time >= affectedTo) return time;
+  if (time < affectedFrom || time >= affectedTo) return time;
   // Ease the guide into and out of the shift, keeping the surrounding audio in place.
-  const before = Math.max(-.57 * (score - affectedFrom), delta);
+  const before = score === affectedFrom ? delta : Math.max(-.57 * (score - affectedFrom), delta);
   const shift = Math.min(before, .57 * (affectedTo - score));
-  const fraction = time <= score ? (time - affectedFrom) / (score - affectedFrom) : (affectedTo - time) / (affectedTo - score);
+  const fraction = time < score ? (time - affectedFrom) / (score - affectedFrom) : (affectedTo - time) / (affectedTo - score);
   return time + shift * (1 - Math.cos(Math.PI * fraction)) / 2;
 }
 

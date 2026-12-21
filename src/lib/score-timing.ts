@@ -6,8 +6,17 @@ export function recordingVoiceSet(value: unknown): number[] | undefined {
   return [...new Set<number>(value)].sort((a, b) => a - b);
 }
 export type WarpAnchor = WarpPoint & { index: number; automatic: number; fit: number | null; min: number; max: number; affectedFrom: number; affectedTo: number };
+// Positive keys still refer to automatic knots in existing saved edits.
+export const beatTimingKey = (seconds: number) => -1 - Math.round(seconds * 1000);
+export const beatTimingSeconds = (key: number) => (-1 - key) / 1000;
+export type TimingBeat = { measure: number; occurrence: number; beat: number; time: number; anchor: WarpAnchor };
 export type LocalTimingPreview = {
-  anchors: WarpAnchor[];
+  beats: TimingBeat[];
+  confidence: WarpAnchor[];
+  marks: { key: number; time: number }[];
+  duration: number;
+  initialBeat: number;
+  beatsIn: (start: number, end: number) => { time: number; accent: boolean }[];
   shared: boolean;
   offsets: Record<number, number>;
   draft?: Record<number, number>;
@@ -27,6 +36,7 @@ export interface RecordingAlignment {
   anchors?: WarpAnchor[];
   offsets?: Record<number, number>;
   voices?: number[];
+  warpDuration?: number;
 }
 
 export interface SharedScoreTiming {
