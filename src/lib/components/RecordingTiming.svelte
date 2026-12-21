@@ -51,6 +51,8 @@
   let tapping = false;
   let tapPanel = false;
   let tapSource: AudioBufferSourceNode | undefined;
+  let tapCountOutput: GainNode | undefined;
+  let tapCountingIn = false;
   let tapStarted = 0;
   let tapFrom = 0;
   let tapEnd = 0;
@@ -566,11 +568,23 @@
       source.buffer = chunk.recording;
       source.connect(audio.destination);
       tapSource = source;
-      tapStarted = audio.currentTime + .05;
+      const [first, second] = local.beatsIn(tapFrom, tapEnd);
+      const period = first && second ? second.time - first.time : .6;
+      const phase = first ? Math.max(0, Math.min(period, first.time - tapFrom)) : 0;
+      const firstClick = audio.currentTime + .05;
+      tapStarted = firstClick + 4 * period - phase;
+      tapCountOutput = audio.createGain();
+      tapCountOutput.connect(audio.destination);
+      tapCountingIn = true;
+      for (let beat = 0; beat < 4; beat++) {
+        scheduleClick(audio, clickSamples("wood", beat === 0, audio.sampleRate), .55,
+          firstClick + beat * period, tapCountOutput);
+      }
       source.onended = () => { if (tapSource === source) finishTapRun(); };
       source.start(tapStarted, Math.max(0, tapFrom - chunk.recordingStart), chunk.length);
       void tick().then(() => { if (tapSource === source) tapButton?.focus(); });
       const frame = () => {
+        tapCountingIn = audio.currentTime < tapStarted;
         position = Math.max(0, audio.currentTime - tapStarted);
         if (tapping) animation = requestAnimationFrame(frame);
       };
@@ -648,6 +662,9 @@
   function finishTapRun(reload = true) {
     if (!tapping || !local) return;
     tapping = false;
+    tapCountingIn = false;
+    tapCountOutput?.disconnect();
+    tapCountOutput = undefined;
     const source = tapSource;
     tapSource = undefined;
     if (source) {
@@ -861,7 +878,7 @@
               <span>{calibrationTaps.length} taps · Tap after two count-in clicks</span>
             {:else}
               <button type="button" on:click={() => finishTapRun()}>Finish run</button>
-              <span>{captured.length} {captured.length === 1 ? "tap" : "taps"}</span>
+              <span>{!tapSource ? "Preparing recording…" : tapCountingIn ? "Count-in…" : captured.length + (captured.length === 1 ? " tap" : " taps")}</span>
             {/if}
           {:else}
             <button type="button" disabled={continuous} on:click={startCalibration}>{calibration ? "Recalibrate taps" : "Calibrate taps"}</button>
