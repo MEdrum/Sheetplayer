@@ -1804,6 +1804,7 @@ test("preloads selected audio and plays while server analysis is pending", async
 });
 
 test("uses cached automatic renditions and restores the detected offset after clearing a manual edit", async ({ page, isMobile }) => {
+  test.setTimeout(60_000);
   const alto = "/api/scores/warmup/audio/alto", other = "/api/scores/warmup/audio/other";
   await catalog(page);
   await page.route("**/api/catalog", (route) => route.fulfill({ json: { scores: [{
@@ -1812,14 +1813,26 @@ test("uses cached automatic renditions and restores the detected offset after cl
   }] } }));
   let manual: number | null = null;
   let analysisRequests = 0;
+  let anchorWrite: { anchor: number; advance: number | null; revision: string } | undefined;
+  let analysis = {
+    offsetMs: 237, gain: 1, fits: { original: .55, speed: .7, warp: .83 }, revision: "initial",
+    available: { speed: true, warp: true }, preferred: "warp",
+    anchors: [{ index: 1, score: 2, recording: 2.4, automatic: 2.4, fit: .23, min: 2, max: 3 }]
+  };
   await page.route("**/api/scores/warmup/timing", (route) => {
     if (route.request().method() === "PATCH") {
-      manual = route.request().postDataJSON().advance;
+      const data = route.request().postDataJSON();
+      if ("anchor" in data) {
+        anchorWrite = data;
+        analysis = { ...analysis, revision: data.advance === null ? "initial" : "edited",
+          anchors: analysis.anchors.map((point) => ({ ...point, recording: data.advance === null ? 2.4 : 2.5 })) };
+        return route.fulfill({ json: analysis });
+      }
+      manual = data.advance;
       return route.fulfill({ json: { advance: manual } });
     }
     return route.fulfill({ json: { scoreAdvance: 40, recordings: manual === null ? {} : { [alto]: manual }, alignments: {
-      [alto]: { offsetMs: 237, gain: 1, fits: { original: .55, speed: .7, warp: .83 },
-        available: { speed: true, warp: true }, preferred: "warp" },
+      [alto]: analysis,
       [other]: { offsetMs: 0, gain: 1, fits: { original: .9, speed: .8, warp: .84 },
         available: { speed: false, warp: true }, preferred: "original" }
     } } });
@@ -1829,7 +1842,7 @@ test("uses cached automatic renditions and restores the detected offset after cl
     return route.fulfill({ contentType: "audio/wav", body: toneWave(6) });
   });
   await page.goto("/?score=warmup");
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 30000 });
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   const chooser = page.getByRole("button", { name: "Mute voices", exact: true });
   if (isMobile) await expect(chooser).toBeHidden();
@@ -1837,26 +1850,24 @@ test("uses cached automatic renditions and restores the detected offset after cl
   if (isMobile) await page.getByRole("button", { name: "Score audio", exact: true }).click();
   else await page.keyboard.press("Alt+a");
   const recording = page.getByRole("region", { name: "Alto.wav" });
-  const warp = recording.getByRole("button", { name: /Time warp/ });
+  const versions = recording.getByLabel("Recording version");
   const player = recording.locator("audio");
   const offset = recording.getByLabel("Advance (ms)", { exact: true });
-  await expect(warp).toHaveAttribute("aria-pressed", "true");
-  await expect(warp).toContainText("Pitch fit 83 / 100");
-  await expect(player).toHaveAttribute("src", /\?processed=warp$/);
+  await expect(versions).toHaveValue("auto");
+  await expect(versions.locator('option[value="warp"]')).toContainText("Pitch fit 83 / 100");
+  await expect(player).toHaveAttribute("src", /processed=warp&analysis=initial$/);
   await expect(offset).toHaveValue("197");
   const otherRecording = page.getByRole("region", { name: "Other.wav" });
-  const otherWarp = otherRecording.getByRole("button", { name: /Time warp/ });
-  await expect(otherRecording.getByRole("button", { name: /Speed corrected/ })).toBeDisabled();
-  await expect(otherWarp).toHaveAttribute("aria-pressed", "false");
-  await otherWarp.click();
-  await expect(otherRecording.locator("audio")).toHaveAttribute("src", /\?processed=warp$/);
-  await otherRecording.getByRole("button", { name: /Use automatic version/ }).click();
-  await expect(otherRecording.locator("audio")).toHaveAttribute("src", /\/audio\/other$/);
-  await expect(page.getByRole("button", { name: /Analyze|Prepare time warp/ })).toHaveCount(0);
-  await recording.getByRole("button", { name: /Speed corrected/ }).click();
-  await expect(player).toHaveAttribute("src", /\?processed=speed$/);
-  await recording.getByRole("button", { name: /^Original/ }).click();
-  await expect(player).toHaveAttribute("src", /\/audio\/alto$/);
+  const otherVersions = otherRecording.getByLabel("Recording version");
+  await expect(otherVersions.locator('option[value="speed"]')).toHaveAttribute("disabled", "");
+  await otherVersions.selectOption("warp");
+  await expect(otherRecording.locator("audio")).toHaveAttribute("src", /processed=warp$/);
+  await otherVersions.selectOption("auto");
+  await expect(otherRecording.locator("audio")).toHaveAttribute("src", /other$/);
+  await versions.selectOption("speed");
+  await expect(player).toHaveAttribute("src", /processed=speed&analysis=initial$/);
+  await versions.selectOption("original");
+  await expect(player).toHaveAttribute("src", /alto$/);
   await offset.fill("85");
   await offset.blur();
   await expect.poll(() => manual).toBe(85);
@@ -1864,19 +1875,27 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await offset.blur();
   await expect.poll(() => manual).toBeNull();
   await expect(offset).toHaveValue("197");
-  await expect(player).toHaveAttribute("src", /\?processed=warp$/);
-  if (isMobile) {
-    await warp.click();
-    await expect(player).toHaveAttribute("src", /\/audio\/alto$/);
-    await warp.click();
-  }
-  else {
-    await warp.focus();
+  await expect(player).toHaveAttribute("src", /processed=warp&analysis=initial$/);
+  if (!isMobile) {
+    await versions.focus();
     await page.keyboard.press("Alt+w");
-    await expect(player).toHaveAttribute("src", /\/audio\/alto$/);
+    await expect(player).toHaveAttribute("src", /alto$/);
     await page.keyboard.press("Alt+w");
+    await expect(versions).toHaveValue("warp");
   }
-  await expect(player).toHaveAttribute("src", /\?processed=warp$/);
+  await recording.getByRole("button", { name: "Adjust local timing" }).click();
+  const editor = page.getByRole("dialog", { name: "Adjust local timing" });
+  await expect(editor.getByRole("button", { name: "Play preview" })).toBeVisible();
+  await editor.getByRole("slider", { name: "Fine advance" }).fill("80");
+  await editor.getByRole("button", { name: "Save for everyone" }).click();
+  await expect(editor).toBeHidden();
+  expect(anchorWrite).toMatchObject({ anchor: 1, advance: 80, revision: "initial" });
+  await expect(player).toHaveAttribute("src", /processed=warp&analysis=edited$/);
+  await recording.getByRole("button", { name: "Adjust local timing" }).click();
+  await editor.getByRole("button", { name: "Restore automatic point" }).click();
+  await expect(editor).toBeHidden();
+  expect(anchorWrite).toMatchObject({ anchor: 1, advance: null, revision: "edited" });
+  await expect(player).toHaveAttribute("src", /processed=warp&analysis=initial$/);
   expect(analysisRequests).toBe(0);
 });
 

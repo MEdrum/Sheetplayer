@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { scoreFeatures } from "../src/lib/client/alignment-features";
-import { compareRecordingWarp } from "../src/lib/client/alignment-warp";
+import { compareRecordingWarp, editableWarpAnchors, warpRecordingAt } from "../src/lib/client/alignment-warp";
 
 it("finds tempo drift and prefers a fixed offset for an in-time control", () => {
   const pitchSequence = [60, 67, 63, 72, 66, 75, 62, 70, 65, 69, 61, 71, 64, 74, 68, 73];
@@ -34,12 +34,24 @@ it("follows a local change in tempo and returns to the original pace", () => {
   expect(alignment.preferred).toBe("warp");
   const map = alignment.warp;
   expect(map?.length).toBeGreaterThan(2);
+  expect(editableWarpAnchors(map!, map!, alignment.localFits).some(({ fit }) => fit !== null)).toBe(true);
   for (const time of [8000, 16000, 24000]) {
     const right = map!.findIndex((point) => point.score >= time / 1000);
     const [a, b] = [map![right - 1], map![right]];
     const aligned = a.recording + (b.recording - a.recording) * (time / 1000 - a.score) / (b.score - a.score);
     expect(Math.abs(aligned - stretch(time) / 1000)).toBeLessThan(.25);
   }
+});
+
+it("keeps local edits within the tempo limits of both neighboring intervals", () => {
+  const automatic = [{ score: 0, recording: 1 }, { score: 4, recording: 5 }, { score: 8, recording: 9 }];
+  const edited = [automatic[0], { score: 4, recording: 5.4 }, automatic[2]];
+  const [anchor] = editableWarpAnchors(automatic, edited, [null, .4, null]);
+  expect(anchor).toMatchObject({ index: 1, recording: 5.4, automatic: 5, fit: .4 });
+  expect(anchor.min).toBeCloseTo(3.6);
+  expect(anchor.max).toBeCloseTo(6.4);
+  expect(warpRecordingAt(edited, 4.5)).toBeCloseTo(5.85);
+  expect(warpRecordingAt(edited, 3.5)).toBeCloseTo(4.85);
 });
 
 it("widens the search around the overall speed for a larger local tempo change", () => {

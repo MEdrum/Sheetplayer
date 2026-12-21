@@ -9,7 +9,7 @@
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { clickSamples, metronomeSounds, scheduleClick, synthSounds, type MetronomeSound } from "$lib/client/playback-sounds";
   import { playCountIn } from "$lib/client/count-in";
-  import { emptyScoreTiming, type RecordingVersion, type SharedScoreTiming } from "$lib/score-timing";
+  import { emptyScoreTiming, type LocalTimingPreview, type RecordingAlignment, type RecordingVersion, type SharedScoreTiming } from "$lib/score-timing";
   import { renderTimingGuide } from "$lib/client/timing-guide";
   import { alignmentNotes } from "$lib/client/alignment-score";
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
@@ -127,7 +127,7 @@
   }
 
   let timingPreview: {
-    url: string; name: string; initialOffset: number; sections: string[];
+    url: string; name: string; initialOffset: number; sections: string[]; local?: LocalTimingPreview;
     sectionAt: (index: number) => { start: number; length: number; beats: { time: number; accent: boolean }[] };
     renderReference: (start: number, end: number, signal: AbortSignal) => Promise<AudioBuffer>;
   } | null = null;
@@ -139,7 +139,8 @@
   let recordingPart = 0;
   let recordingAssignments: Record<string, number[]> = {};
   let recordingVersions: Partial<Record<string, RecordingVersion>> = {};
-  const recordingVersionLabels = { original: "Original", speed: "Speed corrected", warp: "Time warp" };
+  const recordingVersionLabels = { original: "Original", speed: "Speed corrected", warp: "Time warped" };
+  const recordingVersionCommands = { automaticVersion: undefined, originalRecording: "original", speedRecording: "speed", warpRecording: "warp" } as const;
   type MixerRecording = { id: string; url: string; volume: number; muted: boolean; solo: boolean; focused: boolean };
   let mixerRecordings: MixerRecording[] = [];
   let shareRecording = false;
@@ -3165,15 +3166,29 @@
     }
   }
 
-  function openTimingPreview(url: string, name: string) {
+  function openTimingPreview(url: string, name: string, localAdjustment = false) {
     const api = renderer;
     const bars = api?.tickCache?.masterBars;
     const score = api?.score;
-    if (!api || !score || !bars?.length) return;
+    const activeScore = selected;
+    if (!api || !score || !bars?.length || !activeScore) return;
+    const analysis = sharedTiming.alignments?.[url];
+    const anchors = localAdjustment && analysis?.available.warp
+      ? [...(analysis.anchors ?? [])].sort((a, b) => (a.fit ?? Infinity) - (b.fit ?? Infinity) || a.score - b.score)
+      : [];
+    if (localAdjustment && (!anchors.length || !analysis?.revision)) return;
+    const revision = analysis?.revision;
     if (playing || countInPending) void togglePlayback();
     preview?.pause();
     const indexes = recordingReference(url);
     const sectionAt = (index: number) => {
+      if (localAdjustment) {
+        const start = Math.max(0, anchors[index].score - 2);
+        const end = Math.min(secondsAtTick(api, bars.at(-1)!.end), anchors[index].score + 2);
+        return { start, length: end - start,
+          beats: metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent }))
+            .filter(({ time }) => time >= start && time < end) };
+      }
       const startTick = bars[index].start;
       const start = secondsAtTick(api, startTick);
       const endTick = bars.slice(index).find((bar) => secondsAtTick(api, bar.end) >= start + 12)?.end
@@ -3185,9 +3200,31 @@
       };
     };
     audioDialog.close();
+    const local: LocalTimingPreview | undefined = localAdjustment ? {
+      anchors, shared: Boolean(scoreRecordings().find((recording) => recording.url === url)?.shared),
+      async save(index, advance) {
+        const response = await fetch("/api/scores/" + activeScore.id + "/timing", {
+          method: "PATCH", headers: { "content-type": "application/json" }, signal: request?.signal,
+          body: JSON.stringify({ recording: url, anchor: index, advance, revision })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message ?? "Could not rebuild the time-warped recording.");
+        if (selected !== activeScore) return;
+        timingGeneration++;
+        const alignment: RecordingAlignment = result;
+        sharedTiming = { ...sharedTiming, alignments: { ...sharedTiming.alignments, [url]: alignment } };
+        pendingSharedTiming = null;
+        await chooseRecordingVersion(url, "warp");
+      }
+    } : undefined;
     timingPreview = {
-      url, name, initialOffset: knownRecordingOffset(url) ?? 0, sectionAt,
-      sections: bars.map(({ masterBar }) => "Measure " + (masterBar.index + 1)),
+      url: local ? playbackRecordingUrl(url, { [url]: "warp" }) : url,
+      name, initialOffset: local ? 0 : knownRecordingOffset(url) ?? 0, sectionAt, local,
+      sections: local ? anchors.map(({ score, fit }) => {
+        const bar = bars.findLast((bar) => secondsAtTick(api, bar.start) <= score);
+        return "Measure " + ((bar?.masterBar.index ?? 0) + 1) + " · " + score.toFixed(1) + " s"
+          + (fit == null ? "" : " · Automatic fit " + Math.round(fit * 100) + " / 100");
+      }) : bars.map(({ masterBar }) => "Measure " + (masterBar.index + 1)),
       async renderReference(start, end, signal) {
         const alphaTab = await loadNotationEngine();
         signal.throwIfAborted();
@@ -3760,7 +3797,17 @@
         .find((action) => shortcutFor(action, overrides) === binding);
       if (command) {
         event.preventDefault();
-        if (!event.repeat) scoped?.querySelector<HTMLButtonElement>('[data-recording-command="' + command + '"]')?.click();
+        if (!event.repeat && command in recordingVersionCommands) {
+          const menu = scoped?.querySelector<HTMLSelectElement>("[data-recording-version]");
+          if (menu) {
+            const version = recordingVersionCommands[command as keyof typeof recordingVersionCommands];
+            const value = version && version !== "original" && menu.dataset.activeVersion === version ? "original" : version ?? "auto";
+            if (Array.from(menu.options).some((option) => option.value === value && !option.disabled)) {
+              menu.value = value;
+              menu.dispatchEvent(new Event("change"));
+            }
+          }
+        } else if (!event.repeat) scoped?.querySelector<HTMLButtonElement>('[data-recording-command="' + command + '"]')?.click();
       }
       return;
     }
@@ -4035,7 +4082,7 @@
       {#if alignmentMessage}<p role="status">{alignmentMessage}</p>{/if}
       {#if managedRecordings.length}
         <h3>Recordings</h3>
-        <p class="muted">Volume is balanced automatically. Positive advance plays a recording earlier. Score timing and timing for shared recordings are shared. Recordings without a known offset stay out of the mixer unless you enable them here. Mixer visibility syncs across linked devices. Voice assignments and private timing are saved on this device. Shared changes take effect on the next play if a score is already playing.</p>
+        <p class="muted">Volume is balanced automatically. Positive advance plays a recording earlier. Score timing and timing for shared recordings are shared. Recordings without a known offset stay out of the mixer unless you enable them here. Mixer visibility syncs across linked devices. Voice assignments and fixed offsets for private recordings are saved on this device. Shared changes take effect on the next play if a score is already playing.</p>
         <label class="score-audio-advance">Score advance (ms)
           <input type="number" min="-250" max="250" step="5" value={teachMeAdvance}
             on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} />
@@ -4084,26 +4131,27 @@
                     on:click={() => { if (recording.ownedId && confirm("Remove " + recording.name + "?")) void removeRecording(recording.ownedId); }}>Remove upload</button>
                 {/if}
               </div>
-              <div class="toolbar" role="group" aria-label="Recording version and pitch fit">
-                {#each ["original", "speed", "warp"] as candidate}
-                  {@const key = candidate as RecordingVersion}
-                  <button type="button" data-recording-command={key === "warp" ? "warpRecording" : key === "speed" ? "speedRecording" : "originalRecording"}
-                    aria-pressed={version === key} disabled={key !== "original" && !analysis?.available[key]}
-                    title={key !== "original" && !analysis?.available[key]
-                      ? (analysis && !analysis.preparing
-                        ? (key === "warp" ? "No usable warp found" : "Speed correction did not improve the fit")
-                        : "Analysis is pending") : undefined}
-                    on:click={() => chooseRecordingVersion(recording.url, version === key && key !== "original" ? "original" : key)}>
-                    {recordingVersionLabels[key]}
-                    {#if analysis?.fits[key] != null}
-                      <small>· {key !== "original" && !analysis.available[key] ? "Candidate fit" : "Pitch fit"} {Math.round(analysis.fits[key]! * 100)} / 100</small>
-                    {:else if analysis} <small>· Fit unavailable</small>{/if}
-                    {#if key === "warp"}<ShortcutBadge binding={shortcutFor("warpRecording", overrides)} />{/if}
-                  </button>
-                {/each}
-                {#if recordingVersions[recording.url]}
-                  <button type="button" data-recording-command="automaticVersion" on:click={() => chooseRecordingVersion(recording.url)}>
-                    Use automatic version <ShortcutBadge binding={shortcutFor("automaticVersion", overrides)} />
+              <div class="toolbar">
+                <label>Recording version
+                  <select data-recording-version data-active-version={version} value={recordingVersions[recording.url] === version ? version : "auto"}
+                    on:change={(event) => {
+                      const choice = event.currentTarget.value;
+                      void chooseRecordingVersion(recording.url, choice === "auto" ? undefined : choice as RecordingVersion);
+                    }}>
+                    <option value="auto">Automatic ({recordingVersionLabels[manual === undefined ? analysis?.preferred ?? "original" : "original"]})</option>
+                    {#each ["original", "speed", "warp"] as candidate}
+                      {@const key = candidate as RecordingVersion}
+                      <option value={key} disabled={key !== "original" && !analysis?.available[key]}>
+                        {recordingVersionLabels[key]}{analysis?.fits[key] != null
+                          ? " · " + (key !== "original" && !analysis.available[key] ? "Candidate fit " : "Pitch fit ") + Math.round(analysis.fits[key]! * 100) + " / 100"
+                          : key === "warp" && analysis?.anchors?.some((anchor) => anchor.recording !== anchor.automatic) ? " · Edited" : ""}
+                      </option>
+                    {/each}
+                  </select>
+                </label>
+                {#if analysis?.available.warp && analysis.anchors?.length}
+                  <button type="button" disabled={!ready || preparing} on:click={() => openTimingPreview(recording.url, recording.name, true)}>
+                    Adjust local timing
                   </button>
                 {/if}
               </div>
@@ -4113,7 +4161,6 @@
                   {manual === undefined ? "Automatic timing." : "Manual offset for the original."}
                   {#if analysis.offsetMs !== null} Detected offset {analysis.offsetMs} ms.{:else} No reliable fixed offset.{/if}
                   Pitch fit measures how well pitches line up in passages reserved for checking the result.
-                  Automatic version: {recordingVersionLabels[manual === undefined ? analysis.preferred : "original"]}.
                   Volume adjusted {Math.round(20 * Math.log10(analysis.gain))} dB.
                   {#if analysis.preparing}Preparing improved versions…{/if}
                 </p>
@@ -4126,7 +4173,7 @@
   </dialog>
 
   {#if timingPreview}
-    <RecordingTiming {...timingPreview} scoreAdvance={teachMeAdvance}
+    <RecordingTiming {...timingPreview} scoreAdvance={timingPreview.local ? 0 : teachMeAdvance}
       save={(offset) => timingPreview && setRecordingOffset(timingPreview.url, offset)} close={closeTimingPreview} />
   {/if}
 

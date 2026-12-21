@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { clickSamples, scheduleClick } from "$lib/client/playback-sounds";
+  import type { LocalTimingPreview } from "$lib/score-timing";
 
   export let name: string;
   export let url: string;
@@ -12,6 +13,7 @@
   export let renderReference: (start: number, end: number, signal: AbortSignal) => Promise<AudioBuffer>;
   export let save: (offset: number) => void;
   export let close: () => void;
+  export let local: LocalTimingPreview | undefined = undefined;
 
   let dialog: HTMLDialogElement;
   let canvas: HTMLCanvasElement;
@@ -37,11 +39,13 @@
   let animation = 0;
   let playing = false;
   let message = "";
+  let saving = false;
   let controller: AbortController;
 
   const limit = 120000;
   $: offset = Math.max(-limit, Math.min(limit, base + rough + fine));
-  $: if (canvas && (reference || recording)) draw(scoreAdvance + offset - recordingStart * 1000, reference, recording);
+  $: anchor = local?.anchors[section];
+  $: if (canvas && (reference || recording)) draw(scoreAdvance + offset - recordingStart * 1000, reference, recording, anchor?.score);
 
   onMount(() => {
     dialog.showModal();
@@ -96,7 +100,7 @@
     void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
   }
 
-  function draw(advance: number, synthesized?: AudioBuffer, recorded?: AudioBuffer) {
+  function draw(advance: number, synthesized?: AudioBuffer, recorded?: AudioBuffer, anchorTime?: number) {
     const context = canvas.getContext("2d");
     if (!context) return;
     const { width, height } = canvas;
@@ -147,6 +151,16 @@
     }
     if (synthesized) waveform(synthesized, 0, height / 4, colors.getPropertyValue("--accent"));
     if (recorded) waveform(recorded, start + advance / 1000, height * .75, colors.getPropertyValue("--secondary"), true);
+    if (anchorTime !== undefined) {
+      const x = (anchorTime - start) * width / length;
+      context.strokeStyle = colors.color;
+      context.setLineDash([6, 4]);
+      context.beginPath();
+      context.moveTo(x, 0);
+      context.lineTo(x, height);
+      context.stroke();
+      context.setLineDash([]);
+    }
   }
 
   function shift(advance: number) {
@@ -249,17 +263,49 @@
     else fine = value;
     if (playing) pendingAdvance = Math.max(-limit, Math.min(limit, base + rough + fine));
   }
+
+  function changeSection() {
+    if (local) base = rough = fine = 0;
+    loadSection();
+  }
+
+  function dismiss() {
+    if (!saving) close();
+  }
+
+  async function saveTiming(reset = false) {
+    stop();
+    if (!local || !anchor) {
+      save(offset);
+      close();
+      return;
+    }
+    saving = true;
+    message = "";
+    try {
+      await local.save(anchor.index, reset ? null : offset);
+      close();
+    } catch (error) {
+      message = error instanceof Error ? error.message : "Could not save this timing point.";
+    } finally {
+      saving = false;
+    }
+  }
 </script>
 
-<dialog bind:this={dialog} class="score-audio-dialog timing-dialog" aria-labelledby="recording-timing-title" use:dismissOnBackdrop={close}
-  on:cancel|preventDefault={close}>
-  <h2 id="recording-timing-title">Adjust recording timing</h2>
+<dialog bind:this={dialog} class="score-audio-dialog timing-dialog" aria-labelledby="recording-timing-title" use:dismissOnBackdrop={dismiss}
+  on:cancel|preventDefault={dismiss}>
+  <h2 id="recording-timing-title">{local ? "Adjust local timing" : "Adjust recording timing"}</h2>
   <p>{name}</p>
   <label>Preview section
-    <select bind:value={section} on:change={loadSection}>
+    <select bind:value={section} disabled={saving} on:change={changeSection}>
       {#each sections as label, index}<option value={index}>{label}</option>{/each}
     </select>
   </label>
+  {#if anchor}
+    <p class="muted">Passages with the lowest checked fit appear first. The timing point is at {(anchor.score - start).toFixed(1)} s in this preview. Saving adjusts the audio between the neighboring timing points.</p>
+    <p class="muted">Automatic advance {Math.round((anchor.automatic - anchor.score) * 1000)} ms · Current advance {Math.round((anchor.recording - anchor.score) * 1000)} ms</p>
+  {/if}
   <p class="muted">Preview from {Math.round(start)} s · Synthesized guide above · Recording below</p>
   <div class="waveforms">
     <canvas bind:this={canvas} width="1000" height="180" aria-label="Score and recording waveforms with metronome beat lines"></canvas>
@@ -267,12 +313,13 @@
   </div>
   {#if message}
     <p role="alert">{message}</p>
-  {:else if !reference || !recording}
-    <p role="status">{recording ? "Preparing synthesized guide…" : "Loading recording waveform…"}</p>
-  {:else}
-    <button type="button" on:click={play}>{playing ? "Stop preview" : "Play preview"}</button>
   {/if}
-  <label>Base advance (seconds)
+  {#if (!reference || !recording) && !message}
+    <p role="status">{recording ? "Preparing synthesized guide…" : "Loading recording waveform…"}</p>
+  {:else if reference && recording}
+    <button type="button" disabled={saving} on:click={play}>{playing ? "Stop preview" : "Play preview"}</button>
+  {/if}
+  {#if !local}<label>Base advance (seconds)
     <input type="number" min="-120" max="120" step=".1" value={base / 1000}
       on:change={(event) => {
         if (!Number.isFinite(event.currentTarget.valueAsNumber)) return;
@@ -280,13 +327,20 @@
         rough = fine = 0;
         loadSection();
       }} />
+  </label>{/if}
+  <label>{local ? "Adjust passage (ms)" : "Coarse adjustment relative to base"}
+    <input type="range" min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} disabled={saving} value={rough} on:input={(event) => slide(event, true)} />
   </label>
-  <label>Coarse adjustment relative to base <input type="range" min="-10000" max="10000" step="100" value={rough} on:input={(event) => slide(event, true)} /></label>
-  <label>Fine advance <input type="range" min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
+  <label>Fine advance <input type="range" min="-100" max="100" step="1" disabled={saving} value={fine} on:input={(event) => slide(event, false)} /></label>
   <p>{offset} ms</p>
   <div class="toolbar">
-    <button type="button" class="primary" on:click={() => { stop(); save(offset); close(); }}>Save timing</button>
-    <button type="button" on:click={close}>Cancel</button>
+    <button type="button" class="primary" disabled={saving || Boolean(local && !offset)} on:click={() => saveTiming()}>
+      {saving ? "Rebuilding audio…" : local?.shared ? "Save for everyone" : "Save timing"}
+    </button>
+    {#if anchor && anchor.recording !== anchor.automatic}
+      <button type="button" disabled={saving} on:click={() => saveTiming(true)}>Restore automatic point</button>
+    {/if}
+    <button type="button" disabled={saving} on:click={dismiss}>Cancel</button>
   </div>
 </dialog>
 

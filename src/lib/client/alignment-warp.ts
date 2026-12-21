@@ -1,6 +1,9 @@
 import { alignmentFrameMs, type PitchFeatures } from "./alignment-features";
+import type { WarpAnchor, WarpPoint } from "../score-timing";
+export type { WarpPoint } from "../score-timing";
 
 export const warpMaxRate = 1.55;
+const warpMinRate = .65;
 export const warpSearchSeconds = 25;
 const frameSeconds = .1;
 const hop = Math.round(frameSeconds * 1000 / alignmentFrameMs);
@@ -9,8 +12,29 @@ export type WarpComparison = {
   originalFit: number | null; speedFit: number | null; warpFit: number | null;
   speed: WarpPoint[] | null; warp: WarpPoint[] | null;
   preferred: "original" | "speed" | "warp";
+  localFits?: (number | null)[];
 };
-export type WarpPoint = { score: number; recording: number };
+
+export function warpRecordingAt(map: WarpPoint[], score: number): number {
+  const end = map.findIndex((point) => point.score > score);
+  if (end === 0) return map[0].recording;
+  if (end < 0) return map.at(-1)!.recording;
+  const left = map[end - 1], right = map[end];
+  return left.recording + (score - left.score) / (right.score - left.score) * (right.recording - left.recording);
+}
+
+export function editableWarpAnchors(automatic: WarpPoint[], map: WarpPoint[], fits?: (number | null)[]): WarpAnchor[] {
+  return map.slice(1, -1).map((point, position) => {
+    const index = position + 1;
+    const left = map[index - 1], right = map[index + 1];
+    const before = point.score - left.score, after = right.score - point.score;
+    return {
+      ...point, index, automatic: automatic[index].recording, fit: fits?.[index] ?? null,
+      min: Math.max(left.recording + before * warpMinRate, right.recording - after * warpMaxRate),
+      max: Math.min(left.recording + before * warpMaxRate, right.recording - after * warpMinRate)
+    };
+  });
+}
 
 function frames(features: PitchFeatures) {
   return Array.from({ length: Math.floor(features.frames / hop) }, (_, index) => {
@@ -88,14 +112,19 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
     const knots = smoothWarpPath(path, end);
     const safeRates = knots[0].y >= 0 && knots.slice(1).every(({ x, y }, index) => {
       const rate = (y - knots[index].y) / (x - knots[index].x);
-      return rate >= .65 && rate <= warpMaxRate;
+      return rate >= warpMinRate && rate <= warpMaxRate;
     });
 
     let segment = 0;
+    const localTotals = knots.map(() => ({ sum: 0, count: 0 }));
     const warped = evaluate((frame) => {
       while (knots[segment + 1].x <= frame) segment++;
       const { x, y } = knots[segment], right = knots[segment + 1];
-      return Math.round(y + (right.y - y) * (frame - x) / (right.x - x));
+      const position = Math.round(y + (right.y - y) * (frame - x) / (right.x - x));
+      const nearest = frame - x <= right.x - frame ? segment : segment + 1;
+      localTotals[nearest].sum += similarity(frame, position);
+      localTotals[nearest].count++;
+      return position;
     }, true);
     const changesPace = knots.some(({ x, y }) => Math.abs(y - x - knots[0].y) >= 2);
     if (!safeRates || touchesEdge || !changesPace) {
@@ -106,6 +135,7 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
     if (result.warpFit === null || warped > result.warpFit) {
       result.warpFit = warped;
       result.warp = knots.map(({ x, y }) => ({ score: x * frameSeconds, recording: y * frameSeconds }));
+      result.localFits = localTotals.map(({ sum, count }) => count ? sum / count : null);
     }
     if (warped >= threshold) {
       result.preferred = "warp";

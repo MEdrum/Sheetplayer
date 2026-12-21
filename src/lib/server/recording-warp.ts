@@ -8,13 +8,14 @@ import { Worker } from "node:worker_threads";
 import { error } from "@sveltejs/kit";
 import { env } from "$env/dynamic/private";
 import workerSource from "virtual:recording-timing-worker";
-import type { WarpComparison, WarpPoint } from "../client/alignment-warp";
+import { editableWarpAnchors, warpRecordingAt, type WarpComparison, type WarpPoint } from "../client/alignment-warp";
 import type { AlignmentResult } from "../client/alignment-match";
 import type { RecordingAlignment, RecordingVersion } from "../score-timing";
 import type { Score } from "../types";
 import { voiceGroupOptions } from "../voice-groups";
 import { accessStore } from "./access-instance";
 import { serveAudioFile } from "./audio-range";
+import { recordingPreview } from "./recording-preview";
 import { getMusicXml, scoreShareFile } from "./score-cache";
 import { shareCache } from "./share-source";
 import type { ShareFile } from "./share-file-cache";
@@ -23,7 +24,7 @@ const execute = promisify(execFile);
 const running = new Map<string, Promise<void>>();
 const attempts = new Map<string, number>();
 let queue = Promise.resolve();
-const algorithm = 4; // Bump when offset, speed, or warp analysis changes.
+const algorithm = 5; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
 const renderRate = 48000;
@@ -140,6 +141,8 @@ export type RecordingSource = { key: string; name: string; load: () => Promise<B
 type Processed = Exclude<RecordingVersion, "original">;
 type SavedAnalysis = Pick<RecordingAlignment, "offsetMs" | "gain" | "fits" | "preferred"> & {
   maps: Record<Processed, WarpPoint[] | null>;
+  localFits?: (number | null)[];
+  edited?: { revision: string; map: WarpPoint[] };
 };
 const processed = ["speed", "warp"] as const;
 
@@ -168,10 +171,11 @@ export function recordingAlignment(score: Score, source: RecordingSource): Recor
   if (!saved) return;
   const available = {
     speed: Boolean(saved.maps.speed && cache.has(rendition(key, source, "speed"))),
-    warp: Boolean(saved.maps.warp && cache.has(rendition(key, source, "warp")))
+    warp: Boolean(saved.maps.warp && cache.has(rendition(saved.edited?.revision ?? key, source, "warp")))
   };
-  return { offsetMs: saved.offsetMs, gain: saved.gain, fits: saved.fits, available,
-    revision: key, preparing: running.has(key),
+  return { offsetMs: saved.offsetMs, gain: saved.gain, fits: { ...saved.fits, warp: saved.edited ? null : saved.fits.warp }, available,
+    anchors: saved.maps.warp ? editableWarpAnchors(saved.maps.warp, saved.edited?.map ?? saved.maps.warp, saved.localFits) : undefined,
+    revision: saved.edited?.revision ?? key, preparing: running.has(key),
     preferred: saved.preferred === "warp" && available.warp ? "warp" : available.speed ? "speed" : "original" };
 }
 
@@ -191,7 +195,8 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource): 
     const key = fileKey(score, source);
     const cache = shareCache();
     let saved = cache.recordingAnalysis<SavedAnalysis>(key);
-    if (saved && processed.every((version) => !saved!.maps[version] || cache.has(rendition(key, source, version)))) return;
+    if (saved && processed.every((version) => !saved!.maps[version] ||
+      cache.has(rendition(version === "warp" ? saved!.edited?.revision ?? key : key, source, version)))) return;
     const directory = await mkdtemp(join(tmpdir(), "sheetplayer-align-"));
     try {
       const input = join(directory, "recording");
@@ -204,14 +209,16 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource): 
           gain,
           fits: { original: comparison?.originalFit ?? null, speed: comparison?.speedFit ?? null, warp: comparison?.warpFit ?? null },
           preferred: comparison?.preferred ?? "original",
+          localFits: comparison?.localFits,
           maps: { speed: comparison?.speed ?? null, warp: comparison?.warp ?? null }
         };
         cache.saveRecordingAnalysis(key, saved);
       }
       for (const version of processed) {
-        const map = saved.maps[version];
+        const edit = version === "warp" ? saved.edited : undefined;
+        const map = edit?.map ?? saved.maps[version];
         if (!map) continue;
-        await cache.get(rendition(key, source, version, async () => {
+        await cache.get(rendition(edit?.revision ?? key, source, version, async () => {
           const output = join(directory, version + ".m4a");
           await renderMappedAudio(input, output, directory, map);
           return readFile(output);
@@ -231,12 +238,58 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource): 
   return task;
 }
 
+export async function editRecordingAnchor(score: Score, source: RecordingSource,
+    revision: string, index: number, advance: number | null) {
+  const key = fileKey(score, source);
+  if (running.has(key) || running.size >= 24) throw error(409, "Recording timing is busy. Try again shortly.");
+  const cache = shareCache();
+  const saved = cache.recordingAnalysis<SavedAnalysis>(key);
+  const automatic = saved?.maps.warp;
+  if (!saved || !automatic || revision !== (saved.edited?.revision ?? key)) {
+    throw error(409, "Recording timing changed. Reopen the editor and try again.");
+  }
+  const current = saved.edited?.map ?? automatic;
+  const anchor = editableWarpAnchors(automatic, current).find((point) => point.index === index);
+  if (!anchor) throw error(400, "Invalid timing point.");
+  const recording = advance === null ? anchor.automatic : warpRecordingAt(current, anchor.score + advance / 1000);
+  if (Math.abs(recording - anchor.automatic) > 5 || recording < anchor.min - 1e-8 || recording > anchor.max + 1e-8) {
+    throw error(400, "This change would stretch the nearby audio too far. Adjust an adjacent point first.");
+  }
+  const map = current.map((point, position) => position === index ? { ...point, recording } : point);
+  const edited = map.some((point, position) => point.recording !== automatic[position].recording);
+  const next = edited ? createHash("sha256").update(JSON.stringify([key, map])).digest("hex") : key;
+  const task = queue.then(async () => {
+    await cache.get(rendition(next, source, "warp", async () => {
+      const bytes = await source.load();
+      if (!bytes) throw error(404, "Recording unavailable.");
+      const directory = await mkdtemp(join(tmpdir(), "sheetplayer-warp-edit-"));
+      try {
+        const input = join(directory, "recording"), output = join(directory, "warp.m4a");
+        await writeFile(input, bytes, { mode: 0o600 });
+        await renderMappedAudio(input, output, directory, map);
+        return await readFile(output);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }), false);
+    if (fileKey(score, source) !== key) throw error(409, "Recording changed. Reopen the editor and try again.");
+    cache.saveRecordingAnalysis(key, { ...saved, edited: edited ? { revision: next, map } : undefined });
+  });
+  const settled = task.catch(() => undefined).finally(() => running.delete(key));
+  running.set(key, settled);
+  queue = settled;
+  await task;
+  await settled;
+  return recordingAlignment(score, source);
+}
+
 export async function serveRecordingRendition(score: Score, source: RecordingSource, request: Request, version: Processed) {
   const cache = shareCache();
   const key = fileKey(score, source);
-  const local = await cache.locate(rendition(key, source, version));
+  const saved = cache.recordingAnalysis<SavedAnalysis>(key);
+  const local = await cache.locate(rendition(version === "warp" ? saved?.edited?.revision ?? key : key, source, version));
   if (!local) throw error(404, "The processed recording is unavailable.");
   cache.touchKey(source.key);
   for (const candidate of processed) if (version !== candidate) cache.touchKey(rendition(key, source, candidate).key);
-  return serveAudioFile(local.path, local.type, request, local.tag);
+  return await recordingPreview(new URL(request.url), request, local.path) ?? serveAudioFile(local.path, local.type, request, local.tag);
 }
