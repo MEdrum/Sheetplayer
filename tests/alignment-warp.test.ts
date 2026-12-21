@@ -59,6 +59,20 @@ it("keeps local edits within the tempo limits of both neighboring intervals", ()
   expect(warpRecordingAt(edited, 3.5)).toBeCloseTo(4.85);
 });
 
+it("improves a local timing error from the original playback offset", () => {
+  const notes = Array.from({ length: 48 }, (_, index) => ({
+    pitch: 55 + (index * 13 + Math.floor(index / 5)) % 27,
+    start: index * 500, end: index * 500 + 430
+  }));
+  const stretch = (time: number) => time + 500 + Math.max(0, 650 - Math.abs(time - 8000) * .16);
+  const alignment = compareRecordingWarp(scoreFeatures(notes), scoreFeatures(notes.map(({ pitch, start, end }) => ({
+    pitch, start: stretch(start), end: stretch(end)
+  }))), true, 500);
+  expect(alignment.warpFit!).toBeGreaterThan(alignment.originalFit! + .02);
+  expect(alignment.warp).not.toBeNull();
+  expect(Math.abs(warpRecordingAt(alignment.warp!, 8) - stretch(8000) / 1000)).toBeLessThan(.25);
+});
+
 it("refits intervening notes while passing through exact user timing points", () => {
   const notes = Array.from({ length: 32 }, (_, i) => ({
     pitch: 55 + (i * 13 + Math.floor(i / 5)) % 27, start: i * 500, end: i * 500 + 430

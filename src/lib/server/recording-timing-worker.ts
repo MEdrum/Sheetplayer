@@ -39,7 +39,7 @@ async function analyze() {
   parentPort!.postMessage({ seconds });
 
   // Decode only the window that could match this score, with room for a lead-in and a slower performance.
-  const recordingStart = pins ? Math.floor(pins[0].recording) : 0;
+  const recordingStart = pins ? Math.max(0, Math.floor(pins[0].recording)) : 0;
   const decodeSeconds = pins ? Math.ceil(pins.at(-1)!.recording - recordingStart) + 1 : seconds;
   await execute(ffmpeg, [
     "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", allowedFormats,

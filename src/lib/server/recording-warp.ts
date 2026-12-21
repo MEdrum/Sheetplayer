@@ -26,7 +26,7 @@ const attempts = new Map<string, number>();
 const controllers = new Map<string, AbortController>();
 const voiceRequests = new Map<string, { key: string; updated: number }>();
 let queue = Promise.resolve();
-const algorithm = 6; // Bump when offset, speed, or warp analysis changes.
+const algorithm = 7; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
 const renderRate = 48000;
@@ -78,14 +78,15 @@ async function renderMappedAudio(input: string, output: string, directory: strin
   const pcm = join(directory, "decoded.pcm"), warped = join(directory, "warped.pcm");
   const first = map[0].recording, end = map.at(-1)!.recording;
   const sourceArgs = [
-    ...ffmpeg, "-protocol_whitelist", "file,pipe", "-format_whitelist", allowedFormats, "-ss", String(first),
+    ...ffmpeg, "-protocol_whitelist", "file,pipe", "-format_whitelist", allowedFormats, "-ss", String(Math.max(0, first)),
     "-i", input, "-map", "0:a:0"
   ];
   const encode = ["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", output];
+  const delay = first < 0 ? `adelay=${-first * 1000}:all=1` : "";
   if (map.length === 2) {
     const duration = map[1].score;
     await execute(binary(), [
-      ...sourceArgs, "-af", `atempo=${(end - first) / duration},apad,atrim=duration=${duration}`,
+      ...sourceArgs, "-af", `${delay ? delay + "," : ""}atempo=${(end - first) / duration},apad,atrim=duration=${duration}`,
       "-ar", String(renderRate), "-ac", "2", ...encode
     ], { signal, timeout: renderingTimeout(Math.max(duration, end - first)) });
     return;
@@ -103,7 +104,7 @@ async function renderMappedAudio(input: string, output: string, directory: strin
   }
   segments.push(map.at(-1)!);
   await execute(binary(), [
-    ...sourceArgs, "-t", String(end - first), ...pcmFormat, pcm
+    ...sourceArgs, ...(delay ? ["-af", delay] : []), "-t", String(end - first), ...pcmFormat, pcm
   ], { signal, timeout: renderingTimeout(end - first) });
   const source = await open(pcm, "r");
   try {
@@ -168,10 +169,13 @@ function fileKey(score: Score, source: RecordingSource) {
     ...(source.voices ? [source.voices] : [])
   ];
   const keyFor = (version: number) => createHash("sha256").update(JSON.stringify([version, ...inputs])).digest("hex");
-  const previous = keyFor(5);
   // Keep the baseline that the user's saved timing points refer to.
-  const legacy = cache.recordingAnalysis<SavedAnalysis>(previous);
-  return legacy?.edited || legacy?.preserveBaseline ? previous : keyFor(algorithm);
+  for (const version of [6, 5]) {
+    const previous = keyFor(version);
+    const legacy = cache.recordingAnalysis<SavedAnalysis>(previous);
+    if (legacy?.edited || legacy?.preserveBaseline) return previous;
+  }
+  return keyFor(algorithm);
 }
 
 function rendition(key: string, source: RecordingSource, version: Processed, build?: () => Promise<Buffer>): ShareFile {

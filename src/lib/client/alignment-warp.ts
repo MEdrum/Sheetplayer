@@ -147,48 +147,99 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
   if (m < n * .65) return result;
   const center = speed.match >= 0 ? speed : { offset: Math.max(0, lag), rate: 1 };
   const threshold = Math.max(.36, result.originalFit + .035, (result.speed ? result.speedFit! : 0) + .015);
-  let rejectedFit: number | null = null;
-  // Widen the band if the path runs into its edge or the fit is weak.
+  const active = sparse.map((row) => row.length > 0);
+  let optimized = optimizeWarp(n, lag, null, similarity, active);
   for (const width of [30, 80]) {
     const alignment = findWarpPath(n, m, center, width, similarity);
     if (!alignment) continue;
-    const { path, end, touchesEdge } = alignment;
-    const knots = smoothWarpPath(path, end);
-    const safeRates = knots[0].y >= 0 && knots.slice(1).every(({ x, y }, index) => {
-      const rate = (y - knots[index].y) / (x - knots[index].x);
-      return rate >= warpMinRate && rate <= warpMaxRate;
-    });
+    const guide = smoothWarpPath(alignment.path, alignment.end);
+    const candidate = optimizeWarp(n, lag, guide, similarity, active);
+    if (candidate.fit > optimized.fit) optimized = candidate;
+    if (!alignment.touchesEdge && optimized.fit >= threshold) break;
+  }
+  result.warpFit = optimized.fit;
+  if (optimized.fit > result.originalFit + 1e-8) {
+    result.warp = optimized.knots.map(({ x, y }) => ({ score: x * frameSeconds, recording: y * frameSeconds }));
+    result.localFits = optimized.localFits;
+    if (optimized.fit >= threshold) result.preferred = "warp";
+  }
+  return result;
+}
 
-    let segment = 0;
-    const localTotals = knots.map(() => ({ sum: 0, count: 0 }));
-    const warped = evaluate((frame) => {
-      while (knots[segment + 1].x <= frame) segment++;
-      const { x, y } = knots[segment], right = knots[segment + 1];
-      const position = Math.round(y + (right.y - y) * (frame - x) / (right.x - x));
-      const nearest = frame - x <= right.x - frame ? segment : segment + 1;
-      localTotals[nearest].sum += similarity(frame, position);
-      localTotals[nearest].count++;
-      return position;
-    }, true);
-    const changesPace = knots.some(({ x, y }) => Math.abs(y - x - knots[0].y) >= 2);
-    // Keep near-ties selectable for passages where pitch alone does not capture the perceived timing.
-    if (!safeRates || touchesEdge || !changesPace || warped < result.originalFit - .01) {
-      rejectedFit = Math.max(rejectedFit ?? 0, warped);
-      if (safeRates && !touchesEdge && !changesPace && Math.abs(warped - result.originalFit) < .015) break;
-      continue;
-    }
-    if (result.warpFit === null || warped > result.warpFit) {
-      result.warpFit = warped;
-      result.warp = knots.map(({ x, y }) => ({ score: x * frameSeconds, recording: y * frameSeconds }));
-      result.localFits = localTotals.map(({ sum, count }) => count ? sum / count : null);
-    }
-    if (warped >= threshold) {
-      result.preferred = "warp";
-      break;
+type FrameKnot = { x: number; y: number };
+
+/**
+ * Optimize the rendered interpolation itself. Every column includes the original timing,
+ * so the no-correction path is feasible and scored by the same objective as every other path.
+ */
+function optimizeWarp(n: number, lag: number, guide: FrameKnot[] | null,
+    similarity: (i: number, j: number) => number, active: boolean[]) {
+  const anchors = guide?.map(({ x }) => x) ?? Array.from({ length: Math.ceil((n - 20) / 40) }, (_, index) => index * 40).concat(n);
+  const candidates = anchors.map((x, index) => {
+    const baseline = x + lag;
+    const proposed = guide?.[index].y;
+    return [...new Set([baseline, baseline - 3, baseline + 3, baseline - 8, baseline + 8,
+      ...(proposed === undefined ? [] : [proposed - 2, proposed, proposed + 2])])]
+      .filter((y) => y >= 0 || y === baseline);
+  });
+  const parents: number[][] = [];
+  let previous = candidates[0].map((y) => ({ fit: 0, training: 0, movement: Math.abs(y - lag) }));
+  for (let k = 1; k < anchors.length; k++) {
+    const start = anchors[k - 1], end = anchors[k], duration = end - start;
+    const used = Array.from({ length: duration }, (_, i) => start + i).filter((frame) => active[frame]);
+    const training = used.filter((frame) => !hold(frame));
+    const baselineTraining = training.reduce((sum, i) => sum + similarity(i, i + lag), 0);
+    const parent: number[] = [];
+    const current = candidates[k].map((right, to) => {
+      let best = { fit: -Infinity, training: -Infinity, movement: Infinity };
+      for (let from = 0; from < candidates[k - 1].length; from++) {
+        const left = candidates[k - 1][from], prior = previous[from];
+        const rate = (right - left) / duration;
+        if (!Number.isFinite(prior.fit) || rate < warpMinRate || rate > warpMaxRate) continue;
+        let fit = 0, support = 0;
+        for (const frame of used) {
+          const value = similarity(frame, Math.round(left + (frame - start) * rate));
+          if (hold(frame)) fit += value;
+          else support += value;
+        }
+        // Avoid gains on a small measured subset that spoil the rest of the passage.
+        if (support + training.length * .025 + 1e-8 < baselineTraining) continue;
+        const total = prior.fit + fit, totalSupport = prior.training + support;
+        const movement = prior.movement + Math.abs(right - end - lag);
+        if (total > best.fit + 1e-8 || (Math.abs(total - best.fit) <= 1e-8 &&
+            (totalSupport > best.training + 1e-8 || (Math.abs(totalSupport - best.training) <= 1e-8 && movement < best.movement)))) {
+          best = { fit: total, training: totalSupport, movement };
+          parent[to] = from;
+        }
+      }
+      return best;
+    });
+    parents.push(parent);
+    previous = current;
+  }
+  let index = previous.reduce((best, entry, i) => entry.fit > previous[best].fit + 1e-8 ||
+    (Math.abs(entry.fit - previous[best].fit) <= 1e-8 && entry.movement < previous[best].movement) ? i : best, 0);
+  const knots = new Array<FrameKnot>(anchors.length);
+  for (let k = anchors.length - 1; k >= 0; k--) {
+    knots[k] = { x: anchors[k], y: candidates[k][index] };
+    index = parents[k - 1]?.[index] ?? 0;
+  }
+  const totals = knots.map(() => ({ sum: 0, count: 0 }));
+  let sum = 0, count = 0;
+  for (let k = 1; k < knots.length; k++) {
+    const left = knots[k - 1], right = knots[k];
+    const rate = (right.y - left.y) / (right.x - left.x);
+    for (let frame = left.x; frame < right.x; frame++) {
+      if (!hold(frame) || !active[frame]) continue;
+      const value = similarity(frame, Math.round(left.y + (frame - left.x) * rate));
+      const nearest = frame - left.x <= right.x - frame ? k - 1 : k;
+      totals[nearest].sum += value;
+      totals[nearest].count++;
+      sum += value;
+      count++;
     }
   }
-  result.warpFit ??= rejectedFit;
-  return result;
+  return { knots, fit: count ? sum / count : 0, localFits: totals.map((row) => row.count ? row.sum / row.count : null) };
 }
 
 function findWarpPath(n: number, m: number, center: { offset: number; rate: number }, width: number,

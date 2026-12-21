@@ -4240,7 +4240,7 @@
                 <p class="muted">
                   {manual === undefined ? "Automatic timing." : "Manual offset for the original."}
                   {#if analysis.offsetMs !== null} Detected offset {analysis.offsetMs} ms.{:else} No reliable fixed offset.{/if}
-                  Pitch fit measures how well pitches line up in passages reserved for checking the result.
+                  Pitch fit measures how well the pitches in the recording line up with the score.
                   Volume adjusted {Math.round(20 * Math.log10(analysis.gain))} dB.
                   {#if analysis.preparing}Preparing improved versions…{/if}
                 </p>
