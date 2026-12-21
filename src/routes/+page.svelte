@@ -3295,12 +3295,16 @@
     }
     const local: LocalTimingPreview | undefined = localAdjustment ? {
       beats: navigation, confidence: anchors, duration, beatsIn, initialBeat, shared, offsets,
+      automaticMap: analysis?.automaticMap, renderedMap: analysis?.renderedMap ?? analysis?.automaticMap,
+      tapKey: "sheetplayer-beat-taps:" + url + ":" + (analysis?.baselineRevision ?? revision),
       marks: [...anchors.map(({ index, score }) => ({ key: index, time: score })),
         ...navigation.filter(({ anchor }) => anchor.index < 0).map(({ anchor }) => ({ key: anchor.index, time: beatTimingSeconds(anchor.index) }))],
       draft: JSON.parse(localStorage.getItem(draftKey) ?? "null") ?? undefined,
       remember: (changes) => localStorage.setItem(draftKey, JSON.stringify(changes)),
       async preview(changes, index, start, end, signal) {
-        return (await editWarp(changes, signal, { index, start, end })).arrayBuffer();
+        const response = await editWarp(changes, signal, { index, start, end });
+        const map = response.headers.get("x-sheetplayer-preview-map");
+        return { bytes: await response.arrayBuffer(), map: map ? JSON.parse(map) : undefined };
       },
       save(changes) {
         applyingWarps = new Set([...applyingWarps, url]);

@@ -1957,6 +1957,18 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await expect(editor.getByRole("button", { name: "Pause playback" })).toBeVisible();
   await expect(editor.getByText("Buffering playback…", { exact: true })).toBeHidden();
   await editor.getByRole("button", { name: "Pause playback" }).click();
+  await editor.getByRole("button", { name: "Beat taps", exact: true }).click();
+  await editor.getByRole("button", { name: "Record tap run" }).click();
+  const tap = editor.getByRole("button", { name: "Tap beat" });
+  await expect(tap).toBeEnabled();
+  await expect.poll(() => editor.locator(".waveforms .cursor").evaluate((element) =>
+    Number.parseFloat((element as HTMLElement).style.left))).toBeGreaterThan(0);
+  await tap.press("Space");
+  await expect(editor.getByText("1 tap", { exact: true })).toBeVisible();
+  await editor.getByRole("button", { name: "Finish run" }).click();
+  await expect(editor.getByRole("combobox", { name: "Tap run", exact: true })).toHaveValue("0");
+  await editor.getByRole("button", { name: "Include reviewed run" }).click();
+  await expect(editor.getByRole("button", { name: "Use reviewed runs" })).toBeEnabled();
   await editor.getByRole("button", { name: "Done" }).click();
   await expect(editor).toBeHidden();
   await expect.poll(() => anchorWrite).toMatchObject({ offsets: { 1: 80 }, revision: "initial" });

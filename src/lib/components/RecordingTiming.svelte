@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { clickSamples, scheduleClick } from "$lib/client/playback-sounds";
-  import type { LocalTimingPreview, WarpAnchor } from "$lib/score-timing";
+  import { scoreTimeAt, sourceTimeAt, warpPreviewDelta, type LocalTimingPreview, type WarpAnchor, type WarpPoint } from "$lib/score-timing";
+  import { alignBeatTaps, combineBeatTapRuns, type BeatTapRun } from "$lib/client/beat-taps";
   import { auditionBuffer, auditionTime } from "$lib/client/timing-audition";
 
   export let name: string;
@@ -45,7 +46,20 @@
   let previewRequest: AbortController | undefined;
   let previewPending = false;
   let previewedOffset = 0;
+  let bufferMap: WarpPoint[] | undefined;
   let submitted = false;
+  let tapping = false;
+  let tapPanel = false;
+  let tapSource: AudioBufferSourceNode | undefined;
+  let tapStarted = 0;
+  let tapFrom = 0;
+  let tapEnd = 0;
+  let tapButton: HTMLButtonElement;
+  let captured: number[] = [];
+  let runs: BeatTapRun[] = [];
+  let activeRun = 0;
+  let tapSuggestions: Record<number, number> = {};
+  let tapSummary = "";
   let continuous = false;
   let continuousRequest: AbortController | undefined;
   let resumeAt: number | undefined;
@@ -58,9 +72,12 @@
   const limit = 120000;
   $: offset = Math.max(-limit, Math.min(limit, base + rough + fine));
   $: anchor = local?.beats[section]?.anchor;
+  $: review = runs[activeRun];
+  $: missing = review?.beats.filter(({ key }) => !review.matches.includes(key) && review.added[key] === undefined) ?? [];
+  $: extra = review?.matches.filter((key) => key === null).length ?? 0;
   $: selectedBeat = local?.beats[section];
   $: maxMeasure = local?.beats.reduce((maximum, point) => Math.max(maximum, point.measure), 1) ?? 1;
-  $: displayedTime = continuous || playing ? Math.min(start + position, local?.duration ?? Infinity) : selectedBeat?.time ?? start;
+  $: displayedTime = continuous || playing || tapping ? Math.min(start + position, local?.duration ?? Infinity) : selectedBeat?.time ?? start;
   $: certainty = local ? local.confidence.reduce<WarpAnchor | undefined>((best, point) =>
     !best || Math.abs(point.score - displayedTime) < Math.abs(best.score - displayedTime) ? point : best, undefined)?.fit : null;
   $: corrected = local?.marks.filter(({ key }) => Boolean(drafts[key])) ?? [];
@@ -69,14 +86,23 @@
     to: index + 1 < points.length ? (points[index + 1].score + point.score) / 2 : local?.duration ?? point.score
   })) ?? [];
 
-  $: if (canvas && (reference || recording)) draw(continuous ? 0 : (offset - (local ? previewedOffset : 0)) / 1000,
+  $: if (canvas && (reference || recording)) draw(continuous ? 0 : previewDelta(offset, anchor, bufferMap, previewedOffset),
     recordingStart, scoreAdvance / 1000, reference, recording, continuous ? undefined : anchor);
 
   onMount(() => {
     dialog.showModal();
+    if (local?.tapKey) {
+      try {
+        const cached = JSON.parse(localStorage.getItem(local.tapKey) ?? "{}");
+        runs = Array.isArray(cached.runs) ? cached.runs : [];
+        tapSuggestions = cached.suggestions ?? {};
+        activeRun = Math.max(0, runs.length - 1);
+      } catch { /* Start a fresh tap history if storage is unreadable. */ }
+    }
     restoreSliders();
     loadSection();
     return () => {
+      if (tapping) finishTapRun(false);
       submitLocalDraft();
       continuousRequest?.abort();
       cancelLocalPreview();
@@ -92,6 +118,7 @@
     stop();
     message = "";
     reference = recording = undefined;
+    bufferMap = local?.renderedMap;
     ({ start, length, beats } = sectionAt(section));
     controller = new AbortController();
     const signal = controller.signal;
@@ -152,11 +179,12 @@
     try {
       const advance = drafts[point.index] ?? 0;
       const signal = AbortSignal.any([request.signal, controller.signal]);
-      const bytes = await local.preview(drafts, point.index, start, start + length, signal);
+      const { bytes, map } = await local.preview(drafts, point.index, start, start + length, signal);
       const buffer = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(bytes);
       if (signal.aborted) return;
       recordingStart = start;
       recording = buffer;
+      bufferMap = map;
       previewedOffset = advance;
       if (playing) pendingAdvance = advance;
     } catch (error) {
@@ -164,6 +192,12 @@
     } finally {
       if (previewRequest === request) previewPending = false;
     }
+  }
+
+  function previewDelta(advance: number, point: WarpAnchor | undefined, rendered: WarpPoint[] | undefined, previous: number) {
+    if (!local || !point) return advance / 1000;
+    if (!local.automaticMap || !rendered) return (advance - previous) / 1000;
+    return warpPreviewDelta(local.automaticMap, rendered, point.score, advance);
   }
 
   function draw(advance: number, origin: number, baseShift: number, synthesized?: AudioBuffer, recorded?: AudioBuffer, point?: WarpAnchor) {
@@ -251,7 +285,8 @@
     if (from >= recording.duration || cursor >= length) return;
     const source = audio.createBufferSource();
     const gain = audio.createGain();
-    source.buffer = anchor && !continuous ? auditionBuffer(audio, recording, recordingStart, anchor, (advance - previewedOffset) / 1000) : recording;
+    source.buffer = anchor && !continuous ? auditionBuffer(audio, recording, recordingStart, anchor,
+      previewDelta(advance, anchor, bufferMap, previewedOffset)) : recording;
     gain.gain.value = 0;
     source.connect(gain).connect(takeOutput!);
     source.onended = () => { source.disconnect(); gain.disconnect(); };
@@ -336,6 +371,7 @@
 
   function goToBeat(index: number) {
     if (!local) return;
+    if (tapping) finishTapRun(false);
     continuous = false;
     continuousRequest?.abort();
     resumeAt = undefined;
@@ -361,9 +397,9 @@
     if (index >= 0) goToBeat(index);
   }
 
-  async function fetchListeningChunk(from: number, signal: AbortSignal): Promise<ListeningChunk | undefined> {
+  async function fetchListeningChunk(from: number, signal: AbortSignal, through = from + 16): Promise<ListeningChunk | undefined> {
     if (!local || from >= local.duration - .001) return;
-    const end = Math.min(local.duration, from + 16);
+    const end = Math.min(local.duration, through);
     const clip = new URL(url, window.location.href);
     const first = Math.floor(from);
     clip.searchParams.set("preview", first + "," + Math.ceil(end - first));
@@ -487,6 +523,125 @@
     if (!signal.aborted) void playThroughChunk(from, signal);
   }
 
+  function storeTapRuns() {
+    if (local?.tapKey) localStorage.setItem(local.tapKey, JSON.stringify({ runs, suggestions: tapSuggestions }));
+  }
+
+  async function startTapRun() {
+    if (!local || tapping || continuous) return;
+    cancelLocalPreview();
+    controller.abort();
+    stop();
+    controller = new AbortController();
+    const signal = controller.signal;
+    tapping = true;
+    tapStarted = Infinity;
+    captured = [];
+    tapSummary = "";
+    tapFrom = start;
+    tapEnd = start + length;
+    audio ??= new AudioContext();
+    try {
+      await audio.resume();
+      const chunk = await fetchListeningChunk(tapFrom, signal, tapEnd);
+      if (signal.aborted || !tapping || !chunk) return;
+      const source = audio.createBufferSource();
+      source.buffer = chunk.recording;
+      source.connect(audio.destination);
+      tapSource = source;
+      tapStarted = audio.currentTime + .05;
+      source.onended = () => { if (tapSource === source) finishTapRun(); };
+      source.start(tapStarted, Math.max(0, tapFrom - chunk.recordingStart), chunk.length);
+      void tick().then(() => { if (tapSource === source) tapButton?.focus(); });
+      const frame = () => {
+        position = Math.max(0, audio.currentTime - tapStarted);
+        if (tapping) animation = requestAnimationFrame(frame);
+      };
+      animation = requestAnimationFrame(frame);
+    } catch (error) {
+      if (!signal.aborted) {
+        tapping = false;
+        loadSection();
+        message = error instanceof Error ? error.message : "Could not start a tap run.";
+      }
+    }
+  }
+
+  function recordTap(event: Event) {
+    if (!tapSource || captured.length >= 512) return;
+    const clock = audio.getOutputTimestamp?.();
+    const exposed = clock?.performanceTime && clock.contextTime !== undefined
+      ? clock.contextTime + (event.timeStamp - clock.performanceTime) / 1000 : audio.currentTime;
+    const time = tapFrom + exposed - tapStarted;
+    if (time >= tapFrom && time < tapEnd) captured = [...captured, time];
+  }
+
+  function finishTapRun(reload = true) {
+    if (!tapping || !local) return;
+    tapping = false;
+    const source = tapSource;
+    tapSource = undefined;
+    if (source) {
+      source.onended = null;
+      source.stop();
+      source.disconnect();
+    }
+    const last = Math.min(tapEnd, tapFrom + Math.max(0, audio.currentTime - tapStarted));
+    if (captured.length) {
+      const expected = local.beats.filter(({ time }) => time >= tapFrom && time < last)
+        .map(({ time, measure, beat, anchor }) => ({ time, key: anchor.index, label: measure + "." + beat }));
+      const rendered = local.renderedMap, automatic = local.automaticMap;
+      const baselineTaps = rendered && automatic
+        ? captured.map((time) => scoreTimeAt(automatic, sourceTimeAt(rendered, time))) : [...captured];
+      runs = [...runs, { beats: expected, taps: captured, baselineTaps,
+        matches: alignBeatTaps(expected, captured), added: {}, reviewed: false }];
+      activeRun = runs.length - 1;
+      storeTapRuns();
+    }
+    if (reload) loadSection();
+  }
+
+  function changeTapRun(next: BeatTapRun) {
+    runs = runs.map((run, index) => index === activeRun ? next : run);
+    storeTapRuns();
+  }
+
+  function assignTap(index: number, value: string) {
+    if (!review) return;
+    const key = value ? Number(value) : null;
+    const matches = review.matches.map((entry, position) => position === index ? key
+      : key !== null && entry === key ? null : entry);
+    const added = { ...review.added };
+    if (key !== null) delete added[key];
+    changeTapRun({ ...review, matches, added, reviewed: false });
+  }
+
+  function useTapRuns() {
+    const combined = combineBeatTapRuns(runs);
+    const manual = local?.marks.filter(({ key }) => Boolean(drafts[key]) && drafts[key] !== tapSuggestions[key]) ?? [];
+    const selected: typeof combined = [];
+    for (const point of combined.sort((a, b) => b.count - a.count || Math.abs(b.advance) - Math.abs(a.advance))) {
+      const current = local?.renderedMap && local.automaticMap
+        ? (scoreTimeAt(local.automaticMap, sourceTimeAt(local.renderedMap, point.time)) - point.time) * 1000 : 0;
+      if (Math.abs(point.advance - current) < 50 || point.disagreement > 200 ||
+          manual.some((mark) => Math.abs(point.time - mark.time) < 1.5) ||
+          selected.some((mark) => Math.abs(point.time - mark.time) < 1.5)) continue;
+      selected.push(point);
+    }
+    const additions: Record<number, number> = Object.fromEntries(selected.map(({ key, advance }) => [key, advance]));
+    for (const mark of local?.marks ?? []) {
+      if (drafts[mark.key] && drafts[mark.key] === tapSuggestions[mark.key] &&
+          selected.some(({ key, time }) => key !== mark.key && Math.abs(time - mark.time) < 1.5)) additions[mark.key] = 0;
+    }
+    tapSuggestions = { ...tapSuggestions, ...additions };
+    drafts = { ...drafts, ...additions };
+    local?.remember(drafts);
+    storeTapRuns();
+    tapSummary = selected.length ? selected.length + " tap corrections added to the draft." : "No new corrections above 50 ms.";
+    restoreSliders();
+    loadSection();
+  }
+
   function slide(event: Event, coarse: boolean) {
     const value = Number((event.currentTarget as HTMLInputElement).value);
     if (coarse) rough = value;
@@ -530,6 +685,7 @@
   }
 
   function dismiss() {
+    if (tapping) finishTapRun(false);
     submitLocalDraft();
     close();
   }
@@ -611,10 +767,68 @@
   {:else if (!reference || !recording) && !message && !previewPending}
     <p role="status">{recording ? "Preparing synthesized guide…" : "Loading recording waveform…"}</p>
   {:else if reference && recording}
-    <button type="button" disabled={continuous} on:click={play}>{playing && !continuous ? "Stop preview" : "Play preview"}</button>
+    <button type="button" disabled={continuous || tapping} on:click={play}>{playing && !continuous ? "Stop preview" : "Play preview"}</button>
   {/if}
   {#if local}
-    <button type="button" on:click={toggleContinuous}>{continuous ? "Pause playback" : "Play through"}</button>
+    <button type="button" disabled={tapping} on:click={toggleContinuous}>{continuous ? "Pause playback" : "Play through"}</button>
+    <button type="button" disabled={tapping || continuous} aria-pressed={tapPanel} on:click={() => { tapPanel = !tapPanel; }}>Beat taps</button>
+    {#if tapPanel}
+      <section class="tap-review" aria-label="Beat tap runs">
+        <p class="muted">Tap along to the recording in this preview. Repeat the passage to improve the estimate. Reviewed runs are combined for corrections of 50 ms or more.</p>
+        <div class="toolbar">
+          {#if tapping}
+            <button type="button" class="primary" disabled={!tapSource} bind:this={tapButton}
+              on:pointerdown={(event) => { if (event.isPrimary && event.button === 0) recordTap(event); }}
+              on:keydown={(event) => {
+                if (event.key !== " " && event.key !== "Enter") return;
+                event.preventDefault();
+                if (!event.repeat) recordTap(event);
+              }}
+              on:click={(event) => { if (event.detail === 0) recordTap(event); }}>Tap beat</button>
+            <button type="button" on:click={() => finishTapRun()}>Finish run</button>
+            <span>{captured.length} {captured.length === 1 ? "tap" : "taps"}</span>
+          {:else}
+            <button type="button" disabled={continuous} on:click={startTapRun}>Record tap run</button>
+            <button type="button" disabled={continuous || !runs.some(({ reviewed }) => reviewed)} on:click={useTapRuns}>Use reviewed runs</button>
+          {/if}
+        </div>
+        {#if tapSummary}<p role="status">{tapSummary}</p>{/if}
+        {#if review && !tapping}
+          <label>Tap run
+            <select bind:value={activeRun}>
+              {#each runs as run, index}<option value={index}>Run {index + 1} · {run.beats[0]?.label ?? "—"} to {run.beats.at(-1)?.label ?? "—"}{run.reviewed ? " · included" : ""}</option>{/each}
+            </select>
+          </label>
+          <p>{missing.length} missed beats · {extra} extra taps</p>
+          <div class="tap-rows">
+            {#each review.taps as time, i}
+              <label>Tap {i + 1} · {time.toFixed(2)} s{review.matches[i] === null ? " · Extra" : ""}
+                <select value={review.matches[i] === null ? "" : String(review.matches[i])} on:change={(event) => assignTap(i, event.currentTarget.value)}>
+                  <option value="">Ignore tap</option>
+                  {#each review.beats as beat}<option value={String(beat.key)}>Measure {beat.label.replace(".", " beat ")}</option>{/each}
+                </select>
+              </label>
+            {/each}
+            {#each review.beats.filter(({ key }) => !review.matches.includes(key)) as beat (beat.key)}
+              <label>Measure {beat.label.replace(".", " beat ")} · Missed
+                <input type="number" min="-1600" max="1600" step="1" placeholder="Optional advance (ms)" value={review.added[beat.key] ?? ""}
+                  on:change={(event) => {
+                    if (!review) return;
+                    const added = { ...review.added };
+                    const value = event.currentTarget.valueAsNumber;
+                    if (Number.isFinite(value)) added[beat.key] = Math.round(Math.max(-1600, Math.min(1600, value)));
+                    else delete added[beat.key];
+                    changeTapRun({ ...review, added, reviewed: false });
+                  }} />
+              </label>
+            {/each}
+          </div>
+          <button type="button" aria-pressed={review.reviewed} on:click={() => review && changeTapRun({ ...review, reviewed: !review.reviewed })}>
+            {review.reviewed ? "Exclude run" : "Include reviewed run"}
+          </button>
+        {/if}
+      </section>
+    {/if}
   {/if}
   {#if !local}<label>Base advance (seconds)
     <input type="number" min="-120" max="120" step=".1" value={base / 1000}
@@ -626,14 +840,14 @@
       }} />
   </label>{/if}
   <label>{local ? "Adjust passage (ms)" : "Coarse adjustment relative to base"}
-    <input type="range" disabled={continuous} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
+    <input type="range" disabled={continuous || tapping} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
   </label>
-  <label>Fine advance <input type="range" disabled={continuous} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
+  <label>Fine advance <input type="range" disabled={continuous || tapping} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
   <p>{offset} ms</p>
   <div class="toolbar">
     {#if local}
       <button type="button" class="primary" on:click={dismiss}>Done</button>
-      <button type="button" disabled={!offset || continuous} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>
+      <button type="button" disabled={!offset || continuous || tapping} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>
       {#if local.shared}<span class="muted">Changes apply for everyone when you close the editor.</span>{/if}
     {:else}
       <button type="button" class="primary" on:click={saveTiming}>Save timing</button>
@@ -658,5 +872,7 @@
   .confidence-segment::before { content: ""; position: absolute; inset: auto 0 0; height: calc(var(--confidence) * 100%); background: var(--accent); pointer-events: none; }
   .confidence-segment.low::before { background: var(--secondary); }
   .timing-mark { position: absolute; top: .25rem; width: .5rem; height: .5rem; transform: translateX(-50%) rotate(45deg); background: var(--secondary); outline: 1px solid currentColor; pointer-events: none; }
+  .tap-review { border-block: 1px solid var(--line); padding-block: .5rem; margin-block: .5rem; }
+  .tap-rows { max-height: 28dvh; overflow-y: auto; margin-block-end: .5rem; }
   label { display: grid; margin-block: .6rem; gap: .3rem; }
 </style>

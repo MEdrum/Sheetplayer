@@ -10,7 +10,7 @@ import { env } from "$env/dynamic/private";
 import workerSource from "virtual:recording-timing-worker";
 import { editableWarpAnchors, warpRecordingAt, type WarpComparison, type WarpPoint } from "../client/alignment-warp";
 import type { AlignmentResult } from "../client/alignment-match";
-import { beatTimingSeconds, type RecordingAlignment, type RecordingVersion } from "../score-timing";
+import { beatTimingSeconds, sourceTimeAt, type RecordingAlignment, type RecordingVersion } from "../score-timing";
 import type { Score } from "../types";
 import { voiceGroupOptions } from "../voice-groups";
 import { accessStore } from "./access-instance";
@@ -211,6 +211,9 @@ export function recordingAlignment(score: Score, source: RecordingSource): Recor
       .map((point) => ({ ...point, recording: saved.edited ? warpRecordingAt(saved.edited.map, point.score) : point.recording })) : undefined,
     offsets: saved.edited?.offsets ?? legacyOffsets(saved.maps.warp, saved.edited),
     warpDuration: saved.maps.warp?.at(-1)?.score,
+    automaticMap: saved.maps.warp ?? undefined,
+    renderedMap: saved.edited?.map,
+    baselineRevision: key,
     voices: source.voices,
     revision: saved.edited?.revision ?? key, preparing: running.has(key),
     preferred: (saved.edited || saved.preferred === "warp") && available.warp ? "warp" : available.speed ? "speed" : "original" };
@@ -320,12 +323,7 @@ function timingPins(automatic: WarpPoint[], offsets: Record<number, number>) {
     if (!Number.isInteger(advance) || Math.abs(advance) > 1600) throw error(400, "Invalid timing point.");
     const time = pointTime(automatic, Number(id));
     if (!advance) continue;
-    const shifted = time + advance / 1000;
-    const first = automatic[0], next = automatic[1];
-    const recording = shifted < first.score
-      ? first.recording + (shifted - first.score) * (next.recording - first.recording) / (next.score - first.score)
-      : warpRecordingAt(automatic, shifted);
-    pins.push({ score: time, recording });
+    pins.push({ score: time, recording: sourceTimeAt(automatic, time + advance / 1000) });
   }
   return pins.sort((left, right) => left.score - right.score);
 }
@@ -367,9 +365,11 @@ export async function previewRecordingAnchors(score: Score, source: RecordingSou
   const left = Math.max(from, automatic.findLast((point) => point.score <= time - 2)?.score ?? from);
   const right = Math.min(to, automatic.find((point) => point.score >= time + 2)?.score ?? to);
   const at = (score: number) => ({ score, recording: warpRecordingAt(current, score) });
-  const target = timingPins(automatic, { [index]: offsets[index] ?? 0 })[0] ??
-    { score: time, recording: warpRecordingAt(automatic, time) };
-  const bounds = [...(left < time ? [at(left)] : []), target, at(right)];
+  const pins = timingPins(automatic, offsets).filter((point) => point.score >= left && point.score <= right);
+  if (!pins.some((point) => point.score === time)) pins.push({ score: time, recording: sourceTimeAt(automatic, time) });
+  if (!pins.some((point) => point.score === left)) pins.push(at(left));
+  if (!pins.some((point) => point.score === right)) pins.push(at(right));
+  const bounds = pins.sort((a, b) => a.score - b.score);
   const before = from < left ? [at(from), ...current.filter(({ score }) => score > from && score < left)] : [];
   const after = right < to ? [...current.filter(({ score }) => score > right && score < to), at(to)] : [];
   if (activePreviews >= 3) throw error(429, "Timing preview is busy. Try again shortly.");
@@ -387,7 +387,7 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
   if (running.has(key) || running.size >= 24) throw error(409, "Recording timing is busy. Try again shortly.");
   const targets = timingPins(automatic, offsets);
   const cache = shareCache();
-  const next = targets.length ? createHash("sha256").update(JSON.stringify([key, "constrained", targets])).digest("hex") : key;
+  const next = targets.length ? createHash("sha256").update(JSON.stringify([key, "constrained-v2", targets])).digest("hex") : key;
   if (next === revision) return recordingAlignment(score, source);
   const controller = new AbortController();
   controllers.set(key, controller);

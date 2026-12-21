@@ -95,7 +95,9 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
         throw error(400, "Invalid preview range.");
       }
       const result = await previewRecordingAnchors(score, source, revision, offsets, index, start, end, request.signal);
-      return new Response(new Uint8Array(result.bytes), { headers: { ...headers, "content-type": "audio/mp4" } });
+      return new Response(new Uint8Array(result.bytes), { headers: {
+        ...headers, "content-type": "audio/mp4", "x-sheetplayer-preview-map": JSON.stringify(result.map)
+      } });
     }
     return json(await editRecordingAnchors(score, source, revision, offsets), { headers });
   }

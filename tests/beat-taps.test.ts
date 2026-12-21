@@ -1,0 +1,29 @@
+import { expect, it } from "vitest";
+import { alignBeatTaps, combineBeatTapRuns, type BeatTapRun } from "../src/lib/client/beat-taps";
+import { sourceTimeAt, warpPreviewDelta } from "../src/lib/score-timing";
+
+const beats = Array.from({ length: 5 }, (_, i) => ({ key: i + 1, time: i, label: "1." + (i + 1) }));
+
+it("leaves a duplicate tap and a missed beat unassigned without shifting later beats", () => {
+  expect(alignBeatTaps(beats, [.08, .15, 2.12, 3.09, 4.1])).toEqual([1, null, 3, 4, 5]);
+});
+
+it("combines reviewed runs on the automatic warp timeline and honors edits", () => {
+  const run = (tap: number, reviewed: boolean, added = {}): BeatTapRun => ({
+    beats, taps: [2.03], baselineTaps: [tap], matches: [3], added, reviewed
+  });
+  const result = combineBeatTapRuns([
+    run(2.12, true, { 4: -110 }), run(2.14, true), run(2.5, true), run(2.9, false)
+  ]);
+  expect(result).toContainEqual({ key: 3, time: 2, advance: 140, count: 3, disagreement: 20 });
+  expect(result).toContainEqual({ key: 4, time: 3, advance: -110, count: 1, disagreement: 0 });
+});
+
+it("keeps a saved slider offset while auditioning the same source point on a newer warp", () => {
+  const automatic = [{ score: 0, recording: .5 }, { score: 2, recording: 2 }, { score: 4, recording: 5 }];
+  const target = sourceTimeAt(automatic, 2.2);
+  const rendered = [{ score: 0, recording: .5 }, { score: 2, recording: target }, { score: 4, recording: 5 }];
+  expect(warpPreviewDelta(automatic, rendered, 2, 200)).toBe(0);
+  expect(warpPreviewDelta(automatic, rendered, 2, 400)).toBeCloseTo(.3 / 1.35);
+  expect(warpPreviewDelta(automatic, rendered, 2, 0)).toBeLessThan(0);
+});

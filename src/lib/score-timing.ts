@@ -1,5 +1,19 @@
 export type RecordingVersion = "original" | "speed" | "warp";
 export type WarpPoint = { score: number; recording: number };
+function interpolateTiming(points: WarpPoint[], time: number, reverse: boolean) {
+  const input = (point: WarpPoint) => reverse ? point.recording : point.score;
+  const output = (point: WarpPoint) => reverse ? point.score : point.recording;
+  const next = points.findIndex((point) => input(point) > time);
+  const right = next < 0 ? points.length - 1 : Math.max(1, next);
+  const a = points[right - 1], b = points[right];
+  return output(a) + (time - input(a)) * (output(b) - output(a)) / (input(b) - input(a));
+}
+export const sourceTimeAt = (map: WarpPoint[], time: number) => interpolateTiming(map, time, false);
+export const scoreTimeAt = (map: WarpPoint[], time: number) => interpolateTiming(map, time, true);
+export function warpPreviewDelta(automatic: WarpPoint[], rendered: WarpPoint[], score: number, advance: number) {
+  const delta = scoreTimeAt(rendered, sourceTimeAt(automatic, score + advance / 1000)) - score;
+  return Math.abs(delta) < .0005 ? 0 : delta;
+}
 export function recordingVoiceSet(value: unknown): number[] | undefined {
   if (!Array.isArray(value) || value.length > 128 ||
       value.some((index) => !Number.isInteger(index) || index < 0 || index > 4096)) return;
@@ -16,13 +30,17 @@ export type LocalTimingPreview = {
   marks: { key: number; time: number }[];
   duration: number;
   initialBeat: number;
+  automaticMap?: WarpPoint[];
+  renderedMap?: WarpPoint[];
+  tapKey?: string;
   beatsIn: (start: number, end: number) => { time: number; accent: boolean }[];
   shared: boolean;
   offsets: Record<number, number>;
   draft?: Record<number, number>;
   remember: (offsets: Record<number, number>) => void;
   save: (offsets: Record<number, number>) => void;
-  preview: (offsets: Record<number, number>, index: number, start: number, end: number, signal: AbortSignal) => Promise<ArrayBuffer>;
+  preview: (offsets: Record<number, number>, index: number, start: number, end: number, signal: AbortSignal) =>
+    Promise<{ bytes: ArrayBuffer; map?: WarpPoint[] }>;
 };
 
 export interface RecordingAlignment {
@@ -37,6 +55,9 @@ export interface RecordingAlignment {
   offsets?: Record<number, number>;
   voices?: number[];
   warpDuration?: number;
+  automaticMap?: WarpPoint[];
+  renderedMap?: WarpPoint[];
+  baselineRevision?: string;
 }
 
 export interface SharedScoreTiming {
