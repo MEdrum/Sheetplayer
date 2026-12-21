@@ -1804,12 +1804,23 @@ test("preloads selected audio and plays while server analysis is pending", async
 });
 
 test("uses cached automatic renditions and restores the detected offset after clearing a manual edit", async ({ page, isMobile }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
+  await page.addInitScript(() => {
+    const starts: AudioBuffer[] = [];
+    Object.assign(window, { auditionStarts: starts });
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      if (this.buffer && this.buffer.duration >= 5.9) starts.push(this.buffer);
+      return start.apply(this, args);
+    };
+  });
   const alto = "/api/scores/warmup/audio/alto", other = "/api/scores/warmup/audio/other";
+  const teachme = "/api/scores/warmup/audio/teachme";
   await catalog(page);
+  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [] }));
   await page.route("**/api/catalog", (route) => route.fulfill({ json: { scores: [{
     id: "warmup", name: "Evening Warmup.musicxml", path: "Evening Warmup.musicxml", ready: true, format: "musicxml",
-    audioOptions: [{ name: "Alto.wav", url: alto }, { name: "Other.wav", url: other }]
+    audioOptions: [{ name: "Alto.wav", url: alto }, { name: "Other.wav", url: other }, { name: "TeachMes/Full Choir.wav", url: teachme }]
   }] } }));
   let manual: number | null = null;
   let analysisRequests = 0;
@@ -1821,11 +1832,16 @@ test("uses cached automatic renditions and restores the detected offset after cl
     anchors: [{ index: 1, score: 2, recording: 2.4, automatic: 2.4, fit: .23, min: 2, max: 3, affectedFrom: 0, affectedTo: 4 },
       { index: 2, score: 4, recording: 4.7, automatic: 4.7, fit: .55, min: 4, max: 5, affectedFrom: 2, affectedTo: 6 }]
   };
-  await page.route("**/api/scores/warmup/timing*", (route) => {
+  let releaseRefinement!: () => void;
+  const refinement = new Promise<void>((resolve) => { releaseRefinement = resolve; });
+  await page.route("**/api/scores/warmup/timing*", async (route) => {
     if (route.request().method() === "PATCH") {
       const data = route.request().postDataJSON();
       if ("offsets" in data) {
-        if (data.preview) return route.fulfill({ contentType: "audio/wav", body: toneWave(6) });
+        if (data.preview) {
+          await refinement;
+          return route.fulfill({ contentType: "audio/wav", body: toneWave(6) });
+        }
         anchorWrite = data;
         analysis = { ...analysis, revision: data.offsets[1] ? "edited" : "initial", offsets: data.offsets,
           anchors: analysis.anchors.map((point) => ({ ...point, recording: point.automatic + (data.offsets[point.index] ?? 0) / 1000 })) };
@@ -1838,6 +1854,8 @@ test("uses cached automatic renditions and restores the detected offset after cl
     requestedVoices = choice ? JSON.parse(choice)[1] : undefined;
     return route.fulfill({ json: { scoreAdvance: 40, recordings: manual === null ? {} : { [alto]: manual }, alignments: {
       [alto]: { ...analysis, voices: requestedVoices },
+      [teachme]: { offsetMs: 0, gain: 1, fits: { original: .99, speed: null, warp: null },
+        available: { speed: false, warp: false }, preferred: "original" },
       [other]: { offsetMs: 0, gain: 1, fits: { original: .9, speed: .8, warp: .84 },
         available: { speed: false, warp: true }, preferred: "original" }
     } } });
@@ -1847,8 +1865,10 @@ test("uses cached automatic renditions and restores the detected offset after cl
     return route.fulfill({ contentType: "audio/wav", body: toneWave(6) });
   });
   await page.goto("/?score=warmup");
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 30000 });
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 45000 });
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  await expect(page.getByLabel("Added recording 1 source")).toHaveValue(other);
+  await page.getByRole("button", { name: "Remove Added recording 1" }).click();
   const chooser = page.getByRole("button", { name: "Mute voices", exact: true });
   if (isMobile) await expect(chooser).toBeHidden();
   else await expect(chooser).toBeVisible();
@@ -1893,7 +1913,24 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await expect(editor.getByRole("button", { name: "Play preview" })).toBeVisible();
   await expect(editor.getByText(/Preview 0–6 s/)).toBeVisible();
   await expect(editor.locator(".affected-passage")).toBeVisible();
-  await editor.getByRole("slider", { name: "Fine advance" }).fill("80");
+  await editor.getByRole("button", { name: "Play preview" }).click();
+  const canvas = editor.locator("canvas");
+  const waveform = await canvas.evaluate((element) => (element as HTMLCanvasElement).toDataURL());
+  await page.evaluate(() => {
+    const starts = (window as Window & { auditionStarts?: AudioBuffer[] }).auditionStarts ?? [];
+    Object.assign(window, { lastAudition: starts.at(-1), auditionCount: starts.length });
+  });
+  try {
+    await editor.getByRole("slider", { name: "Fine advance" }).fill("80");
+    await expect.poll(() => canvas.evaluate((element) => (element as HTMLCanvasElement).toDataURL())).not.toBe(waveform);
+    await expect.poll(() => page.evaluate(() => {
+      const state = window as Window & { auditionStarts?: AudioBuffer[]; lastAudition?: AudioBuffer; auditionCount?: number };
+      return state.auditionStarts?.slice(state.auditionCount).some((buffer) => buffer !== state.lastAudition);
+    })).toBe(true);
+  } finally {
+    releaseRefinement();
+  }
+  await editor.getByRole("button", { name: "Stop preview" }).click();
   await editor.getByLabel("Preview section").selectOption("1");
   await editor.getByLabel("Preview section").selectOption("0");
   await expect(editor.getByText("80 ms", { exact: true })).toBeVisible();
@@ -1917,6 +1954,7 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await expect.poll(() => requestedVoices).toBeUndefined();
   await expect(player).toHaveAttribute("src", /analysis=initial$/);
   expect(analysisRequests).toBe(0);
+  expect(await page.evaluate(() => localStorage.getItem("sheetplayer-mixer-recordings:warmup"))).toBe("[]");
 });
 
 test("shows a quiet right-channel recording in the timing editor", async ({ page }) => {

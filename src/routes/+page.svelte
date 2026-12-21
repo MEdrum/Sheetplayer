@@ -906,6 +906,7 @@
         playbackMix ??= attachPlaybackMix(api, controller.signal);
         nextEngine.setOutput(playbackMix);
         ready = true;
+        chooseDefaultTutti();
         synthLevels.clear();
         api.playbackSpeed = speed;
         nextEngine.preload(selectedStems());
@@ -2807,6 +2808,38 @@
     if (selected) localStorage.setItem("sheetplayer-mixer-recordings:" + selected.id, JSON.stringify(mixerRecordings));
   }
 
+  function chooseDefaultTutti() {
+    if (!selected || !tracks.length) return;
+    const automatic = mixerRecordings.find((strip) => strip.id === "extra-automatic-tutti");
+    if (!automatic && localStorage.getItem("sheetplayer-mixer-recordings:" + selected.id) !== null) return;
+    const vocalTracks = tuttiReference();
+    if (!vocalTracks.length) return;
+    let best: { url: string; fit: number } | undefined;
+    for (const { name, url, part } of scoreRecordings()) {
+      if (/teach[\s_.-]*me/i.test(name) || !canUseRecording(url)) continue;
+      const parts = recordingParts(url);
+      const fullChoir = vocalTracks.every((index) => parts.includes(index));
+      const unnamedVoices = !parts.length && part === undefined &&
+        !voiceGroups.some(({ id }) => recordingMatchesVoice(name, id, voiceGroups));
+      if (!fullChoir && !unnamedVoices) continue;
+      const alignment = sharedTiming.alignments?.[url];
+      const fit = alignment?.fits[recordingVersion(url)];
+      if (fit == null || fit <= .4 || (best && fit <= best.fit)) continue;
+      if (mixerRecordings.some((strip) => strip !== automatic && strip.url === url)) continue;
+      best = { url, fit };
+    }
+    if (!best || automatic?.url === best.url) return;
+    if (automatic) {
+      clearMixerRecordingError(automatic.id);
+      mixerRecordings = mixerRecordings.map((strip) => strip === automatic ? { ...strip, url: best!.url } : strip);
+    } else {
+      mixerRecordings = [...mixerRecordings, {
+        id: "extra-automatic-tutti", url: best.url, volume: .7, muted: false, solo: false, focused: false
+      }];
+    }
+    storeMixerRecordings();
+  }
+
   async function addMixerRecording() {
     if (!selected) return;
     const id = "extra-" + Array.from(crypto.getRandomValues(new Uint32Array(2))).join("-");
@@ -2819,7 +2852,8 @@
   }
 
   function changeMixerRecording(id: string, patch: Partial<MixerRecording>) {
-    mixerRecordings = mixerRecordings.map((strip) => strip.id === id ? { ...strip, ...patch } : strip);
+    const manualId = id === "extra-automatic-tutti" && patch.url !== undefined ? "extra-selected-tutti" : id;
+    mixerRecordings = mixerRecordings.map((strip) => strip.id === id ? { ...strip, ...patch, id: manualId } : strip);
     storeMixerRecordings();
     if (patch.url !== undefined) clearMixerRecordingError(id);
     applyMix();
@@ -3017,6 +3051,7 @@
     sharedTiming = timing;
     pendingSharedTiming = null;
     teachMeAdvance = timing.scoreAdvance ?? localScoreAdvance;
+    chooseDefaultTutti();
     updateRecordingSources(previous);
   }
 

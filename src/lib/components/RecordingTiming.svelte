@@ -3,6 +3,7 @@
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { clickSamples, scheduleClick } from "$lib/client/playback-sounds";
   import type { LocalTimingPreview, WarpAnchor } from "$lib/score-timing";
+  import { auditionBuffer, auditionTime } from "$lib/client/timing-audition";
 
   export let name: string;
   export let url: string;
@@ -50,7 +51,8 @@
   const limit = 120000;
   $: offset = Math.max(-limit, Math.min(limit, base + rough + fine));
   $: anchor = local?.anchors[section];
-  $: if (canvas && (reference || recording)) draw(offset / 1000, scoreAdvance / 1000 - recordingStart, reference, recording, anchor);
+  $: if (canvas && (reference || recording)) draw((offset - (local ? previewedOffset : 0)) / 1000,
+    recordingStart, scoreAdvance / 1000, reference, recording, anchor);
 
   onMount(() => {
     dialog.showModal();
@@ -96,7 +98,7 @@
       const clipStart = response.headers.get("x-sheetplayer-preview-start");
       try {
         const buffer = await decoder.decodeAudioData(await response.arrayBuffer());
-        if (!signal.aborted && (!local || (!previewPending && previewedOffset === initial))) {
+        if (!signal.aborted && (!local || (!recording && previewedOffset === initial))) {
           recordingStart = Number(clipStart ?? 0);
           recording = buffer;
         }
@@ -110,11 +112,8 @@
     }
     const point = local?.anchors[section];
     previewedOffset = point ? local?.offsets[point.index] ?? 0 : 0;
-    if (point && (drafts[point.index] ?? 0) !== previewedOffset) {
-      void loadLocalPreview();
-    } else {
-      void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
-    }
+    void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
+    if (point && (drafts[point.index] ?? 0) !== previewedOffset) void loadLocalPreview();
   }
 
   function cancelLocalPreview() {
@@ -140,7 +139,7 @@
       recordingStart = start;
       recording = buffer;
       previewedOffset = advance;
-      if (playing) pendingAdvance = 0;
+      if (playing) pendingAdvance = advance;
     } catch (error) {
       if (!request.signal.aborted) message = error instanceof Error ? error.message : "Could not warp this preview.";
     } finally {
@@ -148,7 +147,7 @@
     }
   }
 
-  function draw(advance: number, baseShift: number, synthesized?: AudioBuffer, recorded?: AudioBuffer, point?: WarpAnchor) {
+  function draw(advance: number, origin: number, baseShift: number, synthesized?: AudioBuffer, recorded?: AudioBuffer, point?: WarpAnchor) {
     const context = canvas.getContext("2d");
     if (!context) return;
     const { width, height } = canvas;
@@ -197,7 +196,8 @@
       context.stroke();
     }
     if (synthesized) waveform(synthesized, (time) => time, height / 4, colors.getPropertyValue("--accent"));
-    if (recorded) waveform(recorded, (time) => start + time + baseShift + (point ? 0 : advance),
+    if (recorded) waveform(recorded, (time) => (point
+      ? auditionTime(start + time, point, advance) : start + time + baseShift + advance) - origin,
       height * .75, colors.getPropertyValue("--secondary"), true);
     if (point) {
       const x = (point.score - start) * width / length;
@@ -232,7 +232,7 @@
     if (from >= recording.duration || cursor >= length) return;
     const source = audio.createBufferSource();
     const gain = audio.createGain();
-    source.buffer = recording;
+    source.buffer = anchor ? auditionBuffer(audio, recording, recordingStart, anchor, (advance - previewedOffset) / 1000) : recording;
     gain.gain.value = 0;
     source.connect(gain).connect(takeOutput!);
     source.onended = () => { source.disconnect(); gain.disconnect(); };
@@ -317,6 +317,7 @@
   function rememberPoint() {
     if (!anchor) return;
     const value = rough + fine;
+    if (playing) pendingAdvance = value;
     drafts = { ...drafts, [anchor.index]: value };
     local?.remember(drafts);
     cancelLocalPreview();

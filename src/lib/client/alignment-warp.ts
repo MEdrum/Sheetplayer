@@ -88,7 +88,8 @@ export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatu
 }
 
 /** Fit using pitch activity, withholding short phrases to check against a fixed offset. */
-export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFeatures, allowProcessed = true): WarpComparison {
+export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFeatures, allowProcessed = true,
+    originalOffsetMs?: number): WarpComparison {
   const result: WarpComparison = { originalFit: null, speedFit: null, warpFit: null, speed: null, warp: null, preferred: "original" };
   const score = frames(expected);
   const recording = frames(observed);
@@ -111,26 +112,30 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
     }
     return count ? total / count : 0;
   }
-  let best = -1, lag = 0;
-  for (let offset = -150; offset <= 250; offset++) {
-    const value = evaluate((frame) => frame + offset, false);
-    if (value > best) { best = value; lag = offset; }
+  let best = -1, lag = Math.round((originalOffsetMs ?? 0) / (frameSeconds * 1000));
+  if (originalOffsetMs === undefined) {
+    for (let offset = -150; offset <= 250; offset++) {
+      const value = evaluate((frame) => frame + offset, false);
+      if (value > best) { best = value; lag = offset; }
+    }
   }
   result.originalFit = evaluate((frame) => frame + lag, true);
-  if (!allowProcessed) return result;
+  if (!allowProcessed || result.originalFit >= .99) return result;
   let speed = { offset: 0, rate: 1, match: -1 };
-  function trySpeed(offset: number, rate: number) {
+  function trySpeed(offset: number, rate: number, step: number) {
     if (offset < 0 || offset > 250 || rate < .65 || rate > warpMaxRate || offset + rate * n > m) return;
-    const match = evaluate((frame) => Math.round(offset + rate * frame), false, 4);
+    const match = evaluate((frame) => Math.round(offset + rate * frame), false, step);
     if (match > speed.match) speed = { offset, rate, match };
   }
   for (let rate = .65; rate <= warpMaxRate + .001; rate += .025) {
-    for (let offset = 0; offset <= 250; offset += 8) trySpeed(offset, rate);
+    for (let offset = 0; offset <= 250; offset += 8) trySpeed(offset, rate, 4);
   }
   if (speed.match >= 0) {
     const { offset, rate } = speed;
+    speed.match = -1;
+    trySpeed(lag, 1, 1);
     for (let start = offset - 8; start <= offset + 8; start++) {
-      for (let factor = rate - .025; factor <= rate + .025; factor += .005) trySpeed(start, factor);
+      for (let factor = rate - .025; factor <= rate + .025; factor += .005) trySpeed(start, factor, 1);
     }
     result.speedFit = evaluate((frame) => Math.round(speed.offset + speed.rate * frame), true);
     if (result.speedFit >= Math.max(.36, result.originalFit + .035)) {
@@ -166,7 +171,8 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
       return position;
     }, true);
     const changesPace = knots.some(({ x, y }) => Math.abs(y - x - knots[0].y) >= 2);
-    if (!safeRates || touchesEdge || !changesPace) {
+    // Keep near-ties selectable for passages where pitch alone does not capture the perceived timing.
+    if (!safeRates || touchesEdge || !changesPace || warped < result.originalFit - .01) {
       rejectedFit = Math.max(rejectedFit ?? 0, warped);
       if (safeRates && !touchesEdge && !changesPace && Math.abs(warped - result.originalFit) < .015) break;
       continue;

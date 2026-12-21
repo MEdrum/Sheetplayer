@@ -26,7 +26,7 @@ const attempts = new Map<string, number>();
 const controllers = new Map<string, AbortController>();
 const voiceRequests = new Map<string, { key: string; updated: number }>();
 let queue = Promise.resolve();
-const algorithm = 5; // Bump when offset, speed, or warp analysis changes.
+const algorithm = 6; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
 const renderRate = 48000;
@@ -153,6 +153,7 @@ type Processed = Exclude<RecordingVersion, "original">;
 type SavedAnalysis = Pick<RecordingAlignment, "offsetMs" | "gain" | "fits" | "preferred"> & {
   maps: Record<Processed, WarpPoint[] | null>;
   localFits?: (number | null)[];
+  preserveBaseline?: boolean;
   edited?: { revision: string; map: WarpPoint[]; offsets?: Record<number, number> };
 };
 type CachedWarpMap = { key: string; map: WarpPoint[] };
@@ -161,11 +162,16 @@ const processed = ["speed", "warp"] as const;
 function fileKey(score: Score, source: RecordingSource) {
   const cache = shareCache();
   const scoreHash = score.localPath ? score.id : cache.fingerprint(scoreShareFile(score).key);
-  return createHash("sha256").update(JSON.stringify([
-    algorithm, score.id, score.modifiedAt, scoreHash, source.key, cache.fingerprint(source.key), source.name,
+  const inputs = [
+    score.id, score.modifiedAt, scoreHash, source.key, cache.fingerprint(source.key), source.name,
     accessStore().getVoiceGroupConfig(), score.format === "midi" ? accessStore().getMidiVoices(score.id)?.assignments : null,
     ...(source.voices ? [source.voices] : [])
-  ])).digest("hex");
+  ];
+  const keyFor = (version: number) => createHash("sha256").update(JSON.stringify([version, ...inputs])).digest("hex");
+  const previous = keyFor(5);
+  // Keep the baseline that the user's saved timing points refer to.
+  const legacy = cache.recordingAnalysis<SavedAnalysis>(previous);
+  return legacy?.edited || legacy?.preserveBaseline ? previous : keyFor(algorithm);
 }
 
 function rendition(key: string, source: RecordingSource, version: Processed, build?: () => Promise<Buffer>): ShareFile {
@@ -393,7 +399,7 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
     const edited = targets.length
       ? { revision: next, map: cache.recordingAnalysis<CachedWarpMap>(next + "-map")?.map ?? map, offsets }
       : undefined;
-    cache.saveRecordingAnalysis(key, { ...saved, edited });
+    cache.saveRecordingAnalysis(key, { ...saved, edited, preserveBaseline: true });
   });
   const settled = task.catch(() => undefined).finally(() => {
     running.delete(key);

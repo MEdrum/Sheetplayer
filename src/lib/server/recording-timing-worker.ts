@@ -80,7 +80,8 @@ async function analyze() {
     }
     expected.frames = scoreFrames;
   }
-  return { timing, gain, comparison: compareRecordingWarp(expected, observed) };
+  const baseline = timing.offsetMs !== null && Math.abs(timing.offsetMs) <= 10250 ? timing.offsetMs : 0;
+  return { timing, gain, comparison: compareRecordingWarp(expected, observed, true, baseline) };
 }
 
 void analyze().then((result) => parentPort!.postMessage(result));

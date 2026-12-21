@@ -19,6 +19,10 @@ it("finds tempo drift and prefers a fixed offset for an in-time control", () => 
   expect(control.preferred).toBe("original");
   expect(control.speed).toBeNull();
   expect(control.warp).toBeNull();
+  const baseline = compareRecordingWarp(expected, shifted(1), true, 1200);
+  expect(baseline.originalFit).toBeCloseTo(control.originalFit!, 6);
+  expect(baseline.preferred).toBe("original");
+  expect(compareRecordingWarp(expected, shifted(1), false, 0).originalFit!).toBeLessThan(baseline.originalFit!);
 });
 
 it("follows a local change in tempo and returns to the original pace", () => {
@@ -33,6 +37,7 @@ it("follows a local change in tempo and returns to the original pace", () => {
   }))));
   expect(alignment.preferred).toBe("warp");
   const map = alignment.warp;
+  expect(alignment.warpFit!).toBeGreaterThan(alignment.originalFit!);
   expect(map?.length).toBeGreaterThan(2);
   expect(editableWarpAnchors(map!, map!, alignment.localFits).some(({ fit }) => fit !== null)).toBe(true);
   for (const time of [8000, 16000, 24000]) {
