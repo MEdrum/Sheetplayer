@@ -77,7 +77,7 @@ Only listed files within the configured WebDAV tree are accepted. Use exports ma
 
 Use **+** in the voice mixer to play a full choir recording or another take alongside the score. The source menu lists recordings available in the mixer. Each added recording has its own fader and can be removed with **×**. Added recordings follow the same playback speed, seek position, and loops as the score. They are silent while the score is transposed.
 
-Use the **Recording version** menu in Score audio to switch renditions. When a time warp has editable timing points, **Adjust local timing** opens the passages with the lowest checked fit first. Preview a passage against the score, shift its timing point, and save to rebuild the warp. The neighboring timing points stay fixed. Edits to shared recordings are available to everyone with access to the recording.
+Use the **Recording version** menu in Score audio to switch renditions. Changing the assigned voices uses a warp fitted to those voices and reuses an existing fit for the same selection when available. **Adjust local timing** opens the passages with the lowest checked fit first. Listen to a pitch-preserving preview, adjust timing points, and use **Reset to 0 ms** to remove a correction. Closing the editor applies the changes together and refits the full recording with the edited points held fixed. Edits to shared recordings are available to everyone with access to the recording.
 
 ## Configuration and deployment
 

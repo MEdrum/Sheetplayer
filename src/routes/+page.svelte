@@ -138,6 +138,7 @@
   let audioDialog: HTMLDialogElement;
   let recordingPart = 0;
   let recordingAssignments: Record<string, number[]> = {};
+  let applyingWarps = new Set<string>();
   let recordingVersions: Partial<Record<string, RecordingVersion>> = {};
   const recordingVersionLabels = { original: "Original", speed: "Speed corrected", warp: "Time warped" };
   const recordingVersionCommands = { automaticVersion: undefined, originalRecording: "original", speedRecording: "speed", warpRecording: "warp" } as const;
@@ -151,6 +152,7 @@
   let renderer: AlphaTabApi | null = null;
   let engine: RecordedVoiceEngine | null = null;
   let request: AbortController | null = null;
+  let timingFetch: AbortController | undefined;
   let tracks: model.Track[] = [];
   let ready = false;
   let playing = false;
@@ -2937,8 +2939,9 @@
   function playbackRecordingUrl(url: string, choices = recordingVersions, timing = sharedTiming, offsets = audioOffsets) {
     const version = recordingVersion(url, choices, timing, offsets);
     const revision = timing.alignments?.[url]?.revision;
+    const voices = timing.alignments?.[url]?.voices;
     return version === "original" ? url : url + (url.includes("?") ? "&" : "?") + "processed=" + version +
-      (revision ? "&analysis=" + encodeURIComponent(revision) : "");
+      (revision ? "&analysis=" + encodeURIComponent(revision) : "") + (voices ? "&voices=" + voices.join(",") : "");
   }
 
   async function chooseRecordingVersion(url: string, version?: RecordingVersion) {
@@ -3024,12 +3027,17 @@
 
   async function loadSharedTiming(score = selected, signal = request?.signal) {
     if (!score || !signal || timingWrites.size) return;
+    timingFetch?.abort();
+    timingFetch = new AbortController();
+    const fetchSignal = AbortSignal.any([signal, timingFetch.signal]);
     const generation = timingGeneration;
     try {
-      const response = await fetch("/api/scores/" + score.id + "/timing", { signal });
+      const query = new URLSearchParams();
+      for (const [url, voices] of Object.entries(recordingAssignments)) query.append("voices", JSON.stringify([url, voices]));
+      const response = await fetch("/api/scores/" + score.id + "/timing" + (query.size ? "?" + query : ""), { signal: fetchSignal });
       if (!response.ok) return;
       const timing: SharedScoreTiming = await response.json();
-      if (!signal.aborted && selected === score && generation === timingGeneration && !timingWrites.size) receiveSharedTiming(timing);
+      if (!fetchSignal.aborted && selected === score && generation === timingGeneration && !timingWrites.size) receiveSharedTiming(timing);
     } catch { /* Saved local timing remains available while offline. */ }
   }
 
@@ -3085,8 +3093,18 @@
     const parts = new Set(recordingParts(url));
     if (enabled) parts.add(track.index);
     else parts.delete(track.index);
-    recordingAssignments = { ...recordingAssignments, [url]: [...parts] };
+    const updated = { ...recordingAssignments };
+    const defaults = recordingParts(url, tracks, {});
+    if (!url.includes("/recordings?") && parts.size === defaults.length && defaults.every((index) => parts.has(index))) delete updated[url];
+    else updated[url] = [...parts].sort((a, b) => a - b);
+    recordingAssignments = updated;
     localStorage.setItem("sheetplayer-recording-assignments:" + selected.id, JSON.stringify(recordingAssignments));
+    const alignments = { ...sharedTiming.alignments };
+    delete alignments[url];
+    sharedTiming = { ...sharedTiming, alignments };
+    pendingSharedTiming = null;
+    timingGeneration++;
+    void loadSharedTiming();
     void updateSource(false);
   }
 
@@ -3201,21 +3219,47 @@
       };
     };
     audioDialog.close();
+    const draftKey = "sheetplayer-warp-draft:" + url + ":" + revision;
+    const offsets = analysis?.offsets ?? {};
+    const voices = analysis?.voices;
+    const endpoint = "/api/scores/" + activeScore.id + "/timing";
+    const shared = Boolean(scoreRecordings().find((recording) => recording.url === url)?.shared);
+    async function editWarp(changes: Record<number, number>, signal?: AbortSignal,
+        clip?: { index: number; start: number; end: number }) {
+      const response = await fetch(endpoint, {
+        method: "PATCH", headers: { "content-type": "application/json" }, signal,
+        body: JSON.stringify({ recording: url, offsets: changes, revision, voices, preview: clip })
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.message ?? "Could not rebuild the time-warped recording.");
+      }
+      return response;
+    }
     const local: LocalTimingPreview | undefined = localAdjustment ? {
-      anchors, shared: Boolean(scoreRecordings().find((recording) => recording.url === url)?.shared),
-      async save(index, advance) {
-        const response = await fetch("/api/scores/" + activeScore.id + "/timing", {
-          method: "PATCH", headers: { "content-type": "application/json" }, signal: request?.signal,
-          body: JSON.stringify({ recording: url, anchor: index, advance, revision })
+      anchors, shared, offsets,
+      draft: JSON.parse(localStorage.getItem(draftKey) ?? "null") ?? undefined,
+      remember: (changes) => localStorage.setItem(draftKey, JSON.stringify(changes)),
+      async preview(changes, index, start, end, signal) {
+        return (await editWarp(changes, signal, { index, start, end })).arrayBuffer();
+      },
+      save(changes) {
+        applyingWarps = new Set([...applyingWarps, url]);
+        alignmentMessage = "";
+        const selection = recordingAssignments[url];
+        void editWarp(changes).then(async (response) => {
+          const alignment: RecordingAlignment = await response.json();
+          localStorage.removeItem(draftKey);
+          if (selected !== activeScore || recordingAssignments[url] !== selection) return;
+          timingGeneration++;
+          sharedTiming = { ...sharedTiming, alignments: { ...sharedTiming.alignments, [url]: alignment } };
+          pendingSharedTiming = null;
+          await chooseRecordingVersion(url, "warp");
+        }).catch((error) => {
+          if (selected === activeScore) alignmentMessage = error.message;
+        }).finally(() => {
+          applyingWarps = new Set([...applyingWarps].filter((recording) => recording !== url));
         });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.message ?? "Could not rebuild the time-warped recording.");
-        if (selected !== activeScore) return;
-        timingGeneration++;
-        const alignment: RecordingAlignment = result;
-        sharedTiming = { ...sharedTiming, alignments: { ...sharedTiming.alignments, [url]: alignment } };
-        pendingSharedTiming = null;
-        await chooseRecordingVersion(url, "warp");
       }
     } : undefined;
     timingPreview = {
@@ -4151,8 +4195,8 @@
                   </select>
                 </label>
                 {#if analysis?.available.warp && analysis.anchors?.length}
-                  <button type="button" disabled={!ready || preparing} on:click={() => openTimingPreview(recording.url, recording.name, true)}>
-                    Adjust local timing
+                  <button type="button" disabled={!ready || preparing || applyingWarps.has(recording.url)} on:click={() => openTimingPreview(recording.url, recording.name, true)}>
+                    {applyingWarps.has(recording.url) ? "Applying timing…" : "Adjust local timing"}
                   </button>
                 {/if}
               </div>

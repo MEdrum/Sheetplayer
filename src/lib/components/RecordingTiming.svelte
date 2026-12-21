@@ -39,7 +39,12 @@
   let animation = 0;
   let playing = false;
   let message = "";
-  let saving = false;
+  let drafts = { ...(local?.draft ?? local?.offsets) };
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  let previewRequest: AbortController | undefined;
+  let previewPending = false;
+  let previewedOffset = 0;
+  let submitted = false;
   let controller: AbortController;
 
   const limit = 120000;
@@ -49,8 +54,11 @@
 
   onMount(() => {
     dialog.showModal();
+    restoreSliders();
     loadSection();
     return () => {
+      submitLocalDraft();
+      cancelLocalPreview();
       controller.abort();
       stop();
       void audio?.close();
@@ -58,6 +66,7 @@
   });
 
   function loadSection() {
+    cancelLocalPreview();
     controller?.abort();
     stop();
     message = "";
@@ -81,12 +90,13 @@
     previewUrl.searchParams.set("preview", `${first},${duration}`);
     if (new Audio().canPlayType('audio/ogg; codecs="opus"')) previewUrl.searchParams.set("codec", "opus");
     async function loadRecording(preview: boolean): Promise<void> {
+      const initial = previewedOffset;
       const response = await fetch(preview ? previewUrl : url, { signal: fetchSignal, priority: "high" });
       if (!response.ok) throw new Error("Recording unavailable.");
       const clipStart = response.headers.get("x-sheetplayer-preview-start");
       try {
         const buffer = await decoder.decodeAudioData(await response.arrayBuffer());
-        if (!signal.aborted) {
+        if (!signal.aborted && (!local || (!previewPending && previewedOffset === initial))) {
           recordingStart = Number(clipStart ?? 0);
           recording = buffer;
         }
@@ -98,14 +108,44 @@
         } else await loadRecording(false);
       }
     }
-    void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
+    const point = local?.anchors[section];
+    previewedOffset = point ? local?.offsets[point.index] ?? 0 : 0;
+    if (point && (drafts[point.index] ?? 0) !== previewedOffset) {
+      void loadLocalPreview();
+    } else {
+      void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
+    }
   }
 
-  function localShift(time: number, point: WarpAnchor, advance: number) {
-    const progress = time <= point.score
-      ? (time - point.affectedFrom) / (point.score - point.affectedFrom)
-      : (point.affectedTo - time) / (point.affectedTo - point.score);
-    return advance * Math.max(0, Math.min(1, progress));
+  function cancelLocalPreview() {
+    clearTimeout(previewTimer);
+    previewRequest?.abort();
+    previewPending = false;
+  }
+
+  async function loadLocalPreview() {
+    const point = local?.anchors[section];
+    if (!local || !point) return;
+    cancelLocalPreview();
+    const request = new AbortController();
+    previewRequest = request;
+    previewPending = true;
+    message = "";
+    try {
+      const advance = drafts[point.index] ?? 0;
+      const signal = AbortSignal.any([request.signal, controller.signal]);
+      const bytes = await local.preview(drafts, point.index, start, start + length, signal);
+      const buffer = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(bytes);
+      if (signal.aborted) return;
+      recordingStart = start;
+      recording = buffer;
+      previewedOffset = advance;
+      if (playing) pendingAdvance = 0;
+    } catch (error) {
+      if (!request.signal.aborted) message = error instanceof Error ? error.message : "Could not warp this preview.";
+    } finally {
+      if (previewRequest === request) previewPending = false;
+    }
   }
 
   function draw(advance: number, baseShift: number, synthesized?: AudioBuffer, recorded?: AudioBuffer, point?: WarpAnchor) {
@@ -157,8 +197,8 @@
       context.stroke();
     }
     if (synthesized) waveform(synthesized, (time) => time, height / 4, colors.getPropertyValue("--accent"));
-    if (recorded) waveform(recorded, (time) => start + time + baseShift +
-      (point ? localShift(start + time, point, advance) : advance), height * .75, colors.getPropertyValue("--secondary"), true);
+    if (recorded) waveform(recorded, (time) => start + time + baseShift + (point ? 0 : advance),
+      height * .75, colors.getPropertyValue("--secondary"), true);
     if (point) {
       const x = (point.score - start) * width / length;
       context.strokeStyle = colors.color;
@@ -188,8 +228,7 @@
     }
     const cursor = when - started;
     const time = start + cursor;
-    const seconds = advance / 1000;
-    const from = time + scoreAdvance / 1000 - recordingStart + (anchor ? localShift(time, anchor, seconds) : seconds);
+    const from = time + scoreAdvance / 1000 - recordingStart + (local ? 0 : advance / 1000);
     if (from >= recording.duration || cursor >= length) return;
     const source = audio.createBufferSource();
     const gain = audio.createGain();
@@ -198,16 +237,6 @@
     source.connect(gain).connect(takeOutput!);
     source.onended = () => { source.disconnect(); gain.disconnect(); };
     const startsAt = when + Math.max(0, -from);
-    if (anchor) {
-      const segments = [
-        { time: anchor.affectedFrom, rate: 1 + seconds / (anchor.score - anchor.affectedFrom) },
-        { time: anchor.score, rate: 1 - seconds / (anchor.affectedTo - anchor.score) },
-        { time: anchor.affectedTo, rate: 1 }
-      ];
-      for (const segment of segments) {
-        source.playbackRate.setValueAtTime(segment.rate, Math.max(startsAt, started + segment.time - start));
-      }
-    }
     gain.gain.setValueAtTime(0, startsAt);
     gain.gain.linearRampToValueAtTime(takeLevel, startsAt + fadeSeconds);
     source.start(startsAt, Math.max(0, from));
@@ -281,35 +310,52 @@
     const value = Number((event.currentTarget as HTMLInputElement).value);
     if (coarse) rough = value;
     else fine = value;
-    if (playing) pendingAdvance = Math.max(-limit, Math.min(limit, base + rough + fine));
+    if (local) rememberPoint();
+    else if (playing) pendingAdvance = Math.max(-limit, Math.min(limit, base + rough + fine));
+  }
+
+  function rememberPoint() {
+    if (!anchor) return;
+    const value = rough + fine;
+    drafts = { ...drafts, [anchor.index]: value };
+    local?.remember(drafts);
+    cancelLocalPreview();
+    message = "";
+    if (value !== previewedOffset || !recording) {
+      previewPending = true;
+      previewTimer = setTimeout(loadLocalPreview, 350);
+    }
+  }
+
+  function restoreSliders() {
+    const point = local?.anchors[section];
+    if (!point) return;
+    const value = drafts[point.index] ?? 0;
+    rough = Math.max(-1500, Math.min(1500, Math.round(value / 20) * 20));
+    fine = value - rough;
   }
 
   function changeSection() {
-    if (local) base = rough = fine = 0;
+    restoreSliders();
     loadSection();
   }
 
-  function dismiss() {
-    if (!saving) close();
+  function submitLocalDraft() {
+    if (!submitted && local && local.anchors.some(({ index }) => (drafts[index] ?? 0) !== (local?.offsets[index] ?? 0))) {
+      submitted = true;
+      local.save(drafts);
+    }
   }
 
-  async function saveTiming(reset = false) {
+  function dismiss() {
+    submitLocalDraft();
+    close();
+  }
+
+  function saveTiming() {
     stop();
-    if (!local || !anchor) {
-      save(offset);
-      close();
-      return;
-    }
-    saving = true;
-    message = "";
-    try {
-      await local.save(anchor.index, reset ? null : offset);
-      close();
-    } catch (error) {
-      message = error instanceof Error ? error.message : "Could not save this timing point.";
-    } finally {
-      saving = false;
-    }
+    save(offset);
+    close();
   }
 </script>
 
@@ -318,7 +364,7 @@
   <h2 id="recording-timing-title">{local ? "Adjust local timing" : "Adjust recording timing"}</h2>
   <p>{name}</p>
   <label>Preview section
-    <select bind:value={section} disabled={saving} on:change={changeSection}>
+    <select bind:value={section} on:change={changeSection}>
       {#each sections as label, index}<option value={index}>{label}</option>{/each}
     </select>
   </label>
@@ -342,10 +388,11 @@
   {#if message}
     <p role="alert">{message}</p>
   {/if}
-  {#if (!reference || !recording) && !message}
+  {#if previewPending}<p role="status">Warping preview…</p>{/if}
+  {#if (!reference || !recording) && !message && !previewPending}
     <p role="status">{recording ? "Preparing synthesized guide…" : "Loading recording waveform…"}</p>
   {:else if reference && recording}
-    <button type="button" disabled={saving} on:click={play}>{playing ? "Stop preview" : "Play preview"}</button>
+    <button type="button" on:click={play}>{playing ? "Stop preview" : "Play preview"}</button>
   {/if}
   {#if !local}<label>Base advance (seconds)
     <input type="number" min="-120" max="120" step=".1" value={base / 1000}
@@ -357,18 +404,19 @@
       }} />
   </label>{/if}
   <label>{local ? "Adjust passage (ms)" : "Coarse adjustment relative to base"}
-    <input type="range" min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} disabled={saving} value={rough} on:input={(event) => slide(event, true)} />
+    <input type="range" min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
   </label>
-  <label>Fine advance <input type="range" min="-100" max="100" step="1" disabled={saving} value={fine} on:input={(event) => slide(event, false)} /></label>
+  <label>Fine advance <input type="range" min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
   <p>{offset} ms</p>
   <div class="toolbar">
-    <button type="button" class="primary" disabled={saving || Boolean(local && !offset)} on:click={() => saveTiming()}>
-      {saving ? "Rebuilding audio…" : local?.shared ? "Save for everyone" : "Save timing"}
-    </button>
-    {#if anchor && anchor.recording !== anchor.automatic}
-      <button type="button" disabled={saving} on:click={() => saveTiming(true)}>Restore automatic point</button>
+    {#if local}
+      <button type="button" class="primary" on:click={dismiss}>Done</button>
+      <button type="button" disabled={!offset} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>
+      {#if local.shared}<span class="muted">Changes apply for everyone when you close the editor.</span>{/if}
+    {:else}
+      <button type="button" class="primary" on:click={saveTiming}>Save timing</button>
+      <button type="button" on:click={dismiss}>Cancel</button>
     {/if}
-    <button type="button" disabled={saving} on:click={dismiss}>Cancel</button>
   </div>
 </dialog>
 

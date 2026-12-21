@@ -1,3 +1,4 @@
+import { recordingVoiceSet } from "$lib/score-timing";
 import { error } from "@sveltejs/kit";
 import { audioOptionId } from "$lib/server/catalog";
 import { serveRecording } from "$lib/server/recording-cache";
@@ -7,7 +8,7 @@ import { canAccessScore } from "$lib/server/score-access";
 import { recordingPreview } from "$lib/server/recording-preview";
 import { sharedAudioFile } from "$lib/server/share-media";
 import { shareCache } from "$lib/server/share-source";
-import { queueRecordingAlignment, serveRecordingRendition } from "$lib/server/recording-warp";
+import { serveRecordingRendition } from "$lib/server/recording-warp";
 import type { RequestHandler } from "./$types";
 
 const handleAudio: RequestHandler = async ({ params, request, locals, url }) => {
@@ -27,21 +28,17 @@ const handleAudio: RequestHandler = async ({ params, request, locals, url }) => 
   const source = { key: file.key, name, load: () => cache.peek(file) };
   const version = url.searchParams.get("processed");
   if (version === "speed" || version === "warp" || url.searchParams.get("warp") === "1") {
-    return serveRecordingRendition(score, source, request, version === "speed" ? "speed" : "warp");
+    return serveRecordingRendition(score, { ...source, voices: recordingVoiceSet(url.searchParams.get("voices")?.split(",").filter(Boolean).map(Number)) }, request, version === "speed" ? "speed" : "warp");
   }
-  const analyze = () => { void queueRecordingAlignment(score, source); };
   const local = await cache.locate(file);
   if (local) {
     try {
-      const response = await recordingPreview(url, request, local.path) ?? await serveAudioFile(local.path, local.type, request, local.tag);
-      analyze();
-      return response;
+      return await recordingPreview(url, request, local.path) ?? await serveAudioFile(local.path, local.type, request, local.tag);
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
     }
   }
   const cached = await cache.get(file).catch(() => { throw error(502, "The share recording could not be downloaded."); });
-  analyze();
   return await recordingPreview(url, request, cached.bytes) ?? serveRecording(cached, request);
 };
 

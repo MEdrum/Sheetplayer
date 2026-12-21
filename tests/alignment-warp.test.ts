@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { scoreFeatures } from "../src/lib/client/alignment-features";
-import { compareRecordingWarp, editableWarpAnchors, warpRecordingAt } from "../src/lib/client/alignment-warp";
+import { compareRecordingWarp, editableWarpAnchors, fitConstrainedWarp, warpRecordingAt } from "../src/lib/client/alignment-warp";
 
 it("finds tempo drift and prefers a fixed offset for an in-time control", () => {
   const pitchSequence = [60, 67, 63, 72, 66, 75, 62, 70, 65, 69, 61, 71, 64, 74, 68, 73];
@@ -52,6 +52,22 @@ it("keeps local edits within the tempo limits of both neighboring intervals", ()
   expect(anchor.max).toBeCloseTo(6.4);
   expect(warpRecordingAt(edited, 4.5)).toBeCloseTo(5.85);
   expect(warpRecordingAt(edited, 3.5)).toBeCloseTo(4.85);
+});
+
+it("refits intervening notes while passing through exact user timing points", () => {
+  const notes = Array.from({ length: 32 }, (_, i) => ({
+    pitch: 55 + (i * 13 + Math.floor(i / 5)) % 27, start: i * 500, end: i * 500 + 430
+  }));
+  const stretch = (time: number) => time + 500 + 600 * Math.sin(time / 16000 * 2 * Math.PI) ** 2;
+  const expected = scoreFeatures(notes, 20);
+  const observed = scoreFeatures(notes.map(({ pitch, start, end }) => ({ pitch, start: stretch(start), end: stretch(end) })), 20);
+  const pins = [{ score: 0, recording: .5 }, { score: 8, recording: 8.53 }, { score: 16, recording: 16.5 }];
+  const map = fitConstrainedWarp(expected, observed, pins);
+  expect(map).not.toBeNull();
+  for (const point of pins) expect(map).toContainEqual(point);
+  expect(warpRecordingAt(map!, 4)).toBeGreaterThan(4.8);
+  expect(warpRecordingAt(map!, 12)).toBeGreaterThan(12.8);
+  expect(fitConstrainedWarp(expected, observed, [pins[0], { score: 1, recording: 4 }])).toBeNull();
 });
 
 it("widens the search around the overall speed for a larger local tempo change", () => {

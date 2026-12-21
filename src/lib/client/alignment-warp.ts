@@ -49,6 +49,44 @@ function frames(features: PitchFeatures) {
   });
 }
 
+/** Refit pitch activity between hard anchors. Times on the supplied pins stay exact. */
+export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatures, pins: WarpPoint[],
+    recordingStart = 0): WarpPoint[] | null {
+  const score = frames(expected), recording = frames(observed);
+  const map = [pins[0]];
+  for (let index = 1; index < pins.length; index++) {
+    const left = pins[index - 1], right = pins[index];
+    const duration = right.score - left.score;
+    const rate = (right.recording - left.recording) / duration;
+    if (!Number.isFinite(rate) || rate < warpMinRate || rate > warpMaxRate) return null;
+    const a = Math.round(left.score / frameSeconds), b = Math.round(right.score / frameSeconds);
+    const c = Math.round((left.recording - recordingStart) / frameSeconds);
+    const d = Math.round((right.recording - recordingStart) / frameSeconds);
+    if (b - a >= 5 && d > c) {
+      const path = findWarpPath(b - a, d - c, { offset: 0, rate: (d - c) / (b - a) }, 45, (i, j) => {
+        const heard = recording[c + j], target = score[a + i];
+        if (!heard || !target) return 0;
+        return target.reduce((sum, weight, pitch) => sum + weight * heard[pitch], 0);
+      }, true);
+      if (!path) return null;
+      // Sample the fitted path, limiting rates in both directions so the next hard pin stays reachable.
+      for (let frame = 10; frame < b - a - 5; frame += 10) {
+        const time = (a + frame) * frameSeconds;
+        const previous = map.at(-1)!;
+        const before = time - previous.score, after = right.score - time;
+        const min = Math.max(previous.recording + before * warpMinRate, right.recording - after * warpMaxRate);
+        const max = Math.min(previous.recording + before * warpMaxRate, right.recording - after * warpMinRate);
+        const nearby = Array.from(path.path.slice(frame - 3, frame + 4), (value, offset) => value + 4 - offset)
+          .sort((x, y) => x - y);
+        const target = recordingStart + (c + nearby[Math.floor(nearby.length / 2)]) * frameSeconds;
+        map.push({ score: time, recording: Math.max(min, Math.min(max, target)) });
+      }
+    }
+    map.push(right);
+  }
+  return map;
+}
+
 /** Fit using pitch activity, withholding short phrases to check against a fixed offset. */
 export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFeatures, allowProcessed = true): WarpComparison {
   const result: WarpComparison = { originalFit: null, speedFit: null, warpFit: null, speed: null, warp: null, preferred: "original" };
@@ -148,7 +186,7 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
 }
 
 function findWarpPath(n: number, m: number, center: { offset: number; rate: number }, width: number,
-    similarity: (scoreFrame: number, recordingFrame: number) => number) {
+    similarity: (scoreFrame: number, recordingFrame: number) => number, fixedEnds = false) {
   const fit = (i: number, j: number) => hold(i) ? .25 : similarity(i, j);
   const stride = 2 * width + 1;
   const left = (row: number) => Math.round(center.offset + center.rate * row) - width;
@@ -156,7 +194,7 @@ function findWarpPath(n: number, m: number, center: { offset: number; rate: numb
   let twoBack = new Float32Array(stride).fill(-Infinity);
   let previous = new Float32Array(stride).fill(-Infinity);
   let current = new Float32Array(stride);
-  const lastStart = Math.min(m, Math.floor(warpSearchSeconds / frameSeconds));
+  const lastStart = fixedEnds ? 0 : Math.min(m, Math.floor(warpSearchSeconds / frameSeconds));
   for (let j = Math.max(0, left(0)); j <= Math.min(lastStart, left(0) + stride - 1); j++) {
     previous[j - left(0)] = 0;
   }
@@ -181,6 +219,7 @@ function findWarpPath(n: number, m: number, center: { offset: number; rate: numb
   }
   let end = 0, best = -Infinity;
   for (let index = 0; index < stride; index++) {
+    if (fixedEnds && left(n) + index !== m) continue;
     if (previous[index] > best) { best = previous[index]; end = left(n) + index; }
   }
   if (!Number.isFinite(best)) return;

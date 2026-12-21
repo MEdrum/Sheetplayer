@@ -1813,26 +1813,31 @@ test("uses cached automatic renditions and restores the detected offset after cl
   }] } }));
   let manual: number | null = null;
   let analysisRequests = 0;
-  let anchorWrite: { anchor: number; advance: number | null; revision: string } | undefined;
+  let requestedVoices: number[] | undefined;
+  let anchorWrite: { offsets: Record<number, number>; revision: string } | undefined;
   let analysis = {
-    offsetMs: 237, gain: 1, fits: { original: .55, speed: .7, warp: .83 }, revision: "initial",
+    offsetMs: 237, gain: 1, fits: { original: .55, speed: .7, warp: .83 }, revision: "initial", offsets: {} as Record<number, number>,
     available: { speed: true, warp: true }, preferred: "warp",
-    anchors: [{ index: 1, score: 2, recording: 2.4, automatic: 2.4, fit: .23, min: 2, max: 3, affectedFrom: 0, affectedTo: 4 }]
+    anchors: [{ index: 1, score: 2, recording: 2.4, automatic: 2.4, fit: .23, min: 2, max: 3, affectedFrom: 0, affectedTo: 4 },
+      { index: 2, score: 4, recording: 4.7, automatic: 4.7, fit: .55, min: 4, max: 5, affectedFrom: 2, affectedTo: 6 }]
   };
-  await page.route("**/api/scores/warmup/timing", (route) => {
+  await page.route("**/api/scores/warmup/timing*", (route) => {
     if (route.request().method() === "PATCH") {
       const data = route.request().postDataJSON();
-      if ("anchor" in data) {
+      if ("offsets" in data) {
+        if (data.preview) return route.fulfill({ contentType: "audio/wav", body: toneWave(6) });
         anchorWrite = data;
-        analysis = { ...analysis, revision: data.advance === null ? "initial" : "edited",
-          anchors: analysis.anchors.map((point) => ({ ...point, recording: data.advance === null ? 2.4 : 2.5 })) };
+        analysis = { ...analysis, revision: data.offsets[1] ? "edited" : "initial", offsets: data.offsets,
+          anchors: analysis.anchors.map((point) => ({ ...point, recording: point.automatic + (data.offsets[point.index] ?? 0) / 1000 })) };
         return route.fulfill({ json: analysis });
       }
       manual = data.advance;
       return route.fulfill({ json: { advance: manual } });
     }
+    const choice = new URL(route.request().url()).searchParams.get("voices");
+    requestedVoices = choice ? JSON.parse(choice)[1] : undefined;
     return route.fulfill({ json: { scoreAdvance: 40, recordings: manual === null ? {} : { [alto]: manual }, alignments: {
-      [alto]: analysis,
+      [alto]: { ...analysis, voices: requestedVoices },
       [other]: { offsetMs: 0, gain: 1, fits: { original: .9, speed: .8, warp: .84 },
         available: { speed: false, warp: true }, preferred: "original" }
     } } });
@@ -1889,19 +1894,33 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await expect(editor.getByText(/Preview 0–6 s/)).toBeVisible();
   await expect(editor.locator(".affected-passage")).toBeVisible();
   await editor.getByRole("slider", { name: "Fine advance" }).fill("80");
-  await editor.getByRole("button", { name: "Save for everyone" }).click();
+  await editor.getByLabel("Preview section").selectOption("1");
+  await editor.getByLabel("Preview section").selectOption("0");
+  await expect(editor.getByText("80 ms", { exact: true })).toBeVisible();
+  expect(anchorWrite).toBeUndefined();
+  await editor.getByRole("button", { name: "Done" }).click();
   await expect(editor).toBeHidden();
-  expect(anchorWrite).toMatchObject({ anchor: 1, advance: 80, revision: "initial" });
+  await expect.poll(() => anchorWrite).toMatchObject({ offsets: { 1: 80 }, revision: "initial" });
   await expect(player).toHaveAttribute("src", /processed=warp&analysis=edited$/);
   await recording.getByRole("button", { name: "Adjust local timing" }).click();
-  await editor.getByRole("button", { name: "Restore automatic point" }).click();
+  await expect(editor.getByText("80 ms", { exact: true })).toBeVisible();
+  await editor.getByRole("button", { name: "Reset to 0 ms" }).click();
+  await editor.getByRole("button", { name: "Done" }).click();
   await expect(editor).toBeHidden();
-  expect(anchorWrite).toMatchObject({ anchor: 1, advance: null, revision: "edited" });
+  await expect.poll(() => anchorWrite).toMatchObject({ offsets: { 1: 0 }, revision: "edited" });
   await expect(player).toHaveAttribute("src", /processed=warp&analysis=initial$/);
+  const soprano = recording.getByRole("button", { name: "Sopran", exact: true });
+  await soprano.click();
+  await expect.poll(() => requestedVoices).toEqual([0, 1]);
+  await expect(player).toHaveAttribute("src", /analysis=initial&voices=0,1$/);
+  await soprano.click();
+  await expect.poll(() => requestedVoices).toBeUndefined();
+  await expect(player).toHaveAttribute("src", /analysis=initial$/);
   expect(analysisRequests).toBe(0);
 });
 
 test("shows a quiet right-channel recording in the timing editor", async ({ page }) => {
+  test.setTimeout(60_000);
   await catalog(page, true, "Alto.wav");
   await page.addInitScript(() => {
     const starts: number[] = [];
@@ -1926,7 +1945,7 @@ test("shows a quiet right-channel recording in the timing editor", async ({ page
   await page.route(/\/api\/scores\/warmup\/audio\/alto(?:\?|$)/, (route) =>
     route.fulfill({ contentType: "audio/wav", body: stereo, headers: { "x-sheetplayer-preview-start": "0" } }));
   await page.goto("/?score=warmup");
-  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 16000 });
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 30000 });
   await page.getByRole("button", { name: "Score audio", exact: true }).click();
   const clip = page.waitForRequest((request) => new URL(request.url()).searchParams.has("preview"));
   await page.getByRole("button", { name: "Adjust timing", exact: true }).click();

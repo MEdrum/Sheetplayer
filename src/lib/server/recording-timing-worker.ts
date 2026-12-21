@@ -6,7 +6,7 @@ import { importer, midi } from "@coderline/alphatab";
 import { alignmentNotes } from "../client/alignment-score";
 import { alignmentFrameMs, alignmentRate, alignmentSearchSeconds, alignmentSeconds, recordingFeatures, scoreFeatures } from "../client/alignment-features";
 import { matchPitchFeatures } from "../client/alignment-match";
-import { compareRecordingWarp, warpMaxRate, warpSearchSeconds } from "../client/alignment-warp";
+import { compareRecordingWarp, fitConstrainedWarp, warpMaxRate, warpSearchSeconds, type WarpPoint } from "../client/alignment-warp";
 import { recordingGain } from "../client/recording-gain";
 import { recordingMatchesVoice } from "../client/recording-voices";
 import { voiceId } from "../client/rehearsal";
@@ -14,11 +14,14 @@ import { importedMidiAssignment, isMidiVocalAssignment, type MidiTrackAssignment
 import type { VoiceGroup } from "../voice-groups";
 
 const execute = promisify(execFile);
+const controller = new AbortController();
+parentPort!.on("message", () => controller.abort());
 
 async function analyze() {
-  const { path, pcmPath, ffmpeg, allowedFormats, xml, name, groups, assignments } = workerData as {
+  const { path, pcmPath, ffmpeg, allowedFormats, xml, name, groups, assignments, voices, pins } = workerData as {
     path: string; pcmPath: string; ffmpeg: string; allowedFormats: string; xml: string; name: string;
     groups: VoiceGroup[]; assignments: MidiTrackAssignments | null;
+    voices?: number[]; pins?: WarpPoint[];
   };
   const score = importer.ScoreLoader.loadScoreFromBytes(new TextEncoder().encode(xml));
   const indexes = score.tracks.filter(({ name: label, index }) => {
@@ -28,18 +31,21 @@ async function analyze() {
     return recordingMatchesVoice(name, voice, groups);
   }).map(({ index }) => index);
   const allNotes = alignmentNotes(midi.MidiFileGenerator, score, score.tracks.map(({ index }) => index), Infinity);
-  const notes = indexes.length ? alignmentNotes(midi.MidiFileGenerator, score, indexes, Infinity) : allNotes;
+  const chosen = voices ?? indexes;
+  const notes = chosen.length ? alignmentNotes(midi.MidiFileGenerator, score, chosen, Infinity) : allNotes;
   const end = allNotes.reduce((latest, note) => Math.max(latest, note.end), 0);
   const offsetSeconds = alignmentSeconds + alignmentSearchSeconds;
   const seconds = Math.max(offsetSeconds, Math.ceil(end / 1000 * warpMaxRate + warpSearchSeconds));
   parentPort!.postMessage({ seconds });
 
   // Decode only the window that could match this score, with room for a lead-in and a slower performance.
+  const recordingStart = pins ? Math.floor(pins[0].recording) : 0;
+  const decodeSeconds = pins ? Math.ceil(pins.at(-1)!.recording - recordingStart) + 1 : seconds;
   await execute(ffmpeg, [
     "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", allowedFormats,
-    "-threads", "1", "-i", path, "-map", "0:a:0", "-ac", "2", "-ar", String(alignmentRate),
-    "-t", String(seconds), "-f", "f32le", pcmPath
-  ], { timeout: 25000 + seconds * 200 });
+    "-threads", "1", "-ss", String(recordingStart), "-i", path, "-map", "0:a:0", "-ac", "2", "-ar", String(alignmentRate),
+    "-t", String(decodeSeconds), "-f", "f32le", pcmPath
+  ], { signal: controller.signal, timeout: 25000 + seconds * 200 });
   const pcm = await readFile(pcmPath);
   await rm(pcmPath);
   const channels = [new Float32Array(pcm.length / 8), new Float32Array(pcm.length / 8)];
@@ -49,6 +55,7 @@ async function analyze() {
     channels[1][i] = pcm.readFloatLE(i * 8 + 4);
     mono[i] = (channels[0][i] + channels[1][i]) * .5;
   }
+  if (pins) return { map: fitConstrainedWarp(scoreFeatures(notes, Infinity), recordingFeatures([mono], decodeSeconds), pins, recordingStart) };
   const gain = recordingGain({ sampleRate: alignmentRate, numberOfChannels: channels.length, getChannelData: (index) => channels[index] });
   if (!notes.length) return { timing: null, gain, comparison: null };
   const observed = recordingFeatures([mono], seconds);

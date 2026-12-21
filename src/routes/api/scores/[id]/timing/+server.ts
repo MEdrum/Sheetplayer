@@ -2,13 +2,13 @@ import { error, json } from "@sveltejs/kit";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { env } from "$env/dynamic/private";
-import { emptyScoreTiming } from "$lib/score-timing";
+import { emptyScoreTiming, recordingVoiceSet } from "$lib/score-timing";
 import { accessStore } from "$lib/server/access-instance";
 import { audioOptionId } from "$lib/server/catalog";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { accessibleScore } from "$lib/server/score-access";
 import { settingsStore } from "$lib/server/settings-instance";
-import { editRecordingAnchor, queueRecordingAlignment, recordingAlignment, type RecordingSource } from "$lib/server/recording-warp";
+import { editRecordingAnchors, previewRecordingAnchors, queueRecordingAlignment, recordingAlignment, type RecordingSource } from "$lib/server/recording-warp";
 import type { Score } from "$lib/types";
 import { sharedAudioFile } from "$lib/server/share-media";
 import { shareCache } from "$lib/server/share-source";
@@ -31,7 +31,7 @@ async function requireScore(sessionId: string, scoreId: string) {
   return { score, recordings, profile };
 }
 
-export const GET: RequestHandler = async ({ params, locals }) => {
+export const GET: RequestHandler = async ({ params, locals, url }) => {
   const { score, recordings, profile } = await requireScore(locals.sessionId, params.id);
   const timing = emptyScoreTiming();
   for (const { recording, advance } of accessStore().sharedTiming(score.id)) {
@@ -39,10 +39,19 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     else if (recordings.has(recording)) timing.recordings[recording] = advance;
   }
   timing.alignments = {};
-  for (const [url, source] of recordingSources(score, profile)) {
+  const choices = new Map<string, number[]>();
+  for (const entry of url.searchParams.getAll("voices").slice(0, 256)) {
+    try {
+      const [recording, value] = JSON.parse(entry);
+      const voices = recordingVoiceSet(value);
+      if (typeof recording === "string" && voices) choices.set(recording, voices);
+    } catch { /* Invalid selection. */ }
+  }
+  for (const [recording, source] of recordingSources(score, profile)) {
+    source.voices = choices.get(recording);
     const result = recordingAlignment(score, source);
-    if (result) timing.alignments[url] = result;
-    void queueRecordingAlignment(score, source);
+    if (result) timing.alignments[recording] = result;
+    void queueRecordingAlignment(score, source, locals.sessionId);
   }
   return json(timing, { headers });
 };
@@ -69,15 +78,26 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
   const { score, recordings, profile } = await requireScore(locals.sessionId, params.id);
   const body = await request.json().catch(() => null);
   const { recording, advance, automatic = false } = body ?? {};
-  if (body && Object.hasOwn(body, "anchor")) {
-    const { anchor, revision } = body;
-    if (typeof recording !== "string" || !Number.isInteger(anchor) || typeof revision !== "string" ||
-        (advance !== null && (!Number.isInteger(advance) || Math.abs(advance) > 5000))) {
+  if (body && Object.hasOwn(body, "offsets")) {
+    const { offsets, revision, preview } = body;
+    const voices = recordingVoiceSet(body.voices);
+    if (typeof recording !== "string" || typeof revision !== "string" ||
+        (body.voices !== undefined && !voices) || !offsets || typeof offsets !== "object" || Array.isArray(offsets) ||
+        Object.keys(offsets).length > 4096) {
       throw error(400, "Invalid local timing adjustment.");
     }
     const source = recordingSources(score, profile).get(recording);
     if (!source) throw error(404, "Recording not found.");
-    return json(await editRecordingAnchor(score, source, revision, anchor, advance), { headers });
+    source.voices = voices;
+    if (preview) {
+      const { start, end, index } = preview;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || !Number.isInteger(index)) {
+        throw error(400, "Invalid preview range.");
+      }
+      const result = await previewRecordingAnchors(score, source, revision, offsets, index, start, end, request.signal);
+      return new Response(new Uint8Array(result.bytes), { headers: { ...headers, "content-type": "audio/mp4" } });
+    }
+    return json(await editRecordingAnchors(score, source, revision, offsets), { headers });
   }
   if (typeof recording === "string" && recording && advance === null && automatic === false) {
     if (!recordings.has(recording)) throw error(404, "Shared recording not found.");

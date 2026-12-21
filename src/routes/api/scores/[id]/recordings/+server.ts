@@ -1,3 +1,4 @@
+import { recordingVoiceSet } from "$lib/score-timing";
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -100,7 +101,8 @@ const handleAudio: RequestHandler = async ({ locals, params, url, request, setHe
   if (version === "speed" || version === "warp" || url.searchParams.get("warp") === "1") {
     const score = accessibleScore(locals.sessionId, params.id);
     if (!score) throw error(404, "Score not found.");
-    return serveRecordingRendition(score, { key: recording.id, name: recording.name, load: () => readFile(path) },
+    return serveRecordingRendition(score, { key: recording.id, name: recording.name,
+      voices: recordingVoiceSet(url.searchParams.get("voices")?.split(",").filter(Boolean).map(Number)), load: () => readFile(path) },
       request, version === "speed" ? "speed" : "warp");
   }
   const preview = await recordingPreview(url, request, path);
