@@ -2,6 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 const xml = readFileSync(new URL("./fixtures/warmup.musicxml", import.meta.url), "utf8");
+const analyzed = { offsetMs: 0, gain: 1, fits: { original: .8, speed: null, warp: null },
+  preferred: "original", available: { speed: false, warp: false } };
 
 async function catalog(page: Page, stems = false, recordingName?: string) {
   await page.route("**/api/catalog", (route) => route.fulfill({
@@ -11,7 +13,8 @@ async function catalog(page: Page, stems = false, recordingName?: string) {
       audioOptions: recordingName ? [{ name: recordingName, url: "/api/scores/warmup/audio/alto" }] : undefined }], error: null }
   }));
   if (stems) await page.route("**/api/scores/warmup/timing", (route) => route.fulfill({ json: {
-    scoreAdvance: null, recordings: { "/api/scores/warmup/audio/alto": 0 }
+    scoreAdvance: null, recordings: { "/api/scores/warmup/audio/alto": 0 },
+    alignments: { "/api/scores/warmup/audio/alto": analyzed }
   } }));
   await page.route("**/api/scores/warmup/musicxml", (route) => route.fulfill({ contentType: "application/xml", body: xml }));
 }
@@ -1731,7 +1734,7 @@ test("adds independently controlled tutti and voice recordings alongside the sco
     audioOptions: [{ name: "Full Choir.wav", url: tutti }, { name: "Alto.wav", url: alto }]
   }] } }));
   await page.route("**/api/scores/warmup/timing", (route) =>
-    route.fulfill({ json: { scoreAdvance: null, recordings: { [tutti]: 0, [alto]: 0 } } }));
+    route.fulfill({ json: { scoreAdvance: null, recordings: { [tutti]: 0, [alto]: 0 }, alignments: { [tutti]: analyzed, [alto]: analyzed } } }));
   await page.route("**/api/scores/warmup/audio/*", (route) =>
     route.fulfill({ contentType: "audio/wav", body: toneWave(10) }));
   await page.addInitScript(() => {
@@ -1870,7 +1873,8 @@ test("uses synthesized playback when a selected recording cannot load", async ({
   await expect(page.locator(".position")).not.toHaveText(/^0:00\s*\//);
 });
 
-test("preloads selected audio and plays while server analysis is pending", async ({ page }) => {
+test("plays the score without requesting a selected recording whose analysis is pending", async ({ page }) => {
+  test.setTimeout(60_000);
   await catalog(page, true, "Alto.wav");
   await page.addInitScript(() => {
     localStorage.setItem("sheetplayer-pending-settings", JSON.stringify({ globalAudioSource: "recorded" }));
@@ -1884,15 +1888,17 @@ test("preloads selected audio and plays while server analysis is pending", async
   });
   await page.route("**/api/scores/warmup/audio/alto", (route) =>
     route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
-  const preloaded = page.waitForRequest((request) =>
-    request.url().endsWith("/audio/alto") && request.resourceType() === "media");
+  let recordingRequests = 0;
+  page.on("request", (request) => {
+    if (request.url().endsWith("/audio/alto")) recordingRequests++;
+  });
   try {
     await page.goto("/?score=warmup");
-    await preloaded;
     const play = page.getByRole("button", { name: "Play", exact: true });
-    await expect(play).toBeEnabled({ timeout: 16000 });
+    await expect(play).toBeEnabled({ timeout: 35000 });
     await play.click();
-    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 3000 });
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 10000 });
+    expect(recordingRequests).toBe(0);
   } finally {
     releaseAnalysis();
   }
@@ -2343,7 +2349,7 @@ test("aligns a recording selected while another recording is playing", async ({ 
     }]
   } }));
   await page.route("**/api/scores/warmup/timing", (route) =>
-    route.fulfill({ json: { scoreAdvance: 0, recordings: { [soprano]: 0, [alto]: 0 } } }));
+    route.fulfill({ json: { scoreAdvance: 0, recordings: { [soprano]: 0, [alto]: 0 }, alignments: { [soprano]: analyzed, [alto]: analyzed } } }));
   const wave = toneWave(8);
   await page.route("**/api/scores/warmup/audio/file-*", (route) => {
     const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? "");

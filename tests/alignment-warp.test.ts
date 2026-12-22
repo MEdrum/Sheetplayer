@@ -1,6 +1,13 @@
 import { expect, it } from "vitest";
+import { bestRecordingVersion } from "../src/lib/score-timing";
 import { scoreFeatures } from "../src/lib/client/alignment-features";
 import { compareRecordingWarp, editableWarpAnchors, fitConstrainedWarp, warpRecordingAt } from "../src/lib/client/alignment-warp";
+
+it("selects an available 50% warp over a 36% original and favors simpler near-ties", () => {
+  expect(bestRecordingVersion({ original: .36, speed: null, warp: .5 }, { speed: false, warp: true })).toBe("warp");
+  expect(bestRecordingVersion({ original: .49, speed: null, warp: .5 }, { speed: false, warp: true })).toBe("original");
+  expect(bestRecordingVersion({ original: .36, speed: null, warp: .5 }, { speed: false, warp: false })).toBe("original");
+});
 
 it("finds tempo drift and prefers a fixed offset for an in-time control", () => {
   const pitchSequence = [60, 67, 63, 72, 66, 75, 62, 70, 65, 69, 61, 71, 64, 74, 68, 73];

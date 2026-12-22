@@ -106,7 +106,7 @@ For a host installation, run `npm ci && npm run build` and start `node build` wi
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXTCLOUD_SHARE_URL` | Unset | Read-only Nextcloud share and optional folder |
-| `FFMPEG_BIN` | `ffmpeg` | Decoder for server-side recording timing |
+| `FFMPEG_BIN` | `ffmpeg` | Decoder for recording timing and encoder for recording uploads |
 | `GDOWN_BIN` | `gdown` | gdown executable for public Google Drive shares |
 | `GOOGLE_DRIVE_TIMEOUT_MS` | `60000` | Time limit per Google Drive listing or download |
 | `NEXTCLOUD_AUDIO_MAP` | Empty | JSON overrides for TeachMe stems |
@@ -123,6 +123,8 @@ A persistent random cookie identifies the browser’s rehearsal settings. Profil
 Group memberships attach to a synced settings profile, so linked browsers receive the same invitation access. Invitation tokens are stored as hashes and are reusable until revoked or expired. Deleting a group removes its memberships and share associations. The invitation’s theme colors are saved in the browser’s local appearance preferences. Share URLs are stored on the server and only shown in the admin page. The legacy `NEXTCLOUD_SHARE_URL` remains public when neither managed shares nor `ADMIN_TOKEN` are configured. To make it group-scoped, add the URL under Score shares in `/admin` and assign it to the relevant groups.
 
 Uploads are stored under `DATA_DIR/uploads` with server-generated filenames; metadata and group access rules are in `access.sqlite`. Ungrouped uploads are private to the uploading profile. Group uploads are available to current members of those groups, including linked devices. Back up the entire `DATA_DIR` to preserve uploaded files and access metadata.
+
+Recording uploads can be up to 256 MiB. The server streams them to temporary disk space and stores a seekable AAC recording at a target bitrate of 128 kb/s. A reverse proxy must also allow the upload size.
 
 Linked browsers poll for changes while visible. Edits made while offline are queued in the current browser and retried on reconnect. Concurrent edits merge by field. The last accepted update wins when two devices change the same field. Appearance is local to each browser. **Clear data** removes the current browser from its profile and deletes the profile if no linked devices remain.
 

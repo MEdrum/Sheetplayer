@@ -369,7 +369,8 @@
   function sourceFor(track: model.Track): AudioSource {
     const source = settings.voiceMixes[preference(track)] ?? settings.voiceMixes[trackKey(track)] ?? settings.globalAudioSource;
     const url = source === "recorded" ? recordedUrl(track) : undefined;
-    return source === "recorded" && (transpose !== 0 || !url || unavailableRecordings.has(track.index + ":" + url)) ? "virtual" : source;
+    return source === "recorded" && (transpose !== 0 || !url || !hasRecordingAnalysis(url) ||
+      unavailableRecordings.has(track.index + ":" + url)) ? "virtual" : source;
   }
 
   async function uploadScores(event: SubmitEvent) {
@@ -2835,10 +2836,12 @@
   }
 
   function mixerRecordingUrl(strip: MixerRecording) {
+    const timing = mixerRecordingTiming(strip);
     const allowed = settings.recordingUsage[strip.url] ?? sharedRecordingUsage[strip.url];
     const pieceSource = strip.url === pieceReference && allowed !== false;
     return transpose === 0 && strip.url && !unavailableRecordings.has(strip.id + ":" + strip.url) &&
-      (pieceSource || canUseRecording(strip.url, settings.recordingUsage, audioOffsets, mixerRecordingTiming(strip))) &&
+      (strip.reference === undefined || timing !== sharedTiming) && hasRecordingAnalysis(strip.url, timing) &&
+      (pieceSource || canUseRecording(strip.url, settings.recordingUsage, audioOffsets, timing)) &&
       scoreRecordings().some(({ url }) => url === strip.url)
       ? strip.url : undefined;
   }
@@ -3039,6 +3042,11 @@
       versions = recordingVersions, scoreAdvance = teachMeAdvance) {
     return usage[url] ?? sharedRecordingUsage[url] ?? (recordingVersion(url, versions, timing, offsets) !== "original" ||
       Number.isFinite(knownRecordingOffset(url, offsets, timing, scoreAdvance)));
+  }
+
+  function hasRecordingAnalysis(url: string, timing = sharedTiming) {
+    const analysis = timing.alignments?.[url];
+    return Boolean(analysis && !analysis.preparing);
   }
 
   function playbackRecordingUrl(url: string, choices = recordingVersions, timing = sharedTiming, offsets = audioOffsets, pitch = pitchPreferences) {

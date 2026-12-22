@@ -10,7 +10,7 @@ import { env } from "$env/dynamic/private";
 import workerSource from "virtual:recording-timing-worker";
 import { editableWarpAnchors, warpRecordingAt, type WarpComparison, type WarpPoint } from "../client/alignment-warp";
 import type { AlignmentResult } from "../client/alignment-match";
-import { beatTimingSeconds, scoreTimeAt, sourceTimeAt, type PitchShift, type RecordingAlignment, type RecordingVersion, type TapHints, type WarpFit, type WarpHint } from "../score-timing";
+import { beatTimingSeconds, bestRecordingVersion, scoreTimeAt, sourceTimeAt, type PitchShift, type RecordingAlignment, type RecordingVersion, type TapHints, type WarpFit, type WarpHint } from "../score-timing";
 import type { Score } from "../types";
 import { voiceGroupOptions } from "../voice-groups";
 import { accessStore } from "./access-instance";
@@ -256,7 +256,8 @@ export function recordingAlignment(score: Score, source: RecordingSource): Recor
   };
   const current = saved.edited ?? saved;
   const pitchAvailable = available.warp && cache.has(rendition((saved.edited?.revision ?? key) + "-pitch", source, "warp"));
-  return { offsetMs: saved.offsetMs, gain: saved.gain, fits: { ...saved.fits, warp: current.fit?.overall ?? (saved.edited ? null : saved.fits.warp) }, available,
+  const fits = { ...saved.fits, warp: current.fit?.overall ?? (saved.edited ? null : saved.fits.warp) };
+  return { offsetMs: saved.offsetMs, gain: saved.gain, fits, available,
     anchors: saved.maps.warp ? editableWarpAnchors(saved.maps.warp, saved.maps.warp, current.fit?.local ?? (saved.edited ? undefined : saved.localFits))
       .map((point) => ({ ...point, recording: saved.edited ? warpRecordingAt(saved.edited.map, point.score) : point.recording })) : undefined,
     offsets: saved.edited?.offsets ?? legacyOffsets(saved.maps.warp, saved.edited),
@@ -269,7 +270,7 @@ export function recordingAlignment(score: Score, source: RecordingSource): Recor
     pitchAvailable, referenceUrl: source.referenceUrl,
     voices: source.voices,
     revision: saved.edited?.revision ?? key, preparing: running.has(key),
-    preferred: (saved.edited || saved.preferred === "warp") && available.warp ? "warp" : available.speed ? "speed" : "original" };
+    preferred: bestRecordingVersion({ ...fits, original: saved.offsetMs === null ? null : fits.original }, available, Boolean(saved.edited)) };
 }
 
 export function queueRecordingAlignment(score: Score, source: RecordingSource, requester?: string): Promise<void> {

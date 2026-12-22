@@ -1,4 +1,12 @@
 export type RecordingVersion = "original" | "speed" | "warp";
+export function bestRecordingVersion(fits: Record<RecordingVersion, number | null>,
+    available: { speed: boolean; warp: boolean }, edited = false): RecordingVersion {
+  if (edited && available.warp) return "warp";
+  const versions = (["original", "speed", "warp"] as const)
+    .filter((version) => (version === "original" || available[version]) && fits[version] !== null);
+  const best = Math.max(...versions.map((version) => fits[version]!));
+  return versions.find((version) => best - fits[version]! < .03) ?? "original";
+}
 export const minRecordingAdvanceMs = -120000;
 export const maxRecordingAdvanceMs = 24 * 60 * 60 * 1000;
 export type WarpPoint = { score: number; recording: number };
