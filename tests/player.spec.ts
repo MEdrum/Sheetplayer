@@ -1957,21 +1957,6 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await expect(editor.getByRole("button", { name: "Pause playback" })).toBeVisible();
   await expect(editor.getByText("Buffering playback…", { exact: true })).toBeHidden();
   await editor.getByRole("button", { name: "Pause playback" }).click();
-  await editor.getByRole("button", { name: "Beat taps", exact: true }).click();
-  await editor.getByRole("button", { name: "Calibrate taps", exact: true }).click();
-  await expect(editor.getByRole("button", { name: "Tap beat" })).toBeEnabled();
-  await editor.getByRole("button", { name: "Cancel calibration" }).click();
-  await editor.getByRole("button", { name: "Record tap run" }).click();
-  const tap = editor.getByRole("button", { name: "Tap beat" });
-  await expect(tap).toBeEnabled();
-  await expect.poll(() => editor.locator(".waveforms .cursor").evaluate((element) =>
-    Number.parseFloat((element as HTMLElement).style.left))).toBeGreaterThan(0);
-  await tap.press("Space");
-  await expect(editor.getByText("1 tap", { exact: true })).toBeVisible();
-  await editor.getByRole("button", { name: "Finish run" }).click();
-  await expect(editor.getByRole("combobox", { name: "Tap run", exact: true })).toHaveValue("0");
-  await editor.getByRole("button", { name: "Include reviewed run" }).click();
-  await expect(editor.getByRole("button", { name: "Use reviewed runs" })).toBeEnabled();
   await editor.getByRole("button", { name: "Done" }).click();
   await expect(editor).toBeHidden();
   await expect.poll(() => anchorWrite).toMatchObject({ offsets: { 1: 80 }, revision: "initial" });
@@ -1992,6 +1977,48 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await expect(player).toHaveAttribute("src", /analysis=initial$/);
   expect(analysisRequests).toBe(0);
   expect(await page.evaluate(() => localStorage.getItem("sheetplayer-mixer-recordings:warmup"))).toBe("[]");
+});
+
+test("records and replays beat taps over the warp and deletes a run", async ({ page }) => {
+  test.setTimeout(60_000);
+  const alto = "/api/scores/warmup/audio/alto";
+  await catalog(page, false, "Alto.wav");
+  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/scores/warmup/timing*", (route) => route.fulfill({ json: { scoreAdvance: 0, recordings: {}, alignments: {
+    [alto]: { offsetMs: 0, gain: 1, fits: { original: .4, speed: null, warp: .7 }, revision: "initial",
+      available: { speed: false, warp: true }, preferred: "warp",
+      anchors: [{ index: 1, score: 2, recording: 2.4, automatic: 2.4, fit: .23, min: 2, max: 3, affectedFrom: 0, affectedTo: 4 }] }
+  } } }));
+  await page.route("**/api/scores/warmup/audio/alto*", (route) => route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 35000 });
+  await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  await page.getByRole("button", { name: "Adjust local timing" }).click();
+  const editor = page.getByRole("dialog", { name: "Adjust local timing" });
+  await editor.getByRole("button", { name: "Beat taps", exact: true }).click();
+  await editor.getByRole("button", { name: "Calibrate taps", exact: true }).click();
+  await expect(editor.getByRole("button", { name: "Tap beat" })).toBeEnabled();
+  await editor.getByRole("button", { name: "Cancel calibration" }).click();
+  const tapStart = page.waitForRequest((request) => {
+    const query = new URL(request.url()).searchParams;
+    return query.get("preview") === "2,4" && query.get("processed") === "warp";
+  });
+  await editor.getByRole("button", { name: "Record tap run" }).click();
+  await tapStart;
+  const tap = editor.getByRole("button", { name: "Tap beat" });
+  await expect(tap).toBeEnabled();
+  await expect.poll(() => editor.locator(".waveforms .cursor").evaluate((element) =>
+    Number.parseFloat((element as HTMLElement).style.left))).toBeGreaterThan(0);
+  await tap.press("Space");
+  await expect(editor.getByText("1 tap", { exact: true })).toBeVisible();
+  await editor.getByRole("button", { name: "Finish run" }).click();
+  await expect(editor.getByRole("combobox", { name: "Tap run", exact: true })).toHaveValue("0");
+  await expect(editor.getByRole("button", { name: "Use tap runs" })).toBeEnabled();
+  await expect(editor.locator(".waveforms .tap-line")).toHaveCount(1);
+  await editor.getByRole("button", { name: "Play taps over recording" }).click();
+  await editor.getByRole("button", { name: "Stop replay" }).click();
+  await editor.getByRole("button", { name: "Delete run" }).click();
+  await expect(editor.getByRole("button", { name: "Use tap runs" })).toBeDisabled();
 });
 
 test("shows a quiet right-channel recording in the timing editor", async ({ page }) => {

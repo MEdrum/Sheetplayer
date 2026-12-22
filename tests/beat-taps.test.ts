@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, tapRunCountIn, type BeatTapRun } from "../src/lib/client/beat-taps";
+import type { TapBeat } from "../src/lib/client/beat-taps";
+import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, tapRunCountIn, tapScoreTime, type BeatTapRun } from "../src/lib/client/beat-taps";
 import { sourceTimeAt, warpPreviewDelta } from "../src/lib/score-timing";
 
 const beats = Array.from({ length: 5 }, (_, i) => ({ key: i + 1, time: i, label: "1." + (i + 1) }));
@@ -9,6 +10,15 @@ it("keeps the first recording beat in phase with the four count-in clicks", () =
   expect(clicks).toEqual([0, .5, 1, 1.5]);
   expect(recordingDelay).toBe(1.75);
   expect(recordingDelay + (2 - 1.75) - clicks.at(-1)!).toBe(.5);
+});
+
+it("keeps tap positions on the score timeline across a buffering gap", () => {
+  const ranges = [{ when: 2, score: 24, length: 16 }, { when: 19, score: 40, length: 16 }];
+  expect(tapScoreTime(ranges, 1.9)).toBeUndefined();
+  expect(tapScoreTime(ranges, 17.5)).toBe(39.5);
+  expect(tapScoreTime(ranges, 18.5)).toBeUndefined();
+  expect(tapScoreTime(ranges, 18.5, true)).toBe(40);
+  expect(tapScoreTime(ranges, 19.5)).toBe(40.5);
 });
 
 it("leaves a duplicate tap and a missed beat unassigned without shifting later beats", () => {
@@ -24,6 +34,20 @@ it("combines reviewed runs on the automatic warp timeline and honors edits", () 
   ]);
   expect(result).toContainEqual({ key: 3, time: 2, advance: 140, count: 3, disagreement: 20, tolerance: 150 });
   expect(result).toContainEqual({ key: 4, time: 3, advance: -110, count: 1, disagreement: 0, tolerance: 150 });
+});
+
+it("favors a clean retake only where it overlaps a weaker run", () => {
+  const score = Array.from({ length: 10 }, (_, i) => ({ key: i, time: i, label: String(i) }));
+  const run = (range: TapBeat[], keys: number[], offset: number): BeatTapRun => ({
+    beats: range, taps: keys.map((time) => time + offset), baselineTaps: keys.map((time) => time + offset),
+    matches: keys, added: {}, reviewed: true
+  });
+  const result = combineBeatTapRuns([
+    run(score, [0, 1, 2, 4, 6, 8, 9], .3),
+    run(score.slice(3, 8), [3, 4, 5, 6, 7], .12)
+  ]);
+  expect(result.find(({ key }) => key === 4)?.advance).toBe(120);
+  expect(result.find(({ key }) => key === 9)?.advance).toBe(300);
 });
 
 it("estimates late tapping and its variability without following an outlier", () => {

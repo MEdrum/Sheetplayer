@@ -1,8 +1,19 @@
 export type TapBeat = { key: number; time: number; label: string };
+export type TapPlaybackRange = { when: number; score: number; length: number };
+
+export function tapScoreTime(ranges: TapPlaybackRange[], time: number, clampToPlayed = false) {
+  const range = ranges.findLast(({ when }) => when <= time);
+  if (!range) return;
+  const elapsed = time - range.when;
+  if (elapsed < range.length || clampToPlayed) return range.score + Math.min(range.length, elapsed);
+}
 export type BeatTapRun = {
   beats: TapBeat[];
   taps: number[];
   baselineTaps: number[];
+  sourceTaps?: number[];
+  from?: number;
+  until?: number;
   matches: (number | null)[];
   added: Record<number, number>;
   reviewed: boolean;
@@ -65,19 +76,38 @@ export function alignBeatTaps(beats: TapBeat[], taps: number[]): (number | null)
 }
 
 export function combineBeatTapRuns(runs: BeatTapRun[]) {
-  const values = new Map<number, { time: number; advances: number[]; tolerances: number[] }>();
+  const values = new Map<number, { time: number; samples: { advance: number; tolerance: number; cost: number }[] }>();
   for (const run of runs.filter(({ reviewed }) => reviewed)) {
     const taps = new Map(run.matches.flatMap((key, i) => key === null ? [] : [[key, run.baselineTaps[i]] as const]));
-    for (const { key, time } of run.beats) {
-      const sample = run.added[key] ?? (taps.has(key) ? (taps.get(key)! - time) * 1000 : undefined);
-      if (sample === undefined || !Number.isFinite(sample) || Math.abs(sample) > 1600) continue;
-      const entry = values.get(key) ?? { time, advances: [], tolerances: [] };
-      entry.advances.push(sample);
-      entry.tolerances.push(run.tolerance ?? 150);
+    const advances = run.beats.map(({ key, time }) => {
+      const sample = taps.has(key) ? (taps.get(key)! - time) * 1000 : undefined;
+      return sample !== undefined && Number.isFinite(sample) && Math.abs(sample) <= 1600 ? sample : undefined;
+    });
+    const extras = run.taps.filter((_, index) => run.matches[index] === null);
+    let extraStart = 0, extraEnd = 0;
+    for (const [index, { key, time }] of run.beats.entries()) {
+      const sample = run.added[key] ?? advances[index];
+      if (sample === undefined) continue;
+      const first = Math.max(0, index - 2), last = Math.min(run.beats.length - 1, index + 2);
+      const window = advances.slice(first, last + 1);
+      const matched = window.filter((advance): advance is number => advance !== undefined);
+      while (extraStart < extras.length && extras[extraStart] < run.beats[first].time - .2) extraStart++;
+      extraEnd = Math.max(extraEnd, extraStart);
+      while (extraEnd < extras.length && extras[extraEnd] <= run.beats[last].time + .2) extraEnd++;
+      const center = matched.length ? median(matched) : sample;
+      const jitter = matched.length ? median(matched.map((advance) => Math.abs(advance - center))) : 0;
+      const cost = jitter + 150 * (window.length - matched.length + extraEnd - extraStart) / window.length
+        + 20 * Math.max(0, 3 - matched.length);
+      const entry = values.get(key) ?? { time, samples: [] };
+      entry.samples.push({ advance: sample, tolerance: run.tolerance ?? 150, cost });
       values.set(key, entry);
     }
   }
-  return [...values].map(([key, { time, advances, tolerances }]) => {
+  return [...values].map(([key, { time, samples }]) => {
+    const best = Math.min(...samples.map(({ cost }) => cost));
+    const nearby = samples.filter(({ cost }) => cost <= best + 40);
+    const advances = nearby.map(({ advance }) => advance);
+    const tolerances = nearby.map(({ tolerance }) => tolerance);
     const advance = Math.round(median(advances));
     const disagreement = Math.round(median(advances.map((value) => Math.abs(value - advance))));
     const tolerance = Math.round(Math.min(500, Math.max(70, median(tolerances), disagreement * 2)));
