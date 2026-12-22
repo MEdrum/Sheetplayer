@@ -51,11 +51,29 @@ export const GET: RequestHandler = async ({ params, locals, url }) => {
     } catch { /* Invalid selection. */ }
   }
   for (const [recording, take] of sources) {
-    const source = recordingSourceWithReference({ ...take }, sources, references.get(recording) ?? null);
-    source.voices = choices.get(recording);
+    const baseline = { ...take, voices: choices.get(recording) };
+    const source = recordingSourceWithReference(baseline, sources, references.get(recording) ?? null);
     const result = recordingAlignment(score, source);
     if (result) timing.alignments[recording] = result;
+    else if (source.reference) {
+      const current = recordingAlignment(score, baseline);
+      if (current) timing.alignments[recording] = { ...current, preparing: true };
+    }
     void queueRecordingAlignment(score, source, locals.sessionId);
+  }
+  timing.sliceAlignments = {};
+  for (const entry of url.searchParams.getAll("sliceReference").slice(0, 64)) {
+    let slice: unknown, recording: unknown, reference: unknown;
+    try { [slice, recording, reference] = JSON.parse(entry); } catch { continue; }
+    if (typeof slice !== "string" || !/^extra-[a-z0-9-]{1,60}$/.test(slice) ||
+        typeof recording !== "string" || typeof reference !== "string" || recording === reference ||
+        (reference && !sources.has(reference))) continue;
+    const take = sources.get(recording);
+    if (!take) continue;
+    const source = recordingSourceWithReference({ ...take, voices: choices.get(recording) }, sources, reference);
+    const alignment = recordingAlignment(score, source);
+    if (alignment) timing.sliceAlignments[slice] = { recording, alignment };
+    void queueRecordingAlignment(score, source, locals.sessionId + ":" + slice);
   }
   return json(timing, { headers });
 };

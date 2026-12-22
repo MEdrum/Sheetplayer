@@ -83,7 +83,7 @@ Use the **Recording version** menu in Score audio to switch renditions. Changing
 
 Use **Beat taps** to tap along to the original recording from the selected beat. Press **Finish run** to stop early. Select a run to see where its taps land on the warped waveform and hear them over the warped recording. **Use tap runs** favors more consistent takes in each passage. Delete any unusable runs. **Calibrate taps** measures early or late tapping and variation. Tap history and calibration are stored on the device.
 
-Automatic timing accounts for sustained changes in ensemble tuning. When Sheetplayer detects one, **Gentle pitch correction** can apply part of the correction to the time-warped recording. In **Score audio**, use **Alignment reference** to choose another recording of the same score. The fit graph reflects the active pitch correction and updates when a local preview or saved timing edit is ready.
+Automatic timing accounts for sustained changes in ensemble tuning. When Sheetplayer detects one, **Gentle pitch correction** can apply part of the correction to the time-warped recording. Set the piece's **Alignment reference** in **Score audio** to guide full-choir recordings. Individual voice recordings use the score by default. Use **Ref** on an added mixer recording to follow the piece setting, use the score, or pick a different recording for that slice. The fit graph reflects the active pitch correction and updates when a local preview or saved timing edit is ready.
 
 ## Configuration and deployment
 

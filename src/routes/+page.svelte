@@ -138,13 +138,16 @@
   let audioDialog: HTMLDialogElement;
   let recordingPart = 0;
   let recordingAssignments: Record<string, number[]> = {};
-  let recordingReferences: Record<string, string> = {};
+  let pieceReference = "";
+  let sliceReferenceDialog: HTMLDialogElement;
+  let referenceStripId = "";
+  $: referenceStrip = mixerRecordings.find(({ id }) => id === referenceStripId);
   let pitchPreferences: Record<string, boolean> = {};
   let applyingWarps = new Set<string>();
   let recordingVersions: Partial<Record<string, RecordingVersion>> = {};
   const recordingVersionLabels = { original: "Original", speed: "Speed corrected", warp: "Time warped" };
   const recordingVersionCommands = { automaticVersion: undefined, originalRecording: "original", speedRecording: "speed", warpRecording: "warp" } as const;
-  type MixerRecording = { id: string; url: string; volume: number; muted: boolean; solo: boolean; focused: boolean };
+  type MixerRecording = { id: string; url: string; volume: number; muted: boolean; solo: boolean; focused: boolean; reference?: string };
   let mixerRecordings: MixerRecording[] = [];
   let shareRecording = false;
   let scoreHost: HTMLDivElement;
@@ -319,7 +322,8 @@
   $: managedRecordings = scoreRecordings(selected, uploads);
   $: usableRecordings = new Set(managedRecordings.filter(({ url }) =>
     canUseRecording(url, { ...sharedRecordingUsage, ...settings.recordingUsage }, audioOffsets, sharedTiming, recordingVersions, teachMeAdvance)).map(({ url }) => url));
-  $: mixerRecordingOptions = managedRecordings.filter(({ url }) => usableRecordings.has(url));
+  $: mixerRecordingOptions = managedRecordings.filter(({ url }) => usableRecordings.has(url) ||
+    (url === pieceReference && (settings.recordingUsage[url] ?? sharedRecordingUsage[url]) !== false));
   $: hasStems = tracks.some((track) => sourceRecordingOptions(
     track, selected, uploads, midiVoiceAssignments, recordingAssignments, usableRecordings
   ).length > 0);
@@ -469,11 +473,18 @@
     }
     for (const entry of extraLevels) recordedLevels[entry.id] = entry.level * balance;
     applyLiveOutput();
-    engine?.setGains(Object.fromEntries(Object.entries(sharedTiming.alignments ?? {}).map(([url, analysis]) => [playbackRecordingUrl(url), analysis.gain])));
+    engine?.setGains(Object.fromEntries([
+      ...Object.entries(sharedTiming.alignments ?? {}).map(([url, analysis]) => [playbackRecordingUrl(url), analysis.gain]),
+      ...mixerRecordings.flatMap((strip) => {
+        const timing = mixerRecordingTiming(strip);
+        const gain = timing.alignments?.[strip.url]?.gain;
+        return gain === undefined ? [] : [[playbackRecordingUrl(strip.url, recordingVersions, timing), gain]];
+      })
+    ]));
     engine?.setOffsets(Object.fromEntries([...tracks.map((track) => {
       const url = recordedUrl(track);
       return [track.index, trackOffset(track, url)];
-    }), ...mixerRecordings.map(({ id, url }) => [id, mixerRecordingOffset(url)])]));
+    }), ...mixerRecordings.map((strip) => [strip.id, mixerRecordingOffset(strip)])]));
     engine?.mix(recordedLevels, playbackMix ? 1 : liveSwitchMuted ? 0 : outputVolume);
     if (playing && liveMediaApi && !backgroundListening) updateLiveKeeper(liveMediaApi);
     if (renderer) paintStaffHighlights(renderer);
@@ -669,7 +680,7 @@
     const nextEngine = new RecordedVoiceEngine((voice, url, reason) => {
       if (engine !== nextEngine) return;
       const strip = mixerRecordings.find(({ id }) => id === voice);
-      if (strip && playbackRecordingUrl(strip.url) === url) {
+      if (strip && playbackRecordingUrl(strip.url, recordingVersions, mixerRecordingTiming(strip)) === url) {
         unavailableRecordings = new Set([...unavailableRecordings, voice + ":" + strip.url]);
         const recording = scoreRecordings().find((item) => item.url === strip.url);
         audioError = `${recording?.name ?? "The added recording"} could not play. ${reason}`;
@@ -713,7 +724,11 @@
     alignmentMessage = "";
     recordingPart = 0;
     recordingAssignments = readScoreSettings("recording-assignments", score.id);
-    recordingReferences = readScoreSettings("recording-references", score.id);
+    const savedReference = readScoreSettings("piece-reference", score.id);
+    const previousReferences = [...new Set(Object.values(readScoreSettings("recording-references", score.id)).filter(Boolean))];
+    pieceReference = typeof savedReference === "string" ? savedReference
+      : previousReferences.length === 1 && typeof previousReferences[0] === "string" ? previousReferences[0] : "";
+    sliceReferenceDialog?.close();
     pitchPreferences = readScoreSettings("recording-pitch", score.id);
     shareRecording = false;
     void loadRecordings(score, controller.signal);
@@ -1059,7 +1074,7 @@
       return url && sourceFor(track) === "recorded" ? [[String(track.index), playbackRecordingUrl(url)]] : [];
     }), ...mixerRecordings.flatMap((strip) => {
       const url = mixerRecordingUrl(strip);
-      return url ? [[strip.id, playbackRecordingUrl(url)]] : [];
+      return url ? [[strip.id, playbackRecordingUrl(url, recordingVersions, mixerRecordingTiming(strip))]] : [];
     })]);
   }
 
@@ -1390,7 +1405,8 @@
       }), ...mixerRecordings.flatMap((strip) => {
         const url = mixerRecordingUrl(strip);
         const level = recordedLevels[strip.id];
-        return url && level > 0 ? [{ url: playbackRecordingUrl(url), level, advance: mixerRecordingOffset(url) }] : [];
+        return url && level > 0 ? [{ url: playbackRecordingUrl(url, recordingVersions, mixerRecordingTiming(strip)),
+          level, advance: mixerRecordingOffset(strip) }] : [];
       })]
     };
     const leadIn = Boolean(loopLeadIn);
@@ -2799,13 +2815,25 @@
   }
 
   function mixerRecordingUrl(strip: MixerRecording) {
+    const allowed = settings.recordingUsage[strip.url] ?? sharedRecordingUsage[strip.url];
+    const pieceSource = strip.url === pieceReference && allowed !== false;
     return transpose === 0 && strip.url && !unavailableRecordings.has(strip.id + ":" + strip.url) &&
-      canUseRecording(strip.url) && scoreRecordings().some(({ url }) => url === strip.url)
+      (pieceSource || canUseRecording(strip.url, settings.recordingUsage, audioOffsets, mixerRecordingTiming(strip))) &&
+      scoreRecordings().some(({ url }) => url === strip.url)
       ? strip.url : undefined;
   }
 
-  function mixerRecordingOffset(url: string) {
-    return recordingVersion(url) === "original" ? knownRecordingOffset(url) ?? 0 : -teachMeAdvance;
+  function mixerRecordingTiming(strip: MixerRecording, timing = sharedTiming) {
+    const variant = timing.sliceAlignments?.[strip.id];
+    if (strip.reference === undefined || variant?.recording !== strip.url ||
+        (variant.alignment.referenceUrl ?? "") !== strip.reference) return timing;
+    return { ...timing, alignments: { [strip.url]: variant.alignment } };
+  }
+
+  function mixerRecordingOffset(strip: MixerRecording) {
+    const timing = mixerRecordingTiming(strip);
+    return recordingVersion(strip.url, recordingVersions, timing) === "original"
+      ? knownRecordingOffset(strip.url, audioOffsets, timing) ?? 0 : -teachMeAdvance;
   }
 
   function storeMixerRecordings() {
@@ -2854,12 +2882,27 @@
   }
 
   function changeMixerRecording(id: string, patch: Partial<MixerRecording>) {
-    const manualId = id === "extra-automatic-tutti" && patch.url !== undefined ? "extra-selected-tutti" : id;
-    mixerRecordings = mixerRecordings.map((strip) => strip.id === id ? { ...strip, ...patch, id: manualId } : strip);
+    const referenceChanged = Object.hasOwn(patch, "reference");
+    const needsAlignment = referenceChanged || (patch.url !== undefined &&
+      mixerRecordings.some((strip) => strip.id === id && strip.reference !== undefined));
+    const manualId = id === "extra-automatic-tutti" && (patch.url !== undefined || referenceChanged) ? "extra-selected-tutti" : id;
+    mixerRecordings = mixerRecordings.map((strip) => {
+      if (strip.id !== id) return strip;
+      const url = patch.url ?? strip.url;
+      const reference = referenceChanged ? patch.reference : strip.reference;
+      return { ...strip, ...patch, id: manualId, reference: reference === url ? undefined : reference };
+    });
+    if (manualId !== id && referenceStripId === id) referenceStripId = manualId;
     storeMixerRecordings();
-    if (patch.url !== undefined) clearMixerRecordingError(id);
+    if (patch.url !== undefined || referenceChanged) {
+      clearMixerRecordingError(id);
+    }
+    if (needsAlignment) {
+      timingGeneration++;
+      void loadSharedTiming();
+    }
     applyMix();
-    if (patch.url !== undefined) void updateSource(false);
+    if (patch.url !== undefined || referenceChanged) void updateSource(false);
   }
 
   function clearMixerRecordingError(id: string) {
@@ -2990,17 +3033,13 @@
     void chooseRecordingVersion(url, "warp");
   }
 
-  function selectRecordingReference(url: string, reference: string) {
+  function selectPieceReference(reference: string) {
     if (!selected) return;
-    const alignments = { ...sharedTiming.alignments };
-    delete alignments[url];
-    recordingReferences = { ...recordingReferences, [url]: reference };
-    localStorage.setItem("sheetplayer-recording-references:" + selected.id, JSON.stringify(recordingReferences));
-    sharedTiming = { ...sharedTiming, alignments };
+    pieceReference = reference;
+    localStorage.setItem("sheetplayer-piece-reference:" + selected.id, JSON.stringify(reference));
     pendingSharedTiming = null;
     timingGeneration++;
     void loadSharedTiming();
-    void updateSource(false);
   }
 
   async function chooseRecordingVersion(url: string, version?: RecordingVersion) {
@@ -3094,8 +3133,19 @@
     try {
       const query = new URLSearchParams();
       for (const [url, voices] of Object.entries(recordingAssignments)) query.append("voices", JSON.stringify([url, voices]));
-      for (const [url, reference] of Object.entries(recordingReferences)) {
-        if (reference) query.append("reference", JSON.stringify([url, reference]));
+      if (pieceReference) {
+        const choir = tuttiReference();
+        const individualTracks = new Set(Object.values(score.audioTracks ?? {}));
+        for (const { url, part, name } of scoreRecordings(score)) {
+          if (url === pieceReference) continue;
+          const assigned = recordingAssignments[url];
+          const tutti = assigned ? choir.length > 0 && choir.every((voice) => assigned.includes(voice))
+            : part === undefined && !individualTracks.has(url) && !recordingHasVoiceName(name, voiceGroups);
+          if (tutti) query.append("reference", JSON.stringify([url, pieceReference]));
+        }
+      }
+      for (const { id, url, reference } of mixerRecordings) {
+        if (url && reference !== undefined && reference !== url) query.append("sliceReference", JSON.stringify([id, url, reference]));
       }
       const response = await fetch("/api/scores/" + score.id + "/timing" + (query.size ? "?" + query : ""), { signal: fetchSignal });
       if (!response.ok) return;
@@ -3261,7 +3311,7 @@
     if (!api || !score || !bars?.length || !activeScore) return;
     const analysis = sharedTiming.alignments?.[url];
     const reference = analysis?.referenceUrl;
-    const referenceSelection = recordingReferences[url];
+    const referenceSelection = pieceReference;
     const correctPitch = Boolean(analysis?.pitchAvailable && pitchPreferences[url] && recordingVersion(url) === "warp");
     const anchors = localAdjustment && analysis?.available.warp
       ? (analysis.anchors ?? []).map((point) => correctPitch
@@ -3353,7 +3403,7 @@
         void editWarp(changes, hints).then(async (response) => {
           const alignment: RecordingAlignment = await response.json();
           localStorage.removeItem(draftKey);
-          if (selected !== activeScore || recordingAssignments[url] !== selection || recordingReferences[url] !== referenceSelection) return;
+          if (selected !== activeScore || recordingAssignments[url] !== selection || pieceReference !== referenceSelection) return;
           timingGeneration++;
           sharedTiming = { ...sharedTiming, alignments: { ...sharedTiming.alignments, [url]: alignment } };
           pendingSharedTiming = null;
@@ -4232,6 +4282,15 @@
           <input type="number" min="-250" max="250" step="5" value={teachMeAdvance}
             on:change={(event) => setTeachMeTiming(event.currentTarget.valueAsNumber)} />
         </label>
+        <label class="piece-reference">Alignment reference
+          <select value={pieceReference} on:change={(event) => selectPieceReference(event.currentTarget.value)}>
+            <option value="">Score</option>
+            {#each managedRecordings as reference (reference.url)}
+              <option value={reference.url}>{reference.name}</option>
+            {/each}
+          </select>
+        </label>
+        <p class="muted">The piece reference guides full-choir recordings. Individual voice recordings use the score.</p>
         <div class="score-recordings">
           {#each managedRecordings as recording (recording.url)}
             {@const parts = recordingParts(recording.url, tracks, recordingAssignments, selected, uploads, midiVoiceAssignments, voiceGroups)}
@@ -4241,7 +4300,6 @@
             {@const manual = manualRecordingOffset(recording.url, audioOffsets, sharedTiming)}
             {@const version = recordingVersion(recording.url, recordingVersions, sharedTiming, audioOffsets)}
             {@const pitchEnabled = version === "warp" && analysis?.pitchAvailable && Boolean(pitchPreferences[recording.url])}
-            {@const referenceOptions = managedRecordings.filter((candidate) => candidate.url !== recording.url)}
             <section class="score-recording" aria-label={recording.name}>
               <h4>{recording.name}</h4>
               <audio controls preload="none" src={playbackRecordingUrl(recording.url, recordingVersions, sharedTiming, audioOffsets, pitchPreferences)} aria-label={"Preview " + recording.name}
@@ -4306,17 +4364,6 @@
                   </button>
                 {/if}
               </div>
-              {#if referenceOptions.length}
-                <label>Alignment reference
-                  <select value={recordingReferences[recording.url] ?? ""}
-                    on:change={(event) => selectRecordingReference(recording.url, event.currentTarget.value)}>
-                    <option value="">Score</option>
-                    {#each referenceOptions as reference (reference.url)}
-                      <option value={reference.url}>{reference.name}</option>
-                    {/each}
-                  </select>
-                </label>
-              {/if}
               {#if usable && !parts.length}<p class="muted">Add this recording with + in the mixer, or assign it to a voice here.</p>{/if}
               {#if analysis}
                 <p class="muted">
@@ -4330,6 +4377,30 @@
             </section>
           {/each}
         </div>
+      {/if}
+    {/if}
+  </dialog>
+
+  <dialog use:dismissOnBackdrop class="score-audio-dialog" bind:this={sliceReferenceDialog} aria-labelledby="slice-reference-title">
+    <div class="toolbar score-audio-heading">
+      <h2 id="slice-reference-title">Recording alignment reference</h2>
+      <button type="button" on:click={() => sliceReferenceDialog.close()}>Done</button>
+    </div>
+    {#if referenceStrip}
+      <label class="piece-reference">Alignment reference
+        <select value={referenceStrip.reference ?? "piece"} on:change={(event) => {
+          const value = event.currentTarget.value;
+          if (referenceStrip) changeMixerRecording(referenceStrip.id, { reference: value === "piece" ? undefined : value });
+        }}>
+          <option value="piece">Follow piece setting</option>
+          <option value="">Score</option>
+          {#each managedRecordings.filter(({ url }) => url !== referenceStrip?.url) as reference (reference.url)}
+            <option value={reference.url}>{reference.name}</option>
+          {/each}
+        </select>
+      </label>
+      {#if referenceStrip.reference !== undefined && mixerRecordingTiming(referenceStrip, sharedTiming) === sharedTiming}
+        <p role="status">Preparing alignment…</p>
       {/if}
     {/if}
   </dialog>
@@ -4774,6 +4845,9 @@
                 <div class="voice-strip added-recording-strip" role="group" aria-label={name}>
                   <div class="added-recording-heading">
                     <strong>Recording {index + 1}</strong>
+                    <button class="slice-reference-button" type="button" disabled={!strip.url}
+                      aria-label={"Alignment reference for " + name} title="Alignment reference"
+                      on:click={() => { referenceStripId = strip.id; sliceReferenceDialog.showModal(); }}>Ref</button>
                     <button type="button" aria-label={"Remove " + name} data-remove-recording title="Remove recording" on:click={() => removeMixerRecording(strip.id)}>×</button>
                   </div>
                   <div class="voice-volume" role="group" aria-label={name + " volume control"}
@@ -4791,10 +4865,12 @@
                     <select id={strip.id} value={strip.url} title={transpose !== 0 ? "Added recordings are silent while the score is transposed" : ""}
                       on:change={(event) => changeMixerRecording(strip.id, { url: event.currentTarget.value })}>
                       <option value="">Choose audio…</option>
-                      {#if strip.url && !usableRecordings.has(strip.url)}<option value={strip.url}>Recording unavailable</option>{/if}
+                      {#if strip.url && !mixerRecordingOptions.some(({ url }) => url === strip.url)}<option value={strip.url}>Recording unavailable</option>{/if}
                       {#each mixerRecordingOptions as option (option.url)}
+                        {@const timing = option.url === strip.url ? mixerRecordingTiming(strip, sharedTiming) : sharedTiming}
+                        {@const version = recordingVersion(option.url, recordingVersions, timing, audioOffsets)}
                         <option value={option.url} disabled={mixerRecordings.some((other) => other.id !== strip.id && other.url === option.url)}>
-                          {option.name}{recordingVersion(option.url, recordingVersions, sharedTiming, audioOffsets) === "warp" ? " (time warped)" : recordingVersion(option.url, recordingVersions, sharedTiming, audioOffsets) === "speed" ? " (speed corrected)" : ""}
+                          {option.name}{version === "warp" ? " (time warped)" : version === "speed" ? " (speed corrected)" : ""}
                         </option>
                       {/each}
                     </select>

@@ -297,9 +297,10 @@ a.midi-download { display: inline-flex; align-items: center; text-decoration: no
 .output-strip { grid-template-rows: 2rem auto 1fr; }
 .add-recording-strip { flex: 0 0 2.25rem; padding-inline: 0; font-size: 1.15rem; }
 .added-recording-strip { grid-template-columns: minmax(0, 1fr); }
-.added-recording-heading { display: grid; grid-template-columns: minmax(0, 1fr) 1.6rem; align-items: center; gap: .15rem; }
+.added-recording-heading { display: grid; grid-template-columns: minmax(0, 1fr) 1.75rem 1.6rem; align-items: center; gap: .15rem; }
 .added-recording-heading strong { font-size: .73rem; }
 .added-recording-heading button { min-width: 0; width: 100%; padding: .05rem 0; line-height: 1.2; }
+.added-recording-heading .slice-reference-button { font-size: .7rem; }
 .metronome-strip strong { font-size: .875rem; }
 .output-leveling { align-self: end; padding: .2rem .25rem; font-size: .73rem; line-height: 1.15; }
 .voice-strip strong {
@@ -640,6 +641,8 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .score-recording-voices label { display: flex; align-items: center; gap: .35rem; min-height: 2.25rem; }
 .score-recording .muted { margin: 0; }
 .score-audio-advance input, .score-recording input[type="number"] { width: 6rem; }
+.piece-reference { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; margin-block: .6rem; }
+.piece-reference select { min-inline-size: 0; max-inline-size: 100%; }
 
 .keyboard-hint { display: none; }
 @media (hover: hover) and (pointer: fine) {

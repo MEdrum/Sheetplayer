@@ -1660,6 +1660,58 @@ test("preselects all voices for an inferred tutti recording", async ({ page }) =
     .toEqual({ "/api/scores/warmup/audio/alto": [0] });
 });
 
+test("uses a piece-wide reference and allows an added mixer slice to override it", async ({ page }) => {
+  test.setTimeout(100_000);
+  const take = "/api/scores/warmup/audio/take", guide = "/api/scores/warmup/audio/guide";
+  const alternate = "/api/scores/warmup/audio/alternate", alto = "/api/scores/warmup/audio/alto";
+  const audioOptions = [{ name: "Choir take.wav", url: take }, { name: "Choir reference.wav", url: guide },
+    { name: "Alternate recording.wav", url: alternate }, { name: "Alto.wav", url: alto }];
+  await catalog(page);
+  await page.route("**/api/catalog", (route) => route.fulfill({ json: { scores: [{
+    id: "warmup", name: "Evening Warmup.musicxml", path: "Evening Warmup.musicxml", ready: true, format: "musicxml", audioOptions
+  }] } }));
+  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/scores/warmup/audio/*", (route) =>
+    route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
+  let pieceTargets: string[][] = [], sliceTargets: string[][] = [];
+  const fit = (referenceUrl?: string, warp = false) => ({ offsetMs: 0, gain: 1,
+    fits: { original: .3, speed: null, warp: warp ? .8 : null }, available: { speed: false, warp },
+    preferred: warp ? "warp" : "original", revision: warp ? "slice-warp" : "base", referenceUrl });
+  await page.route("**/api/scores/warmup/timing*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    pieceTargets = query.getAll("reference").map((value) => JSON.parse(value));
+    sliceTargets = query.getAll("sliceReference").map((value) => JSON.parse(value));
+    const references = Object.fromEntries(pieceTargets);
+    return route.fulfill({ json: { scoreAdvance: 0, recordings: {},
+      alignments: Object.fromEntries(audioOptions.map(({ url }) => [url,
+        url === guide ? { ...fit(), offsetMs: null } : fit(references[url])])),
+      sliceAlignments: Object.fromEntries(sliceTargets.map(([slice, recording, reference]) =>
+        [slice, { recording, alignment: fit(reference, true) }])) } });
+  });
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 55000 });
+  await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  const audio = page.getByRole("dialog", { name: "Score audio" });
+  await audio.getByRole("combobox", { name: "Alignment reference", exact: true }).selectOption(guide);
+  await expect.poll(() => pieceTargets).toEqual([[take, guide], [alternate, guide]]);
+  await audio.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
+  await page.getByRole("button", { name: "Add recording to mixer" }).click();
+  const strip = page.getByRole("group", { name: "Added recording 1", exact: true });
+  await expect(strip.getByRole("combobox").getByRole("option", { name: "Choir reference.wav" })).toBeAttached();
+  await strip.getByRole("combobox").selectOption(take);
+  await strip.getByRole("button", { name: "Alignment reference for Added recording 1" }).press("Enter");
+  const slice = page.getByRole("dialog", { name: "Recording alignment reference" });
+  await expect(slice.getByRole("combobox")).toHaveValue("piece");
+  await slice.getByRole("combobox").selectOption(alternate);
+  await expect.poll(() => sliceTargets.map(([, recording, reference]) => [recording, reference])).toEqual([[take, alternate]]);
+  await slice.getByRole("button", { name: "Done" }).click();
+  await expect(strip.getByRole("combobox").getByRole("option", { name: "Choir take.wav (time warped)" })).toBeAttached();
+  await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  await expect(audio.getByRole("combobox", { name: "Alignment reference", exact: true })).toHaveValue(guide);
+  await expect(audio.getByRole("region", { name: "Choir take.wav" }).locator("audio")).toHaveAttribute("src", take);
+});
+
 test("adds independently controlled tutti and voice recordings alongside the score", async ({ page }) => {
   const tutti = "/api/scores/warmup/audio/tutti", alto = "/api/scores/warmup/audio/alto";
   await catalog(page);

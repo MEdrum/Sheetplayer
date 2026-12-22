@@ -75,6 +75,7 @@ export interface SharedScoreTiming {
   scoreAdvance: number | null;
   recordings: Record<string, number>;
   alignments?: Record<string, RecordingAlignment>;
+  sliceAlignments?: Record<string, { recording: string; alignment: RecordingAlignment }>;
 }
 
 export function emptyScoreTiming(): SharedScoreTiming {
