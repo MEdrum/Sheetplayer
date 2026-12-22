@@ -1979,7 +1979,7 @@ test("uses cached automatic renditions and restores the detected offset after cl
   expect(await page.evaluate(() => localStorage.getItem("sheetplayer-mixer-recordings:warmup"))).toBe("[]");
 });
 
-test("records and replays beat taps over the warp and deletes a run", async ({ page }) => {
+test("records beat taps over the original, replays over the warp and deletes a run", async ({ page }) => {
   test.setTimeout(60_000);
   const alto = "/api/scores/warmup/audio/alto";
   await catalog(page, false, "Alto.wav");
@@ -1987,21 +1987,24 @@ test("records and replays beat taps over the warp and deletes a run", async ({ p
   await page.route("**/api/scores/warmup/timing*", (route) => route.fulfill({ json: { scoreAdvance: 0, recordings: {}, alignments: {
     [alto]: { offsetMs: 0, gain: 1, fits: { original: .4, speed: null, warp: .7 }, revision: "initial",
       available: { speed: false, warp: true }, preferred: "warp",
-      anchors: [{ index: 1, score: 2, recording: 2.4, automatic: 2.4, fit: .23, min: 2, max: 3, affectedFrom: 0, affectedTo: 4 }] }
+      automaticMap: [{ score: 0, recording: 1.4 }, { score: 6, recording: 7.4 }],
+      anchors: [{ index: 1, score: 2, recording: 3.4, automatic: 3.4, fit: .23, min: 2, max: 4, affectedFrom: 0, affectedTo: 4 }] }
   } } }));
-  await page.route("**/api/scores/warmup/audio/alto*", (route) => route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
+  await page.route("**/api/scores/warmup/audio/alto*", (route) => {
+    const preview = new URL(route.request().url()).searchParams.get("preview");
+    const [start, duration] = preview?.split(",").map(Number) ?? [0, 8];
+    return route.fulfill({ contentType: "audio/wav", body: toneWave(duration),
+      headers: { "x-sheetplayer-preview-start": String(start) } });
+  });
   await page.goto("/?score=warmup");
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 35000 });
   await page.getByRole("button", { name: "Score audio", exact: true }).click();
   await page.getByRole("button", { name: "Adjust local timing" }).click();
   const editor = page.getByRole("dialog", { name: "Adjust local timing" });
   await editor.getByRole("button", { name: "Beat taps", exact: true }).click();
-  await editor.getByRole("button", { name: "Calibrate taps", exact: true }).click();
-  await expect(editor.getByRole("button", { name: "Tap beat" })).toBeEnabled();
-  await editor.getByRole("button", { name: "Cancel calibration" }).click();
   const tapStart = page.waitForRequest((request) => {
     const query = new URL(request.url()).searchParams;
-    return query.get("preview") === "2,4" && query.get("processed") === "warp";
+    return query.get("preview") === "3,5" && !query.has("processed");
   });
   await editor.getByRole("button", { name: "Record tap run" }).click();
   await tapStart;
@@ -2015,7 +2018,12 @@ test("records and replays beat taps over the warp and deletes a run", async ({ p
   await expect(editor.getByRole("combobox", { name: "Tap run", exact: true })).toHaveValue("0");
   await expect(editor.getByRole("button", { name: "Use tap runs" })).toBeEnabled();
   await expect(editor.locator(".waveforms .tap-line")).toHaveCount(1);
+  const replay = page.waitForRequest((request) => {
+    const query = new URL(request.url()).searchParams;
+    return query.has("preview") && query.get("processed") === "warp";
+  });
   await editor.getByRole("button", { name: "Play taps over recording" }).click();
+  await replay;
   await editor.getByRole("button", { name: "Stop replay" }).click();
   await editor.getByRole("button", { name: "Delete run" }).click();
   await expect(editor.getByRole("button", { name: "Use tap runs" })).toBeDisabled();

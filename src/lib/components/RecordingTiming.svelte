@@ -8,6 +8,7 @@
 
   export let name: string;
   export let url: string;
+  export let originalUrl: string;
   export let sections: string[];
   export let sectionAt: (index: number) => { start: number; length: number; beats: { time: number; accent: boolean }[] };
   export let scoreAdvance: number;
@@ -78,7 +79,7 @@
   let resumeAt: number | undefined;
   let continuousOutput: GainNode | undefined;
   const continuousSources = new Set<AudioBufferSourceNode>();
-  type ListeningChunk = { start: number; length: number; reference: AudioBuffer; recording: AudioBuffer; recordingStart: number };
+  type ListeningChunk = { start: number; length: number; reference?: AudioBuffer; recording: AudioBuffer; recordingStart: number };
 
   let controller: AbortController;
 
@@ -89,7 +90,9 @@
   $: shownTaps = !tapPanel ? [] : tapping ? captured : review ? replayTimes(review) : [];
   $: selectedBeat = local?.beats[section];
   $: maxMeasure = local?.beats.reduce((maximum, point) => Math.max(maximum, point.measure), 1) ?? 1;
-  $: displayedTime = continuous || playing || tapping ? Math.min(start + position, local?.duration ?? Infinity) : selectedBeat?.time ?? start;
+  $: displayedTime = continuous || playing || tapping
+    ? Math.max(0, Math.min(tapping && local?.renderedMap ? scoreTimeAt(local.renderedMap, start + position) : start + position,
+        local?.duration ?? Infinity)) : selectedBeat?.time ?? start;
   $: certainty = local ? local.confidence.reduce<WarpAnchor | undefined>((best, point) =>
     !best || Math.abs(point.score - displayedTime) < Math.abs(best.score - displayedTime) ? point : best, undefined)?.fit : null;
   $: corrected = local?.marks.filter(({ key }) => Boolean(drafts[key])) ?? [];
@@ -420,14 +423,15 @@
     if (index >= 0) goToBeat(index);
   }
 
-  async function fetchListeningChunk(from: number, signal: AbortSignal, through = from + 16): Promise<ListeningChunk | undefined> {
-    if (!local || from >= local.duration - .001) return;
-    const end = Math.min(local.duration, through);
-    const clip = new URL(url, window.location.href);
+  async function fetchListeningChunk(from: number, signal: AbortSignal, through: number, original: boolean): Promise<ListeningChunk | undefined> {
+    if (!local) return;
+    const end = Math.min(original ? tapEnd : local.duration, through);
+    if (from >= end - .001) return;
+    const clip = new URL(original ? originalUrl : url, window.location.href);
     const first = Math.floor(from);
     clip.searchParams.set("preview", first + "," + Math.ceil(end - first));
     if (new Audio().canPlayType('audio/ogg; codecs="opus"')) clip.searchParams.set("codec", "opus");
-    const reference = renderReference(from, end, signal);
+    const reference = original ? undefined : renderReference(from, end, signal);
     const recording = (async () => {
       const response = await fetch(clip, { signal });
       if (!response.ok) throw new Error("Could not load this part of the recording.");
@@ -435,7 +439,9 @@
         start: Number(response.headers.get("x-sheetplayer-preview-start") ?? 0) };
     })();
     const [guide, take] = await Promise.all([reference, recording]);
-    return { start: from, length: end - from, reference: guide, recording: take.buffer, recordingStart: take.start };
+    const length = original ? Math.min(end, take.start + take.buffer.duration) - from : end - from;
+    if (length <= .001) return;
+    return { start: from, length, reference: guide, recording: take.buffer, recordingStart: take.start };
   }
 
   function scheduleChunk(chunk: ListeningChunk, when: number, tapRun: boolean, replay?: TapReplay) {
@@ -468,15 +474,15 @@
       }
       return;
     }
-    playBuffer(chunk.reference, .45);
+    if (chunk.reference) playBuffer(chunk.reference, .45);
     for (const { time, accent } of local.beatsIn(chunk.start, chunk.start + chunk.length)) {
       scheduleClick(audio, clickSamples("wood", accent, audio.sampleRate), .55, when + time - chunk.start, continuousOutput);
     }
   }
 
   async function playThroughChunk(from: number, signal: AbortSignal, tapRun = false, replay?: TapReplay) {
-    const fetchNext = (position: number) => replay && position >= replay.end - .001
-      ? Promise.resolve(undefined) : fetchListeningChunk(position, signal, Math.min(position + 16, replay?.end ?? Infinity));
+    const fetchNext = (position: number) =>
+      fetchListeningChunk(position, signal, Math.min(position + 16, replay?.end ?? Infinity), tapRun);
     if (!tapRun) resumeAt = from;
     const fail = (error: unknown) => {
       if (signal.aborted) return;
@@ -486,13 +492,14 @@
     };
     const activate = (chunk: ListeningChunk, when: number) => {
       ({ start, length, reference, recording, recordingStart } = chunk);
-      beats = local!.beatsIn(start, start + length);
+      beats = tapRun ? [] : local!.beatsIn(start, start + length);
       playing = true;
       const boundary = when + length;
       const end = start + length;
       let next: { chunk: ListeningChunk; when: number } | undefined;
       let finished = false;
-      void fetchNext(end).then((upcoming) => {
+      const exhausted = tapRun && end < Math.min(start + 16, tapEnd) - .001;
+      void (exhausted ? Promise.resolve(undefined) : fetchNext(end)).then((upcoming) => {
         if (signal.aborted) return;
         if (!upcoming) {
           finished = true;
@@ -537,8 +544,12 @@
       continuousOutput.connect(audio.destination);
       let when = audio.currentTime + .035;
       if (tapRun && local) {
-        const [first, second] = local.beatsIn(from, local.duration);
-        const { clicks, recordingDelay } = tapRunCountIn(from, first?.time, second?.time);
+        const map = local.renderedMap;
+        const scoreFrom = map ? scoreTimeAt(map, from) : from;
+        const [first, second] = local.beatsIn(scoreFrom - .001, local.duration);
+        const { clicks, recordingDelay } = tapRunCountIn(from,
+          first && map ? sourceTimeAt(map, first.time) : first?.time,
+          second && map ? sourceTimeAt(map, second.time) : second?.time);
         tapStarted = when + recordingDelay;
         tapCountOutput = audio.createGain();
         tapCountOutput.connect(audio.destination);
@@ -593,8 +604,10 @@
     captured = [];
     tapSummary = "";
     tapRanges = [];
-    tapFrom = selectedBeat?.time ?? start;
-    tapEnd = local.duration;
+    const map = local.renderedMap;
+    const selectedTime = selectedBeat?.time ?? start;
+    tapFrom = Math.max(0, map ? sourceTimeAt(map, selectedTime) : selectedTime);
+    tapEnd = map ? sourceTimeAt(map, local.duration) : local.duration;
     audio ??= new AudioContext();
     try {
       await audio.resume();
@@ -674,19 +687,21 @@
     tapCountingIn = false;
     tapCountOutput?.disconnect();
     tapCountOutput = undefined;
-    const last = Math.min(tapEnd, tapScoreTime(tapRanges, audio.currentTime, true) ?? tapFrom);
+    const last = Math.min(tapEnd, tapScoreTime(tapRanges, audio?.currentTime ?? 0, true) ?? tapFrom);
     tapRanges = [];
     stop();
     if (captured.length) {
-      const expected = local.beats.filter(({ time }) => time >= tapFrom && time < last)
-        .map(({ time, measure, beat, anchor }) => ({ time, key: anchor.index, label: measure + "." + beat }));
       const rendered = local.renderedMap, automatic = local.automaticMap;
+      const from = rendered ? scoreTimeAt(rendered, tapFrom) : tapFrom;
+      const until = rendered ? scoreTimeAt(rendered, last) : last;
+      const expected = local.beats.filter(({ time }) => time >= from - .001 && time < until)
+        .map(({ time, measure, beat, anchor }) => ({ time, key: anchor.index, label: measure + "." + beat }));
       const adjusted = captured.map((time) => time - (calibration?.bias ?? 0) / 1000);
-      const baselineTaps = rendered && automatic
-        ? adjusted.map((time) => scoreTimeAt(automatic, sourceTimeAt(rendered, time))) : adjusted;
-      const sourceTaps = rendered ? captured.map((time) => sourceTimeAt(rendered, time)) : undefined;
-      runs = [...runs, { beats: expected, taps: captured, baselineTaps, sourceTaps, from: tapFrom, until: last,
-        matches: alignBeatTaps(expected, adjusted), added: {}, reviewed: true, tolerance: calibration?.tolerance }];
+      const baselineTaps = automatic ? adjusted.map((time) => scoreTimeAt(automatic, time)) : adjusted;
+      const matchingTaps = rendered ? adjusted.map((time) => scoreTimeAt(rendered, time)) : adjusted;
+      const taps = rendered ? captured.map((time) => scoreTimeAt(rendered, time)) : captured;
+      runs = [...runs, { beats: expected, taps, baselineTaps, sourceTaps: captured, from, until,
+        matches: alignBeatTaps(expected, matchingTaps), added: {}, reviewed: true, tolerance: calibration?.tolerance }];
       activeRun = runs.length - 1;
       storeTapRuns();
     }
@@ -902,7 +917,7 @@
     <button type="button" disabled={tapping || continuous || calibrating} aria-pressed={tapPanel} on:click={() => { tapPanel = !tapPanel; }}>Beat taps</button>
     {#if tapPanel}
       <section class="tap-review" aria-label="Beat tap runs">
-        <p class="muted">Tap along from the selected beat to the end of the piece, or press Finish run to stop early. If a passage needs work, record another run there. Calibrate to the metronome to account for consistent early or late taps.</p>
+        <p class="muted">Tap along to the original recording from the selected beat to the end of the piece, or press Finish run to stop early. If a passage needs work, record another run there. Calibrate to the metronome to account for consistent early or late taps.</p>
         <div class="toolbar">
           {#if tapping || calibrating}
             <button type="button" class="primary" disabled={calibrating ? !calibrationBeats.length : !Number.isFinite(tapStarted)} bind:this={tapButton}

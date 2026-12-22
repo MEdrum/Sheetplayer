@@ -127,7 +127,7 @@
   }
 
   let timingPreview: {
-    url: string; name: string; initialOffset: number; sections: string[]; local?: LocalTimingPreview;
+    url: string; originalUrl: string; name: string; initialOffset: number; sections: string[]; local?: LocalTimingPreview;
     sectionAt: (index: number) => { start: number; length: number; beats: { time: number; accent: boolean }[] };
     renderReference: (start: number, end: number, signal: AbortSignal) => Promise<AudioBuffer>;
   } | null = null;
@@ -3328,6 +3328,7 @@
     } : undefined;
     timingPreview = {
       url: local ? playbackRecordingUrl(url, { [url]: "warp" }) : url,
+      originalUrl: url,
       name, initialOffset: local ? 0 : knownRecordingOffset(url) ?? 0, sectionAt, local,
       sections: bars.map(({ masterBar }) => "Measure " + (masterBar.index + 1)),
       async renderReference(start, end, signal) {
