@@ -1633,6 +1633,26 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   await expect(choice.getByRole("option", { name: "Live.wav (shared)" })).toHaveCount(0);
 });
 
+test("preselects all voices for an inferred tutti recording", async ({ page }) => {
+  test.setTimeout(60_000);
+  const name = "Aufnahmen/Choir rehearsal.wav";
+  await catalog(page, false, name);
+  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/scores/warmup/timing*", (route) => route.fulfill({ json: {
+    scoreAdvance: null, recordings: { "/api/scores/warmup/audio/alto": 0 }
+  } }));
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 35000 });
+  await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  const voices = page.getByRole("region", { name }).getByRole("group", { name: "Voices" });
+  await expect(voices.getByRole("button", { pressed: true })).toHaveCount(2);
+  await voices.getByRole("button", { name: "Alt", exact: true }).click();
+  await expect(voices.getByRole("button", { name: "Alt", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(voices.getByRole("button", { name: "Sopran", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("sheetplayer-recording-assignments:warmup") ?? "{}")))
+    .toEqual({ "/api/scores/warmup/audio/alto": [0] });
+});
+
 test("adds independently controlled tutti and voice recordings alongside the score", async ({ page }) => {
   const tutti = "/api/scores/warmup/audio/tutti", alto = "/api/scores/warmup/audio/alto";
   await catalog(page);

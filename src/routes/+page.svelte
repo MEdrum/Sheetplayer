@@ -24,7 +24,7 @@
   import { shortcutGroups, shortcuts, shortcutFor, shortcutFromEvent, shortcutLabel, type Command, type ShortcutOverrides } from "$lib/client/button-shortcuts";
   import Icon from "$lib/components/Icon.svelte";
   import ShortcutBadge from "$lib/components/ShortcutBadge.svelte";
-  import { recordingMatchesVoice } from "$lib/client/recording-voices";
+  import { recordingHasVoiceName, recordingMatchesVoice } from "$lib/client/recording-voices";
   import { cleanMidiLyric } from "$lib/client/midi-lyrics";
   import RecordingTiming from "$lib/components/RecordingTiming.svelte";
   import ChoirConcerts from "$lib/components/ChoirConcerts.svelte";
@@ -2815,13 +2815,11 @@
     const vocalTracks = tuttiReference();
     if (!vocalTracks.length) return;
     let best: { url: string; fit: number } | undefined;
-    for (const { name, url, part } of scoreRecordings()) {
+    for (const { name, url } of scoreRecordings()) {
       if (/teach[\s_.-]*me/i.test(name) || !canUseRecording(url)) continue;
       const parts = recordingParts(url);
       const fullChoir = vocalTracks.every((index) => parts.includes(index));
-      const unnamedVoices = !parts.length && part === undefined &&
-        !voiceGroups.some(({ id }) => recordingMatchesVoice(name, id, voiceGroups));
-      if (!fullChoir && !unnamedVoices) continue;
+      if (!fullChoir) continue;
       const alignment = sharedTiming.alignments?.[url];
       const fit = alignment?.fits[recordingVersion(url)];
       if (fit == null || fit <= .4 || (best && fit <= best.fit)) continue;
@@ -3118,9 +3116,15 @@
     void loadSharedTiming();
   }
 
-  function recordingParts(url: string, all = tracks, overrides = recordingAssignments, score = selected, personal = uploads, assignments = midiVoiceAssignments) {
-    return overrides[url] ?? all.filter((track) => recordingOptions(track, score, personal, assignments, {}).some((option) => option.url === url))
+  function recordingParts(url: string, all = tracks, overrides = recordingAssignments, score = selected, personal = uploads,
+      assignments = midiVoiceAssignments, groups = voiceGroups) {
+    if (Object.hasOwn(overrides, url)) return overrides[url];
+    const matched = all.filter((track) => recordingOptions(track, score, personal, assignments, {}).some((option) => option.url === url))
       .map(({ index }) => index);
+    if (matched.length) return matched;
+    const recording = scoreRecordings(score, personal).find((option) => option.url === url);
+    return recording && recording.part === undefined && !recordingHasVoiceName(recording.name, groups)
+      ? tuttiReference(all) : matched;
   }
 
   function assignRecording(url: string, track: model.Track, enabled: boolean) {
@@ -3349,8 +3353,8 @@
     }
   }
 
-  function tuttiReference() {
-    return tracks.filter((track) => !track.isPercussion && track.playbackInfo.primaryChannel !== 9).map(({ index }) => index);
+  function tuttiReference(all = tracks) {
+    return all.filter((track) => !track.isPercussion && track.playbackInfo.primaryChannel !== 9).map(({ index }) => index);
   }
 
   function recordingReference(url: string) {
@@ -4195,7 +4199,7 @@
         </label>
         <div class="score-recordings">
           {#each managedRecordings as recording (recording.url)}
-            {@const parts = recordingParts(recording.url, tracks, recordingAssignments, selected, uploads, midiVoiceAssignments)}
+            {@const parts = recordingParts(recording.url, tracks, recordingAssignments, selected, uploads, midiVoiceAssignments, voiceGroups)}
             {@const recordingOffset = knownRecordingOffset(recording.url, audioOffsets, sharedTiming, teachMeAdvance)}
             {@const usable = usableRecordings.has(recording.url)}
             {@const analysis = sharedTiming.alignments?.[recording.url]}
