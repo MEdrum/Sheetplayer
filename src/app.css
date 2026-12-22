@@ -115,6 +115,7 @@ input[type="color"] { width: 2.5rem; height: 2.4rem; cursor: pointer; }
   background: var(--surface);
 }
 .topbar .brand { color: inherit; text-decoration: none; font-family: Georgia, serif; font-weight: 600; font-size: 1.65rem; letter-spacing: -.045em; }
+.brand-revision { margin-inline-start: .25em; font-size: .55em; letter-spacing: normal; line-height: 0; }
 .preferences {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));

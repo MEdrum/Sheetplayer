@@ -315,7 +315,7 @@
 
 <main>
   <header>
-    <a href="/">Sheetplayer</a>
+    <a href="/">Sheetplayer{#if session?.authenticated}<sup class="brand-revision" aria-label={"Revision " + __SHEETPLAYER_REVISION__}>{__SHEETPLAYER_REVISION__}</sup>{/if}</a>
     <h1>Choir access</h1>
     {#if session?.authenticated && session.passwordRequired}<button type="button" disabled={busy} onclick={logout}>Sign out</button>{/if}
   </header>

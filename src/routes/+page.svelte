@@ -4113,7 +4113,7 @@
 <div class="app" class:score-view={selected} class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
   <div class="app-header">
     <header class="topbar">
-      <a class="brand" href="/">Sheetplayer</a>
+      <a class="brand" href="/">Sheetplayer{#if data.canAdmin}<sup class="brand-revision" aria-label={"Revision " + __SHEETPLAYER_REVISION__}>{__SHEETPLAYER_REVISION__}</sup>{/if}</a>
       <nav aria-label="Player menu">
         {#if selected}<button class="icon-button" type="button" aria-label="Home" title="Home" on:click={() => goto("/")}><Icon name="home" /><ShortcutBadge binding={shortcutFor("home", overrides)} /></button>{/if}
         <button class="shortcut-toggle" type="button" aria-expanded={shortcutsOpen} on:click={toggleShortcutSettings}>Keyboard shortcuts <ShortcutBadge binding={shortcutFor("help", overrides)} /></button>
