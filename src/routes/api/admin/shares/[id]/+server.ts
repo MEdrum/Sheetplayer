@@ -6,13 +6,20 @@ import { refreshCatalog } from "$lib/server/catalog-state";
 export const PATCH: RequestHandler = async ({ cookies, params, request, setHeaders }) => {
   setHeaders({ "cache-control": "private, no-store" });
   requireAdmin(cookies);
-  let body: { groupIds?: unknown };
+  let body: { groupIds?: unknown; name?: unknown };
   try {
     body = await request.json();
   } catch {
     return json({ message: "Invalid request body." }, { status: 400 });
   }
-  if (!Array.isArray(body.groupIds) || !body.groupIds.length || !body.groupIds.every((group) => typeof group === "string")) {
+  if (body && Object.hasOwn(body, "name")) {
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 80) return json({ message: "Share names must contain 1–80 characters." }, { status: 400 });
+    if (!accessStore().renameShare(params.id ?? "", name)) return json({ message: "Share not found." }, { status: 404 });
+    void refreshCatalog(true);
+    return json({ updated: true });
+  }
+  if (!Array.isArray(body?.groupIds) || !body.groupIds.length || !body.groupIds.every((group) => typeof group === "string")) {
     return json({ message: "Select one or more groups." }, { status: 400 });
   }
   try {

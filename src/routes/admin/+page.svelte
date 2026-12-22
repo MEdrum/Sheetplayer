@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import Icon from "$lib/components/Icon.svelte";
+  import { dismissOnBackdrop } from "$lib/client/dialog";
   import { builtInVoiceGroups, defaultVoiceGroupConfig, type VoiceGroupConfig, type VoiceGroupId } from "$lib/voice-groups";
 
   type Group = { id: string; name: string };
   type Share = { id: string; name: string; url: string; groups: Group[] };
   type Invitation = {
-    id: string; name: string; groups: Group[]; createdAt: number;
+    id: string; name: string; groups: Group[]; createdAt: number; accent: string; secondaryAccent: string;
     expiresAt: number | null; revokedAt: number | null; accessRevokedAt: number | null; uses: number; sessionDays: number | null;
   };
   type AdminStatus = { authenticated: boolean; linked: boolean; passwordRequired: boolean };
@@ -26,12 +28,20 @@
   let groups: Group[] = [];
   let shares: Share[] = [];
   let invitations: Invitation[] = [];
+  type Theme = { name: string; accent: string; secondaryAccent: string };
+  let themes: Theme[] = [];
+  let themeName = "";
   let voiceConfig: VoiceGroupConfig = structuredClone(defaultVoiceGroupConfig);
   let customVoiceLabel = "";
   let customVoiceAbbreviation = "";
   let selectedGroups: string[] = [];
   let selectedShareGroups: string[] = [];
-  let shareGroups: Record<string, string[]> = {};
+  let shareDialog: HTMLDialogElement;
+  let editingShare: Share | undefined;
+  let shareEditMode: "rename" | "access" = "rename";
+  let editedName = "";
+  let editedGroups: string[] = [];
+  let shareEditError = "";
   let shareName = "";
   let shareUrl = "";
   let accent = "#7554a4";
@@ -56,12 +66,13 @@
   async function refresh() {
     session = await api<AdminStatus>("/api/admin/session");
     if (session.authenticated) {
-      const [groupResult, invitationResult, shareResult, voiceResult, cacheResult] = await Promise.all([
+      const [groupResult, invitationResult, shareResult, voiceResult, cacheResult, themeResult] = await Promise.all([
         api<{ groups: Group[] }>("/api/admin/groups"),
         api<{ invitations: Invitation[] }>("/api/admin/invitations"),
         api<{ shares: Share[] }>("/api/admin/shares"),
         api<{ config: VoiceGroupConfig }>("/api/admin/voice-groups"),
-        api<CacheStats>("/api/admin/cache")
+        api<CacheStats>("/api/admin/cache"),
+        api<{ themes: Theme[] }>("/api/admin/invitation-themes")
       ]);
       groups = groupResult.groups;
       invitations = invitationResult.invitations;
@@ -69,7 +80,7 @@
       voiceConfig = voiceResult.config;
       cacheStats = cacheResult;
       cacheLimit = cacheResult.sizeLimit === null ? undefined : cacheResult.sizeLimit / mebibyte;
-      shareGroups = Object.fromEntries(shares.map((share) => [share.id, share.groups.map((group) => group.id)]));
+      themes = themeResult.themes;
     }
   }
 
@@ -225,13 +236,67 @@
     }
   }
 
-  async function saveShareGroups(share: Share) {
+  function editShare(share: Share, mode: "rename" | "access") {
+    editingShare = share;
+    shareEditMode = mode;
+    editedName = share.name;
+    editedGroups = share.groups.map(({ id }) => id);
+    shareEditError = "";
+    shareDialog.showModal();
+  }
+
+  async function saveShareEdit(event: SubmitEvent) {
+    event.preventDefault();
+    if (!editingShare || busy) return;
+    busy = true;
     try {
-      await api(`/api/admin/shares/${encodeURIComponent(share.id)}`, "PATCH", { groupIds: shareGroups[share.id] });
+      await api(`/api/admin/shares/${encodeURIComponent(editingShare.id)}`, "PATCH",
+        shareEditMode === "rename" ? { name: editedName } : { groupIds: editedGroups });
+      shareDialog.close();
       await refresh();
     } catch (error) {
-      message = error instanceof Error ? error.message : "Could not update share groups.";
+      shareEditError = error instanceof Error ? error.message : "Could not update share.";
+    } finally {
+      busy = false;
     }
+  }
+
+  async function copyLink(link: string) {
+    try {
+      await navigator.clipboard.writeText(link);
+      message = "Link copied.";
+    } catch { window.prompt("Copy this link", link); }
+  }
+
+  async function copyInvitation(invitation: Invitation) {
+    const path = "/api/admin/invitations/" + encodeURIComponent(invitation.id);
+    try {
+      const response = await fetch(path);
+      if (response.status === 409) {
+        if (!confirm("This older link cannot be recovered. Replace it with a new link? The old URL will stop working.")) return;
+        const { url } = await api<{ url: string }>(path, "PATCH", { replaceLink: true });
+        await copyLink(url);
+      } else {
+        if (!response.ok) throw new Error("Could not retrieve the invitation link.");
+        await copyLink((await response.json()).url);
+      }
+    } catch (error) { message = error instanceof Error ? error.message : "Could not copy the invitation link."; }
+  }
+
+  function reactivateInvitation(invitation: Invitation) {
+    if (invitation.expiresAt !== null && invitation.expiresAt <= Date.now() &&
+        !confirm("Reactivate this expired link for seven days?")) return;
+    void manageAccess(async () => {
+      await api("/api/admin/invitations/" + encodeURIComponent(invitation.id), "PATCH", { reactivate: true });
+    });
+  }
+
+  function saveTheme() {
+    if (!themeName.trim()) return;
+    void manageAccess(async () => {
+      await api("/api/admin/invitation-themes", "POST", { name: themeName, accent, secondaryAccent });
+      themeName = "";
+    });
   }
 
   async function deleteShare(share: Share) {
@@ -355,12 +420,14 @@
         <p>Leave blank for unlimited storage. If a limit is set, PDFs are removed first, then recordings, then scores.</p>
         <button type="button" disabled={busy} onclick={() => manageAccess(async () => {})}>Refresh cache usage</button>
         {#if cacheStats.largest.length}
-          <h3>Largest cached files</h3>
-          <ol>
-            {#each cacheStats.largest as file}
-              <li>{file.name} · {file.kind} · {displaySize(file.size)}</li>
-            {/each}
-          </ol>
+          <details>
+            <summary>Largest cached files</summary>
+            <ol>
+              {#each cacheStats.largest as file}
+                <li>{file.name} · {file.kind} · {displaySize(file.size)}</li>
+              {/each}
+            </ol>
+          </details>
         {/if}
       </section>
     {/if}
@@ -433,36 +500,80 @@
       <form onsubmit={createShare}>
         <label>Share name <input bind:value={shareName} maxlength="80" required /></label>
         <label>Nextcloud or Google Drive share URL <input type="url" bind:value={shareUrl} required /></label>
-        <fieldset>
-          <legend>Choirs that can access this share</legend>
-          {#each groups as group (group.id)}
-            <button type="button" aria-pressed={selectedShareGroups.includes(group.id)} onclick={() => {
-              selectedShareGroups = selectedShareGroups.includes(group.id) ? selectedShareGroups.filter((id) => id !== group.id) : [...selectedShareGroups, group.id];
-            }}>{group.name}</button>
-          {/each}
-          {#if !groups.length}<p>Create a group first.</p>{/if}
-        </fieldset>
-        <button disabled={busy || !groups.length}>Add share</button>
+        <label>Choirs with access
+          <select value="" onchange={(event) => {
+            if (event.currentTarget.value) selectedShareGroups = [...selectedShareGroups, event.currentTarget.value];
+            event.currentTarget.value = "";
+          }}>
+            <option value="">{groups.length ? "Add a choir…" : "Create a group first"}</option>
+            {#each groups.filter(({ id }) => !selectedShareGroups.includes(id)) as group (group.id)}
+              <option value={group.id}>{group.name}</option>
+            {/each}
+          </select>
+        </label>
+        {#if selectedShareGroups.length}
+          <div class="group-tags">
+            {#each groups.filter(({ id }) => selectedShareGroups.includes(id)) as group (group.id)}
+              <button type="button" aria-label={"Remove " + group.name} onclick={() => selectedShareGroups = selectedShareGroups.filter((id) => id !== group.id)}>{group.name} ×</button>
+            {/each}
+          </div>
+        {/if}
+        <button disabled={busy || !selectedShareGroups.length}>Add share</button>
       </form>
       {#if shares.length}
-        <ul>
+        <ul class="share-cards" aria-label="Score shares">
           {#each shares as share (share.id)}
-            <li class="share-row">
-              <span><strong>{share.name}</strong><small>{share.groups.map((group) => group.name).join(", ") || "No groups assigned"}</small></span>
-              <div class="row share-actions">
-                <label class="sr-only" for={`share-groups-${share.id}`}>Groups for {share.name}</label>
-                <select id={`share-groups-${share.id}`} multiple size={Math.min(groups.length, 4)} bind:value={shareGroups[share.id]} aria-label={`Groups for ${share.name}`}>
-                  {#each groups as group (group.id)}<option value={group.id}>{group.name}</option>{/each}
-                </select>
-                <button type="button" disabled={!shareGroups[share.id]?.length} onclick={() => saveShareGroups(share)}>Save groups</button>
-                <button type="button" onclick={() => deleteShare(share)}>Remove</button>
+            <li class="share-card">
+              <div class="share-card-heading">
+                <strong title={share.name}>{share.name}</strong>
+                <button type="button" class="icon-action" aria-label={"Copy share URL for " + share.name} title="Copy share URL" onclick={() => copyLink(share.url)}><Icon name="copy" /></button>
               </div>
+              <small>{share.groups.map((group) => group.name).join(", ") || "No groups assigned"}</small>
+              <div class="card-actions">
+                <button type="button" onclick={() => editShare(share, "rename")}>Rename</button>
+                <button type="button" onclick={() => editShare(share, "access")}>Edit access</button>
+              </div>
+              <button type="button" class="danger" onclick={() => deleteShare(share)}>Remove</button>
             </li>
           {/each}
         </ul>
       {:else}<p>No group shares configured.</p>{/if}
       <small>To restrict a legacy <code>NEXTCLOUD_SHARE_URL</code> to choirs, add it here and assign it to groups.</small>
     </section>
+
+    <dialog bind:this={shareDialog} use:dismissOnBackdrop aria-labelledby="share-dialog-title">
+      {#if editingShare}
+        <h2 id="share-dialog-title">{shareEditMode === "rename" ? "Rename share" : "Edit access"}</h2>
+        <form onsubmit={saveShareEdit}>
+          {#if shareEditMode === "rename"}
+            <label>Share name <input bind:value={editedName} maxlength="80" required /></label>
+          {:else}
+            <p>{editingShare.name}</p>
+            <label>Add a choir
+              <select value="" onchange={(event) => {
+                if (event.currentTarget.value) editedGroups = [...editedGroups, event.currentTarget.value];
+                event.currentTarget.value = "";
+              }}>
+                <option value="">Select a choir…</option>
+                {#each groups.filter(({ id }) => !editedGroups.includes(id)) as group (group.id)}
+                  <option value={group.id}>{group.name}</option>
+                {/each}
+              </select>
+            </label>
+            <div class="group-tags">
+              {#each groups.filter(({ id }) => editedGroups.includes(id)) as group (group.id)}
+                <button type="button" aria-label={"Remove " + group.name} onclick={() => editedGroups = editedGroups.filter((id) => id !== group.id)}>{group.name} ×</button>
+              {/each}
+            </div>
+          {/if}
+          <div class="card-actions">
+            <button type="button" onclick={() => shareDialog.close()}>Cancel</button>
+            <button type="submit" disabled={busy || (shareEditMode === "access" && !editedGroups.length)}>Save</button>
+          </div>
+          {#if shareEditError}<p role="alert">{shareEditError}</p>{/if}
+        </form>
+      {/if}
+    </dialog>
 
     <section>
       <h2>Create invitation</h2>
@@ -477,9 +588,20 @@
           {/each}
           {#if !groups.length}<p>Create a group first.</p>{/if}
         </fieldset>
-        <div class="row">
+        <fieldset>
+          <legend>Invitation theme</legend>
+          {#each themes as theme (theme.name)}
+            <button class="theme-choice" type="button" aria-pressed={accent === theme.accent && secondaryAccent === theme.secondaryAccent}
+              onclick={() => { accent = theme.accent; secondaryAccent = theme.secondaryAccent; }}>
+              <span class="swatch" aria-hidden="true" style:--primary={theme.accent} style:--secondary-color={theme.secondaryAccent}></span>{theme.name}
+            </button>
+          {/each}
           <label>Primary color <input type="color" bind:value={accent} /></label>
           <label>Secondary color <input type="color" bind:value={secondaryAccent} /></label>
+          <label>Theme name <input bind:value={themeName} maxlength="80" /></label>
+          <button type="button" disabled={busy || !themeName.trim()} onclick={saveTheme}>Save theme</button>
+        </fieldset>
+        <div class="row">
           <label>Access duration in days <input type="number" min="1" max="3650" placeholder="Indefinite" bind:value={sessionDays} /></label>
           <label>Link expires
             <select bind:value={expiresIn}>
@@ -493,7 +615,7 @@
         <button disabled={busy || !groups.length}>Create reusable invite link</button>
       </form>
       {#if generatedUrl}
-        <p class="generated">Invitation link (copy and share once; it is not shown again): <a href={generatedUrl}>{generatedUrl}</a></p>
+        <p class="generated"><a href={generatedUrl}>{generatedUrl}</a> <button type="button" onclick={() => copyLink(generatedUrl)}>Copy invitation link</button></p>
       {/if}
     </section>
 
@@ -502,14 +624,23 @@
       {#if invitations.length}
         <ul>
           {#each invitations as invitation (invitation.id)}
-            <li>
-              <span><strong>{invitation.name}</strong><small>{invitation.groups.map((group) => group.name).join(", ")} · {expiryLabel(invitation)} · {invitation.uses} recorded {invitation.uses === 1 ? "use" : "uses"} · {invitation.sessionDays === null ? "Indefinite access" : invitation.sessionDays + " days per use"}</small></span>
-              {#if !invitation.revokedAt}
+            {@const inactive = invitation.revokedAt !== null || (invitation.expiresAt !== null && invitation.expiresAt <= Date.now())}
+            <li class="invitation-row">
+              <span class="swatch" title="Invitation theme" aria-hidden="true" style:--primary={invitation.accent} style:--secondary-color={invitation.secondaryAccent}></span>
+              <span class="invitation-info"><strong>{invitation.name}</strong><small>{invitation.groups.map((group) => group.name).join(", ")} · {expiryLabel(invitation)} · {invitation.uses} recorded {invitation.uses === 1 ? "use" : "uses"} · {invitation.sessionDays === null ? "Indefinite access" : invitation.sessionDays + " days per use"}</small></span>
+              {#if !inactive}
                 <label>Future access days <input type="number" min="1" max="3650" placeholder="Indefinite"
                   value={invitation.sessionDays ?? ""} onchange={(event) => changeInvitationDuration(invitation, event.currentTarget)} /></label>
-                <button type="button" onclick={() => revokeInvitation(invitation)}>Disable link</button>
               {/if}
-              {#if !invitation.accessRevokedAt}<button type="button" onclick={() => revokeInvitation(invitation, true)}>Revoke access</button>{/if}
+              <div class="card-actions">
+                <button type="button" class="icon-action" title="Copy invitation link" aria-label={"Copy invitation link for " + invitation.name} onclick={() => copyInvitation(invitation)}><Icon name="copy" /></button>
+                {#if inactive}
+                  <button type="button" class="icon-action" title="Reactivate link" aria-label={"Reactivate link for " + invitation.name} onclick={() => reactivateInvitation(invitation)}><Icon name="restore" /></button>
+                {:else}
+                  <button type="button" class="icon-action" title="Disable link" aria-label={"Disable link for " + invitation.name} onclick={() => revokeInvitation(invitation)}><Icon name="disable" /></button>
+                {/if}
+                {#if !invitation.accessRevokedAt}<button type="button" class="icon-action danger" title="Revoke access" aria-label={"Revoke access for " + invitation.name} onclick={() => revokeInvitation(invitation, true)}><Icon name="revoke" /></button>{/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -538,10 +669,28 @@
   button[aria-pressed="true"] { background: #62428f; border-color: #62428f; color: white; }
   button:disabled { opacity: .6; cursor: default; }
   fieldset { display: flex; flex-wrap: wrap; gap: .8rem 1.2rem; border: 1px solid #cbb99f; border-radius: .45rem; }
-  .share-row { align-items: flex-start; }
-  .share-actions { justify-content: flex-end; flex-wrap: wrap; }
-  .share-actions select { min-width: 10rem; }
-  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  summary { cursor: pointer; font-weight: 600; }
+  .share-cards { display: flex; gap: .75rem; min-width: 0; overflow-x: auto; padding: .15rem .15rem .65rem; }
+  .share-card { display: grid; flex: 0 0 min(20rem, 100%); box-sizing: border-box; height: 14rem; min-width: 0;
+    grid-template-rows: 2rem minmax(0, 1fr) auto auto; align-items: start; gap: .45rem; padding: .8rem;
+    border: 1px solid #cbb99f; border-radius: .55rem; background: #fffdf8; }
+  .share-card small { overflow: auto; }
+  .share-card-heading { display: flex; align-items: center; gap: .5rem; min-width: 0; justify-content: space-between; }
+  .share-card-heading strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-actions, .group-tags { display: flex; gap: .4rem; flex-wrap: wrap; }
+  .share-card > .danger { justify-self: start; }
+  .danger { background: #fff3f1; color: #962e2b; border-color: #bf7771; }
+  .icon-action { display: inline-grid; place-items: center; width: 2rem; min-height: 2rem; padding: .2rem; flex: none; }
+  .swatch { display: inline-block; flex: 0 0 auto; width: 1.65rem; height: 1.1rem; border-radius: .3rem;
+    border: 1px solid #69584d; background: linear-gradient(110deg, var(--primary) 55%, var(--secondary-color) 56%); }
+  .theme-choice { display: inline-flex; gap: .4rem; align-items: center; align-self: center; }
+  .invitation-row { justify-content: flex-start; flex-wrap: wrap; gap: .45rem .7rem; }
+  .invitation-info { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+  .invitation-row input[type="number"] { width: 8rem; }
+  dialog { width: min(25rem, calc(100vw - 2rem)); max-height: 85dvh; padding: 1rem; border: 1px solid #cbb99f;
+    border-radius: .75rem; background: #fff8eb; color: #36281e; }
+  dialog h2 { margin-bottom: .85rem; }
+  dialog::backdrop { background: #0008; }
   ul { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
   li { border-top: 1px solid #e5d8c5; padding-top: .5rem; }
   li span { display: grid; gap: .2rem; }

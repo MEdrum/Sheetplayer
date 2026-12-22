@@ -128,7 +128,7 @@ Recording uploads can be up to 256 MiB. The server streams them to temporary dis
 
 Linked browsers poll for changes while visible. Edits made while offline are queued in the current browser and retried on reconnect. Concurrent edits merge by field. The last accepted update wins when two devices change the same field. Appearance is local to each browser. **Clear data** removes the current browser from its profile and deletes the profile if no linked devices remain.
 
-Back up the settings database with SQLite’s backup command, or stop the app and back up the data volume. Older JSON settings are migrated on first write or pairing. The score cache can be rebuilt from Nextcloud. Keep the data directory private.
+Back up the settings database with SQLite’s backup command, or stop the app and back up the data volume. Include `DATA_DIR/invitation-link.key` with the access database to preserve the admin’s ability to copy invitation links. Older links can be replaced from the Invitations list after confirmation. Older JSON settings are migrated on first write or pairing. The score cache can be rebuilt from Nextcloud. Keep the data directory private.
 
 ## API
 

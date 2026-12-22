@@ -12,7 +12,7 @@ function open() {
   const access = new AccessStore(directory);
   const settings = new SettingsSync(directory);
   stores.push({ directory, access, settings });
-  return { access, settings };
+  return { access, settings, directory };
 }
 
 afterEach(() => {
@@ -52,6 +52,34 @@ describe("shared score timing", () => {
 });
 
 describe("group invitations", () => {
+  it("recovers new invite links after restart and reactivates without restoring revoked grants", () => {
+    const { access, directory } = open();
+    const choir = access.createGroup("Choir");
+    const { invitation, token } = access.createInvitation({
+      name: "Rehearsal", groupIds: [choir.id], accent: "#111111", secondaryAccent: "#eeeeee", expiresAt: null
+    });
+    expect(access.acceptInvitation("former-member", token)).not.toBeNull();
+    expect(access.revokeInvitationAccess(invitation.id)).toBe(true);
+    const reopened = new AccessStore(directory);
+    try {
+      expect(reopened.invitationLink(invitation.id)).toEqual({ exists: true, token });
+      expect(reopened.reactivateInvitation(invitation.id)).toBe(true);
+      expect(reopened.groupsForProfile("former-member")).toEqual([]);
+      expect(reopened.acceptInvitation("new-member", token)).not.toBeNull();
+      expect(reopened.groupsForProfile("new-member")).toEqual([choir]);
+    } finally { reopened.close(); }
+  });
+
+  it("saves invitation themes and renames a share without changing its URL or groups", () => {
+    const { access } = open();
+    const choir = access.createGroup("Choir");
+    const share = access.createShare("Before", "https://cloud.example/s/token", [choir.id]);
+    expect(access.renameShare(share.id, "After")).toBe(true);
+    expect(access.listShares()).toEqual([{ ...share, name: "After" }]);
+    const theme = { name: "Spring", accent: "#116644", secondaryAccent: "#ffeeaa" };
+    access.saveInvitationTheme(theme);
+    expect(access.invitationThemes()).toEqual([theme]);
+  });
   it("persists enabled and custom musical voice groups", () => {
     const { access } = open();
     const saved = access.saveVoiceGroupConfig({

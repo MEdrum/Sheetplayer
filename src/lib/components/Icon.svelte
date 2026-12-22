@@ -1,5 +1,5 @@
 <script lang="ts">
-  export let name: "eye" | "eyeOff" | "play" | "pause" | "stop" | "loop" | "mixer" | "fullscreen" | "exitFullscreen" | "settings" | "home" | "scores" | "copy" | "edit" | "loading";
+  export let name: "eye" | "eyeOff" | "play" | "pause" | "stop" | "loop" | "mixer" | "fullscreen" | "exitFullscreen" | "settings" | "home" | "scores" | "copy" | "edit" | "loading" | "disable" | "restore" | "revoke";
 </script>
 
 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -35,6 +35,12 @@
     <path d="M8 8V4h12v12h-4M4 8h12v12H4z" />
   {:else if name === "edit"}
     <path d="m15 5 4 4M4 20l5-.9L20 8l-4-4L5 15z" />
+  {:else if name === "disable"}
+    <circle cx="12" cy="12" r="8" /><path d="m6.4 17.6 11.2-11.2" />
+  {:else if name === "restore"}
+    <path d="M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6" />
+  {:else if name === "revoke"}
+    <path d="M12 3 4 6v5c0 5 3.5 8 8 10 4.5-2 8-5 8-10V6zM9 9l6 6m0-6-6 6" />
   {:else}
     <path d="M12 3v3m0 12v3M3 12h3m12 0h3m-2.6-6.4-2.1 2.1m-8.6 8.6-2.1 2.1m0-12.8 2.1 2.1m8.6 8.6 2.1 2.1" />
     <circle cx="12" cy="12" r="4" />

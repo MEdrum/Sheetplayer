@@ -1,5 +1,5 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync } from "node:fs";
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { chmodSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
@@ -40,6 +40,7 @@ export interface NewInvitation {
   expiresAt: number | null;
   sessionDays?: number | null;
 }
+export interface InvitationTheme { name: string; accent: string; secondaryAccent: string }
 
 export interface Share {
   id: string;
@@ -62,9 +63,12 @@ export interface UploadRecord {
 
 export class AccessStore {
   private db: DatabaseSync;
+  private readonly inviteKeyPath: string;
+  private inviteKey?: Buffer;
 
   constructor(directory = "./data", initialAdminPassword?: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.inviteKeyPath = join(directory, "invitation-link.key");
     const file = join(directory, "access.sqlite");
     this.db = new SqliteDatabase(file);
     chmodSync(file, 0o600);
@@ -125,6 +129,9 @@ export class AccessStore {
         id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         group_ids TEXT NOT NULL, accent TEXT NOT NULL, secondary_accent TEXT NOT NULL,
         created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS invitation_themes (
+        name TEXT PRIMARY KEY COLLATE NOCASE, accent TEXT NOT NULL, secondary_accent TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS admin_password_sessions (token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS admin_config (id INTEGER PRIMARY KEY CHECK (id = 1), password_hash TEXT);
@@ -390,6 +397,10 @@ export class AccessStore {
     return true;
   }
 
+  renameShare(shareId: string, name: string): boolean {
+    return this.db.prepare("UPDATE shares SET name = ? WHERE id = ?").run(name, shareId).changes > 0;
+  }
+
   deleteShare(shareId: string): boolean {
     return this.db.prepare("DELETE FROM shares WHERE id = ?").run(shareId).changes > 0;
   }
@@ -451,7 +462,7 @@ export class AccessStore {
       throw new Error("Choose one or more existing groups.");
     }
     const invitationId = id();
-    const inviteToken = token();
+    const inviteToken = this.invitationToken(invitationId);
     this.db.prepare(`
       INSERT INTO invitations (id, token_hash, name, group_ids, accent, secondary_accent, created_at, expires_at, session_days)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -480,6 +491,69 @@ export class AccessStore {
       const ids: string[] = JSON.parse(groupIds);
       return { ...invitation, groups: groups.filter((group) => ids.includes(group.id)) };
     });
+  }
+
+  private invitationToken(invitationId: string): string {
+    if (!this.inviteKey) {
+      try {
+        this.inviteKey = readFileSync(this.inviteKeyPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        const temporary = this.inviteKeyPath + "." + id();
+        try {
+          writeFileSync(temporary, randomBytes(32), { flag: "wx", mode: 0o600 });
+          linkSync(temporary, this.inviteKeyPath);
+        } catch (cause) {
+          if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+        } finally { rmSync(temporary, { force: true }); }
+        this.inviteKey = readFileSync(this.inviteKeyPath);
+      }
+    }
+    if (this.inviteKey.length !== 32) throw new Error("Invalid invitation link key.");
+    return createHmac("sha256", this.inviteKey).update("sheetplayer invitation:" + invitationId).digest("base64url");
+  }
+
+  invitationLink(invitationId: string): { exists: boolean; token?: string } {
+    const row = this.db.prepare("SELECT token_hash AS hash FROM invitations WHERE id = ?").get(invitationId);
+    if (!row) return { exists: false };
+    const token = this.invitationToken(invitationId);
+    return { exists: true, token: row.hash === digest(token) ? token : undefined };
+  }
+
+  replaceInvitationLink(invitationId: string): string | undefined {
+    const token = this.invitationToken(invitationId);
+    return this.db.prepare("UPDATE invitations SET token_hash = ? WHERE id = ?").run(digest(token), invitationId).changes
+      ? token : undefined;
+  }
+
+  reactivateInvitation(invitationId: string, now = Date.now()): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare("SELECT access_revoked_at AS revoked FROM invitations WHERE id = ?").get(invitationId);
+      if (row && row.revoked !== null) {
+        // A reactivated link can grant fresh access without restoring previously revoked grants.
+        this.db.prepare("DELETE FROM invitation_grants WHERE invitation_id = ?").run(invitationId);
+        this.db.prepare("DELETE FROM memberships WHERE invitation_id = ?").run(invitationId);
+      }
+      const result = this.db.prepare(`UPDATE invitations SET revoked_at = NULL, access_revoked_at = NULL,
+        expires_at = CASE WHEN expires_at <= ? THEN ? ELSE expires_at END
+        WHERE id = ? AND (revoked_at IS NOT NULL OR expires_at <= ?)`)
+        .run(now, now + 7 * 86400000, invitationId, now);
+      this.db.exec("COMMIT");
+      return result.changes > 0;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  invitationThemes(): InvitationTheme[] {
+    return this.db.prepare("SELECT name, accent, secondary_accent AS secondaryAccent FROM invitation_themes ORDER BY name").all() as unknown as InvitationTheme[];
+  }
+
+  saveInvitationTheme({ name, accent, secondaryAccent }: InvitationTheme) {
+    this.db.prepare("INSERT INTO invitation_themes VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET accent = excluded.accent, secondary_accent = excluded.secondary_accent")
+      .run(name, accent, secondaryAccent);
   }
 
   revokeInvitation(invitationId: string, now = Date.now()): boolean {
