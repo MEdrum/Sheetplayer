@@ -10,7 +10,7 @@ import { env } from "$env/dynamic/private";
 import workerSource from "virtual:recording-timing-worker";
 import { editableWarpAnchors, warpRecordingAt, type WarpComparison, type WarpPoint } from "../client/alignment-warp";
 import type { AlignmentResult } from "../client/alignment-match";
-import { beatTimingSeconds, sourceTimeAt, type RecordingAlignment, type RecordingVersion, type TapHints, type WarpHint } from "../score-timing";
+import { beatTimingSeconds, scoreTimeAt, sourceTimeAt, type PitchShift, type RecordingAlignment, type RecordingVersion, type TapHints, type WarpFit, type WarpHint } from "../score-timing";
 import type { Score } from "../types";
 import { voiceGroupOptions } from "../voice-groups";
 import { accessStore } from "./access-instance";
@@ -27,21 +27,29 @@ const attempts = new Map<string, number>();
 const controllers = new Map<string, AbortController>();
 const voiceRequests = new Map<string, { key: string; updated: number }>();
 const queue = new RecordingAnalysisQueue();
-const algorithm = 9; // Bump when offset, speed, or warp analysis changes.
+const algorithm = 10; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
 const renderRate = 48000;
 const pcmFormat = ["-f", "f32le", "-ar", String(renderRate), "-ac", "2"];
 const ffmpeg = ["-v", "error", "-nostdin", "-threads", "1", "-filter_threads", "1"];
 
+type WarpMetrics = { fit?: WarpFit; correctedFit?: WarpFit; pitch?: PitchShift[] };
+type WarpContext = { before: WarpPoint[]; after: WarpPoint[] };
+
 async function fit(path: string, directory: string, xml: string, score: Score, source: RecordingSource,
-    signal?: AbortSignal, pins?: WarpPoint[], hints?: WarpHint[]) {
+    signal?: AbortSignal, pins?: WarpPoint[], hints?: WarpHint[], graph?: WarpPoint[], context?: WarpContext, measureMap?: WarpPoint[]) {
   signal?.throwIfAborted();
+  const reference = !measureMap ? await source.reference?.load() : undefined;
+  if (!measureMap && source.reference && !reference) throw error(404, "Alignment reference unavailable.");
+  signal?.throwIfAborted();
+  const referencePath = reference ? join(directory, "reference") : undefined;
+  if (referencePath && reference) await writeFile(referencePath, reference, { signal, mode: 0o600 });
   const worker = new Worker(workerSource, {
     eval: true,
     workerData: {
       path, pcmPath: join(directory, "analysis.pcm"), ffmpeg: binary(), allowedFormats, xml,
-      name: source.name, voices: source.voices, pins, hints,
+      name: source.name, voices: source.voices, pins, hints, graph, context, referencePath, measureMap,
       groups: voiceGroupOptions(accessStore().getVoiceGroupConfig()),
       assignments: score.format === "midi" ? accessStore().getMidiVoices(score.id)?.assignments ?? {} : null
     }
@@ -54,7 +62,7 @@ async function fit(path: string, directory: string, xml: string, score: Score, s
   signal?.addEventListener("abort", abort, { once: true });
   let timer = setTimeout(expire, 45000);
   try {
-    return await new Promise<{ timing: AlignmentResult | null; gain: number; comparison: WarpComparison | null; map?: WarpPoint[] | null }>((resolve, reject) => {
+    return await new Promise<WarpMetrics & { timing: AlignmentResult | null; gain: number; comparison: WarpComparison | null; map?: WarpPoint[] | null }>((resolve, reject) => {
       worker.once("error", reject);
       worker.on("message", (message) => {
         if (typeof message.seconds === "number") {
@@ -150,15 +158,16 @@ function processSegment(input: Buffer, filter: string, size: number, signal?: Ab
   return task;
 }
 
-export type RecordingSource = { key: string; name: string; voices?: number[]; load: () => Promise<Buffer | undefined> };
+export type RecordingSource = { key: string; name: string; voices?: number[]; load: () => Promise<Buffer | undefined>;
+  reference?: Pick<RecordingSource, "key" | "load">; referenceUrl?: string };
 type Processed = Exclude<RecordingVersion, "original">;
-type SavedAnalysis = Pick<RecordingAlignment, "offsetMs" | "gain" | "fits" | "preferred"> & {
+type SavedAnalysis = WarpMetrics & Pick<RecordingAlignment, "offsetMs" | "gain" | "fits" | "preferred"> & {
   maps: Record<Processed, WarpPoint[] | null>;
   localFits?: (number | null)[];
   preserveBaseline?: boolean;
-  edited?: { revision: string; map: WarpPoint[]; offsets?: Record<number, number>; tapHints?: TapHints };
+  edited?: CachedWarpMap & { revision: string; offsets?: Record<number, number>; tapHints?: TapHints };
 };
-type CachedWarpMap = { key: string; map: WarpPoint[] };
+type CachedWarpMap = WarpMetrics & { key: string; map: WarpPoint[] };
 const processed = ["speed", "warp"] as const;
 
 function fileKey(score: Score, source: RecordingSource) {
@@ -167,11 +176,12 @@ function fileKey(score: Score, source: RecordingSource) {
   const inputs = [
     score.id, score.modifiedAt, scoreHash, source.key, cache.fingerprint(source.key), source.name,
     accessStore().getVoiceGroupConfig(), score.format === "midi" ? accessStore().getMidiVoices(score.id)?.assignments : null,
-    ...(source.voices ? [source.voices] : [])
+    ...(source.voices ? [source.voices] : []),
+    ...(source.reference ? [[source.reference.key, cache.fingerprint(source.reference.key)]] : [])
   ];
   const keyFor = (version: number) => createHash("sha256").update(JSON.stringify([version, ...inputs])).digest("hex");
   // Keep the baseline that the user's saved timing points refer to.
-  for (const version of [8, 7, 6, 5]) {
+  for (const version of [9, 8, 7, 6, 5]) {
     const previous = keyFor(version);
     const legacy = cache.recordingAnalysis<SavedAnalysis>(previous);
     if (legacy?.edited || legacy?.preserveBaseline) return previous;
@@ -186,6 +196,44 @@ function rendition(key: string, source: RecordingSource, version: Processed, bui
     download: build ?? (() => Promise.reject(new Error("Recording rendition unavailable."))),
     prepare: async (bytes) => ({ bytes, type: "audio/mp4" })
   };
+}
+
+async function renderCorrectedPitch(input: string, output: string, directory: string, map: WarpPoint[], pitch: PitchShift[], signal?: AbortSignal) {
+  const commands: string[] = [];
+  let previous = 0;
+  const start = map[0].score, duration = map.at(-1)!.score - start;
+  for (const { time, cents } of pitch) {
+    const changeAt = Math.max(0, scoreTimeAt(map, time) - start);
+    if (changeAt >= duration || cents === previous) continue;
+    for (let step = 0; step < 10; step++) {
+      const position = Math.max(0, scoreTimeAt(map, time + step * .025) - start);
+      if (position >= duration) break;
+      const ratio = 2 ** ((previous + (cents - previous) * (step + 1) / 10) / 1200);
+      commands.push(`${position.toFixed(5)} rubberband pitch ${ratio.toFixed(7)};`);
+    }
+    previous = cents;
+  }
+  if (!commands.length) return false;
+  const control = join(directory, "pitch-commands");
+  await writeFile(control, commands.join("\n"), { mode: 0o600, signal });
+  await execute(binary(), [...ffmpeg, "-i", input, "-af",
+    `asendcmd=f=pitch-commands,rubberband=formant=preserved:channels=together,apad,atrim=duration=${duration}`,
+    "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", output
+  ], { cwd: directory, signal, timeout: renderingTimeout(duration) });
+  return true;
+}
+
+async function cacheCorrectedPitch(key: string, source: RecordingSource, directory: string, map: WarpPoint[],
+    pitch: PitchShift[] | undefined, signal: AbortSignal) {
+  if (!pitch?.length) return;
+  const cache = shareCache();
+  const original = await cache.locate(rendition(key, source, "warp"));
+  if (!original) return;
+  await cache.get(rendition(key + "-pitch", source, "warp", async () => {
+    const output = join(directory, "corrected.m4a");
+    if (!await renderCorrectedPitch(original.path, output, directory, map, pitch, signal)) throw new Error("No pitch changes.");
+    return readFile(output);
+  }), false).catch((cause) => { if (!signal.aborted) console.warn("Could not prepare gentle pitch correction", cause); });
 }
 
 function legacyOffsets(automatic: WarpPoint[] | null, edited?: SavedAnalysis["edited"]) {
@@ -206,8 +254,10 @@ export function recordingAlignment(score: Score, source: RecordingSource): Recor
     speed: Boolean(saved.maps.speed && cache.has(rendition(key, source, "speed"))),
     warp: Boolean(saved.maps.warp && cache.has(rendition(saved.edited?.revision ?? key, source, "warp")))
   };
-  return { offsetMs: saved.offsetMs, gain: saved.gain, fits: { ...saved.fits, warp: saved.edited ? null : saved.fits.warp }, available,
-    anchors: saved.maps.warp ? editableWarpAnchors(saved.maps.warp, saved.maps.warp, saved.localFits)
+  const current = saved.edited ?? saved;
+  const pitchAvailable = available.warp && cache.has(rendition((saved.edited?.revision ?? key) + "-pitch", source, "warp"));
+  return { offsetMs: saved.offsetMs, gain: saved.gain, fits: { ...saved.fits, warp: current.fit?.overall ?? (saved.edited ? null : saved.fits.warp) }, available,
+    anchors: saved.maps.warp ? editableWarpAnchors(saved.maps.warp, saved.maps.warp, current.fit?.local ?? (saved.edited ? undefined : saved.localFits))
       .map((point) => ({ ...point, recording: saved.edited ? warpRecordingAt(saved.edited.map, point.score) : point.recording })) : undefined,
     offsets: saved.edited?.offsets ?? legacyOffsets(saved.maps.warp, saved.edited),
     tapHints: saved.edited?.tapHints,
@@ -215,6 +265,8 @@ export function recordingAlignment(score: Score, source: RecordingSource): Recor
     automaticMap: saved.maps.warp ?? undefined,
     renderedMap: saved.edited?.map,
     baselineRevision: key,
+    correctedFit: pitchAvailable ? current.correctedFit : undefined,
+    pitchAvailable, referenceUrl: source.referenceUrl,
     voices: source.voices,
     revision: saved.edited?.revision ?? key, preparing: running.has(key),
     preferred: (saved.edited || saved.preferred === "warp") && available.warp ? "warp" : available.speed ? "speed" : "original" };
@@ -242,7 +294,9 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource, r
   }
   const ready = recordingAlignment(score, source);
   const previous = shareCache().recordingAnalysis<SavedAnalysis>(requestKey);
-  if ((ready && previous && processed.every((version) => !previous.maps[version] || ready.available[version])) ||
+  if ((ready && previous && (!previous.maps.warp || (previous.edited ?? previous).fit) &&
+      (!(previous.edited ?? previous).pitch?.length || ready.pitchAvailable) &&
+      processed.every((version) => !previous.maps[version] || ready.available[version])) ||
       (attempts.get(requestKey) ?? 0) > Date.now() || (!requester && running.size >= 24)) return Promise.resolve();
 
   const controller = new AbortController();
@@ -252,28 +306,37 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource, r
     const bytes = await source.load();
     if (!bytes) return;
     signal.throwIfAborted();
+    const referenceBytes = await source.reference?.load();
+    const prepared = source.reference ? { ...source, reference: { ...source.reference, load: async () => referenceBytes } } : source;
     const xml = await getMusicXml(score, false);
     signal.throwIfAborted();
     const key = fileKey(score, source);
     const cache = shareCache();
     let saved = cache.recordingAnalysis<SavedAnalysis>(key);
-    if (saved && processed.every((version) => !saved!.maps[version] ||
-      cache.has(rendition(version === "warp" ? saved!.edited?.revision ?? key : key, source, version)))) return;
     const directory = await mkdtemp(join(tmpdir(), "sheetplayer-align-"));
     try {
       const input = join(directory, "recording");
       await writeFile(input, bytes, { mode: 0o600 });
       if (!saved) {
-        const { timing, comparison, gain } = await fit(input, directory, xml, score, source, signal);
+        const { timing, comparison, gain, fit: measured, correctedFit, pitch } = await fit(input, directory, xml, score, prepared, signal);
         signal.throwIfAborted();
         saved = {
           offsetMs: timing?.offsetMs ?? null,
           gain,
           fits: { original: comparison?.originalFit ?? null, speed: comparison?.speedFit ?? null, warp: comparison?.warpFit ?? null },
           preferred: comparison?.preferred ?? "original",
+          fit: measured, correctedFit, pitch,
           localFits: comparison?.localFits,
           maps: { speed: comparison?.speed ?? null, warp: comparison?.warp ?? null }
         };
+        cache.saveRecordingAnalysis(key, saved);
+      }
+      if (saved.maps.warp && !(saved.edited ?? saved).fit) {
+        const map = saved.edited?.map ?? saved.maps.warp;
+        const { fit: measured, correctedFit, pitch } = await fit(input, directory, xml, score, prepared, signal,
+          undefined, undefined, saved.maps.warp, undefined, map);
+        const metrics = { fit: measured ?? { overall: null, local: [] }, correctedFit, pitch };
+        saved = saved.edited ? { ...saved, edited: { ...saved.edited, ...metrics } } : { ...saved, ...metrics };
         cache.saveRecordingAnalysis(key, saved);
       }
       for (const version of processed) {
@@ -285,6 +348,7 @@ export function queueRecordingAlignment(score: Score, source: RecordingSource, r
           await renderMappedAudio(input, output, directory, map, signal);
           return readFile(output);
         }), false);
+        if (version === "warp") await cacheCorrectedPitch(edit?.revision ?? key, source, directory, map, (edit ?? saved).pitch, signal);
       }
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -340,7 +404,7 @@ function timingHints(automatic: WarpPoint[], hints: TapHints): WarpHint[] {
 }
 
 async function renderConstrained(score: Score, source: RecordingSource, pins: WarpPoint[], signal?: AbortSignal,
-    context?: { before: WarpPoint[]; after: WarpPoint[] }, hints?: WarpHint[]) {
+    context?: WarpContext, hints?: WarpHint[], graph?: WarpPoint[], correctPitch = false) {
   signal?.throwIfAborted();
   const bytes = await source.load();
   if (!bytes) throw error(404, "Recording unavailable.");
@@ -349,13 +413,14 @@ async function renderConstrained(score: Score, source: RecordingSource, pins: Wa
   try {
     const input = join(directory, "recording"), output = join(directory, "warp.m4a");
     await writeFile(input, bytes, { mode: 0o600 });
-    const { map: fitted } = await fit(input, directory, xml, score, source, signal, pins, hints);
-    if (!fitted) throw error(400, "These timing points are too close together or require too much stretching.");
-    const map = context ? [...context.before, ...fitted, ...context.after] : fitted;
+    const { map, fit: measured, correctedFit, pitch } = await fit(input, directory, xml, score, source, signal, pins, hints, graph, context);
+    if (!map) throw error(400, "These timing points are too close together or require too much stretching.");
     const start = map[0].score;
     const relative = map.map((point) => ({ ...point, score: point.score - start }));
     await renderMappedAudio(input, output, directory, relative, signal, new Set(pins.map((point) => point.score - start)));
-    return { bytes: await readFile(output), map };
+    const corrected = join(directory, "corrected.m4a");
+    const shifted = correctPitch && pitch?.length && await renderCorrectedPitch(output, corrected, directory, map, pitch, signal);
+    return { bytes: await readFile(shifted ? corrected : output), map, fit: measured, correctedFit, pitch, activeFit: shifted ? correctedFit : measured };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -363,7 +428,7 @@ async function renderConstrained(score: Score, source: RecordingSource, pins: Wa
 
 let activePreviews = 0;
 export async function previewRecordingAnchors(score: Score, source: RecordingSource, revision: string,
-    offsets: Record<number, number>, index: number, start: number, end: number, signal: AbortSignal, tapHints: TapHints = {}) {
+    offsets: Record<number, number>, index: number, start: number, end: number, signal: AbortSignal, tapHints: TapHints = {}, correctPitch = false) {
   const { saved, automatic } = savedWarp(score, source, revision);
   const current = saved.edited?.map ?? automatic;
   const from = Math.max(0, Math.min(start, automatic.at(-1)!.score));
@@ -389,7 +454,7 @@ export async function previewRecordingAnchors(score: Score, source: RecordingSou
   activePreviews++;
   try {
     const hints = timingHints(automatic, tapHints).filter((point) => point.score >= left && point.score <= right);
-    return await renderConstrained(score, source, bounds, signal, { before, after }, hints);
+    return await renderConstrained(score, source, bounds, signal, { before, after }, hints, automatic, correctPitch);
   } finally {
     activePreviews--;
   }
@@ -403,19 +468,18 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
   const hints = timingHints(automatic, tapHints);
   const constrained = targets.length > 0 || hints.length > 0;
   const cache = shareCache();
-  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v3", targets, hints])).digest("hex") : key;
+  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v4", targets, hints])).digest("hex") : key;
   if (next === revision) return recordingAlignment(score, source);
   const controller = new AbortController();
   controllers.set(key, controller);
   const task = queue.enqueue(key, true, controller.signal, async () => {
     controller.signal.throwIfAborted();
-    let map = automatic;
     await cache.get(rendition(next, source, "warp", async () => {
       if (constrained) {
         const pins = [...(targets[0]?.score === automatic[0].score ? [] : [automatic[0]]), ...targets, automatic.at(-1)!];
-        const rendered = await renderConstrained(score, source, pins, controller.signal, undefined, hints);
-        map = rendered.map;
-        cache.saveRecordingAnalysis(next + "-map", { key, map });
+        const rendered = await renderConstrained(score, source, pins, controller.signal, undefined, hints, automatic);
+        cache.saveRecordingAnalysis(next + "-map", { key, map: rendered.map,
+          fit: rendered.fit, correctedFit: rendered.correctedFit, pitch: rendered.pitch });
         return rendered.bytes;
       }
       const bytes = await source.load();
@@ -432,9 +496,13 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
     }), false);
     controller.signal.throwIfAborted();
     if (fileKey(score, source) !== key) throw error(409, "Recording changed. Reopen the editor and try again.");
-    const edited = constrained
-      ? { revision: next, map: cache.recordingAnalysis<CachedWarpMap>(next + "-map")?.map ?? map, offsets, tapHints }
-      : undefined;
+    const fitted = constrained ? cache.recordingAnalysis<CachedWarpMap>(next + "-map") : undefined;
+    if (constrained && !fitted) throw error(500, "Could not load the updated timing map.");
+    const edited = fitted ? { ...fitted, revision: next, offsets, tapHints } : undefined;
+    const directory = await mkdtemp(join(tmpdir(), "sheetplayer-pitch-"));
+    try {
+      await cacheCorrectedPitch(next, source, directory, fitted?.map ?? automatic, (fitted ?? saved).pitch, controller.signal);
+    } finally { await rm(directory, { recursive: true, force: true }); }
     cache.saveRecordingAnalysis(key, { ...saved, edited, preserveBaseline: true });
   });
   const settled = task.catch(() => undefined).finally(() => {
@@ -449,14 +517,15 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
 
 export async function serveRecordingRendition(score: Score, source: RecordingSource, request: Request, version: Processed) {
   const cache = shareCache();
+  const url = new URL(request.url);
   const key = fileKey(score, source);
   const saved = cache.recordingAnalysis<SavedAnalysis>(key);
-  const url = new URL(request.url);
   const requested = url.searchParams.get("analysis");
   let revision = version === "warp" ? saved?.edited?.revision ?? key : key;
   if (version === "warp" && requested && requested !== revision &&
       (requested === key || cache.recordingAnalysis<CachedWarpMap>(requested + "-map")?.key === key)) revision = requested;
-  const local = await cache.locate(rendition(revision, source, version));
+  const pitch = version === "warp" && url.searchParams.get("pitch") === "1";
+  const local = await cache.locate(rendition(revision + (pitch ? "-pitch" : ""), source, version));
   if (!local) throw error(404, "The processed recording is unavailable.");
   cache.touchKey(source.key);
   for (const candidate of processed) if (version !== candidate) cache.touchKey(rendition(key, source, candidate).key);

@@ -1999,6 +1999,59 @@ test("uses cached automatic renditions and restores the detected offset after cl
   expect(await page.evaluate(() => localStorage.getItem("sheetplayer-mixer-recordings:warmup"))).toBe("[]");
 });
 
+test("refreshes the fit graph for pitch correction, local previews and saved timing", async ({ page }) => {
+  test.setTimeout(75_000);
+  const alto = "/api/scores/warmup/audio/alto";
+  await catalog(page, false, "Alto.wav");
+  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [] }));
+  let edited = false;
+  const alignment = () => ({
+    offsetMs: 0, gain: 1, fits: { original: .3, speed: null, warp: .4 }, revision: edited ? "edited" : "initial",
+    available: { speed: false, warp: true }, preferred: "warp", pitchAvailable: true,
+    correctedFit: { overall: .8, local: [null, edited ? .92 : .72, .85, null] },
+    offsets: edited ? { 1: 80 } : {},
+    anchors: [{ index: 1, score: 2, recording: edited ? 2.48 : 2.4, automatic: 2.4, fit: .23,
+      min: 2, max: 3, affectedFrom: 0, affectedTo: 4 },
+    { index: 2, score: 4, recording: 4.7, automatic: 4.7, fit: .55, min: 4, max: 5, affectedFrom: 2, affectedTo: 6 }]
+  });
+  let pitchPreview = false;
+  await page.route("**/api/scores/warmup/timing*", (route) => {
+    if (route.request().method() === "PATCH") {
+      const body = route.request().postDataJSON();
+      if (body.preview) {
+        pitchPreview = body.correctPitch;
+        return route.fulfill({ contentType: "audio/wav", body: toneWave(6),
+          headers: { "x-sheetplayer-preview-fit": "[[1,88],[2,85]]" } });
+      }
+      edited = true;
+      return route.fulfill({ json: alignment() });
+    }
+    return route.fulfill({ json: { scoreAdvance: 0, recordings: {}, alignments: { [alto]: alignment() } } });
+  });
+  await page.route("**/api/scores/warmup/audio/alto*", (route) => route.fulfill({ contentType: "audio/wav", body: toneWave(6) }));
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 35000 });
+  await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  const recording = page.getByRole("region", { name: "Alto.wav" });
+  const editor = page.getByRole("dialog", { name: "Adjust local timing" });
+  const open = recording.getByRole("button", { name: "Adjust local timing" });
+  const pitch = recording.getByRole("button", { name: "Gentle pitch correction" });
+  await open.click();
+  await expect(editor.getByRole("button", { name: "Jump to 2.0 seconds, fit 23" })).toBeVisible();
+  await editor.getByRole("button", { name: "Done" }).click();
+  await pitch.click();
+  await expect(recording.locator("audio")).toHaveAttribute("src", /pitch=1$/);
+  await open.click();
+  await expect(editor.getByRole("button", { name: "Jump to 2.0 seconds, fit 72" })).toBeVisible();
+  await editor.getByRole("slider", { name: "Fine advance" }).fill("80");
+  await expect(editor.getByRole("button", { name: "Jump to 2.0 seconds, fit 88" })).toBeVisible();
+  expect(pitchPreview).toBe(true);
+  await editor.getByRole("button", { name: "Done" }).click();
+  await expect(recording.locator("audio")).toHaveAttribute("src", /analysis=edited.*pitch=1$/);
+  await open.click();
+  await expect(editor.getByRole("button", { name: "Jump to 2.0 seconds, fit 92" })).toBeVisible();
+});
+
 test("records beat taps over the original, replays over the warp and deletes a run", async ({ page }) => {
   test.setTimeout(60_000);
   const alto = "/api/scores/warmup/audio/alto";

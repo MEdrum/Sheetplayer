@@ -1,5 +1,5 @@
 import { alignmentFrameMs, type PitchFeatures } from "./alignment-features";
-import type { WarpAnchor, WarpHint, WarpPoint } from "../score-timing";
+import type { WarpAnchor, WarpFit, WarpHint, WarpPoint } from "../score-timing";
 export type { WarpPoint } from "../score-timing";
 
 export const warpMaxRate = 1.55;
@@ -13,6 +13,8 @@ export type WarpComparison = {
   speed: WarpPoint[] | null; warp: WarpPoint[] | null;
   preferred: "original" | "speed" | "warp";
   localFits?: (number | null)[];
+  /** Best fixed lag on the search grid, even when detailed offset matching is inconclusive. */
+  searchOffsetMs?: number;
 };
 
 export function warpRecordingAt(map: WarpPoint[], score: number): number {
@@ -57,7 +59,7 @@ function frames(features: PitchFeatures) {
   });
 }
 
-function timingSimilarity(score: ReturnType<typeof frames>, recording: ReturnType<typeof frames>) {
+function timingSimilarity(score: ReturnType<typeof frames>, recording: ReturnType<typeof frames>, pitchTolerance = false) {
   const heard = recording.map(({ activity, starts }) => ({
     activity: new Map(activity.map(({ pitch, weight }) => [pitch, weight])),
     starts: new Map(starts.map(({ pitch, weight }) => [pitch, weight]))
@@ -72,12 +74,15 @@ function timingSimilarity(score: ReturnType<typeof frames>, recording: ReturnTyp
     const target = score[i], take = heard[j];
     if (!target || !take) return 0;
     if (breath[i]) return 1 - recording[j].sounding;
-    const pitchFit = target.activity.reduce((sum, { pitch, weight }) => sum + weight * (take.activity.get(pitch) ?? 0), 0);
+    const match = (row: Map<number, number> | undefined, pitch: number) => !row ? 0 : pitchTolerance
+      ? Math.max(row.get(pitch) ?? 0, .86 * (row.get(pitch - 1) ?? 0), .78 * (row.get(pitch + 1) ?? 0))
+      : row.get(pitch) ?? 0;
+    const pitchFit = Math.min(1, target.activity.reduce((sum, { pitch, weight }) => sum + weight * match(take.activity, pitch), 0));
     if (!target.starts.length) return pitchFit;
     let attackFit = 0;
     for (const { pitch } of target.starts) {
-      attackFit += Math.max(take.starts.get(pitch) ?? 0,
-        .45 * (heard[j - 1]?.starts.get(pitch) ?? 0), .45 * (heard[j + 1]?.starts.get(pitch) ?? 0));
+      attackFit += Math.max(match(take.starts, pitch),
+        .45 * match(heard[j - 1]?.starts, pitch), .45 * match(heard[j + 1]?.starts, pitch));
     }
     return .55 * pitchFit + .45 * Math.min(1, attackFit / target.starts.length);
   }
@@ -86,8 +91,8 @@ function timingSimilarity(score: ReturnType<typeof frames>, recording: ReturnTyp
 
 /** Refit pitch activity between hard anchors. Times on the supplied pins stay exact. */
 export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatures, pins: WarpPoint[],
-    recordingStart = 0, hints: WarpHint[] = []): WarpPoint[] | null {
-  const { similarity } = timingSimilarity(frames(expected), frames(observed));
+    recordingStart = 0, hints: WarpHint[] = [], pitchTolerance = false): WarpPoint[] | null {
+  const { similarity } = timingSimilarity(frames(expected), frames(observed), pitchTolerance);
   const guidance = new Map<number, { recording: number; tolerance: number; weight: number }>();
   for (const hint of hints) {
     const center = Math.round(hint.score / frameSeconds);
@@ -136,13 +141,13 @@ export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatu
 
 /** Fit the timing of sustained pitches, attacks and the rests leading into phrases. */
 export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFeatures, allowProcessed = true,
-    originalOffsetMs?: number): WarpComparison {
+    originalOffsetMs?: number, pitchTolerance = false): WarpComparison {
   const result: WarpComparison = { originalFit: null, speedFit: null, warpFit: null, speed: null, warp: null, preferred: "original" };
   const score = frames(expected);
   const recording = frames(observed);
   const n = score.length, m = recording.length;
   if (n < 30 || m < 20) return result;
-  const { active, similarity, checkFit } = timingSimilarity(score, recording);
+  const { active, similarity, checkFit } = timingSimilarity(score, recording, pitchTolerance);
   function evaluate(lookup: (frame: number) => number, withheld: boolean, step = 1) {
     let count = 0, total = 0;
     for (let frame = 0; frame < n; frame += step) {
@@ -159,6 +164,7 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
       if (value > best) { best = value; lag = offset; }
     }
   }
+  result.searchOffsetMs = lag * frameSeconds * 1000;
   result.originalFit = evaluate((frame) => frame + lag, true);
   if (!allowProcessed || result.originalFit >= .99) return result;
   let speed = { offset: 0, rate: 1, match: -1 };
@@ -219,6 +225,28 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
     if (optimized.fit >= threshold) result.preferred = "warp";
   }
   return result;
+}
+
+/** Score the map actually selected or edited, on a stable set of graph anchors. */
+export function measureWarpFit(expected: PitchFeatures, observed: PitchFeatures, map: WarpPoint[],
+    anchors = map, recordingStart = 0): WarpFit {
+  const { active, similarity } = timingSimilarity(frames(expected), frames(observed));
+  const bins = anchors.map(() => ({ sum: 0, count: 0 }));
+  let segment = 1, bin = 0, sum = 0, count = 0;
+  for (let frame = 0; frame < active.length; frame++) {
+    const time = frame * frameSeconds;
+    if (!active[frame] || time < map[0].score || time >= map.at(-1)!.score) continue;
+    while (segment < map.length - 1 && map[segment].score <= time) segment++;
+    const left = map[segment - 1], right = map[segment];
+    const mapped = left.recording + (time - left.score) / (right.score - left.score) * (right.recording - left.recording);
+    while (bin < anchors.length - 1 && time > (anchors[bin].score + anchors[bin + 1].score) / 2) bin++;
+    const fit = similarity(frame, Math.round((mapped - recordingStart) / frameSeconds));
+    bins[bin].sum += fit;
+    bins[bin].count++;
+    sum += fit;
+    count++;
+  }
+  return { overall: count ? sum / count : null, local: bins.map((point) => point.count ? point.sum / point.count : null) };
 }
 
 type FrameKnot = { x: number; y: number };

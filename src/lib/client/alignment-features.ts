@@ -9,7 +9,8 @@ const lastPitch = 96;
 const pitches = lastPitch - firstPitch + 1;
 
 export type AlignmentNote = { pitch: number; start: number; end: number };
-export type PitchFeatures = { activity: Float32Array[]; onsets: Float32Array[]; frames: number };
+export type PitchFeatures = { activity: Float32Array[]; onsets: Float32Array[]; frames: number;
+  fundamentals?: { pitches: Float32Array[]; strengths: Float32Array[]; loudness: Float32Array } };
 
 function features(frames: number): PitchFeatures {
   const channels = () => Array.from({ length: pitches }, () => new Float32Array(frames));
@@ -97,6 +98,10 @@ export function recordingFeatures(channels: readonly Float32Array[], maxSeconds 
   const frames = Math.min(Math.ceil((channels[0]?.length ?? 0) / step),
     Math.floor(maxSeconds * 1000 / (alignmentFrameMs * frameStride)));
   const result = features(frames);
+  if (frameStride === 1) result.fundamentals = {
+    pitches: Array.from({ length: 6 }, () => new Float32Array(frames)),
+    strengths: Array.from({ length: 6 }, () => new Float32Array(frames)), loudness: new Float32Array(frames)
+  };
   const fft = new AlignmentFFT(spectrumSize);
   const real = new Float64Array(spectrumSize);
   const imaginary = new Float64Array(spectrumSize);
@@ -137,6 +142,10 @@ export function recordingFeatures(channels: readonly Float32Array[], maxSeconds 
       const nearest = Math.round(best.pitch);
       if (nearest < firstPitch || nearest > lastPitch) continue;
       const salience = Math.sqrt(strength / peaks[0].amplitude);
+      if (result.fundamentals) {
+        result.fundamentals.pitches[voice][frame] = best.pitch;
+        result.fundamentals.strengths[voice][frame] = salience;
+      }
       const neighbor = nearest + Math.sign(best.pitch - nearest);
       const spread = Math.abs(best.pitch - nearest);
       result.activity[nearest - firstPitch][frame] += salience * (1 - 0.5 * spread);
@@ -149,6 +158,7 @@ export function recordingFeatures(channels: readonly Float32Array[], maxSeconds 
     if (energy > 0) for (const channel of result.activity) channel[frame] /= Math.sqrt(energy);
   }
   if (frameStride > 1) return result;
+  const loudness = result.fundamentals!.loudness;
   // Preserve the rising edge of each note without making the score match depend
   // on the singer's overall loudness. A centered window sees weak signal before an onset.
   for (let frame = 0; frame < frames; frame++) {
@@ -157,13 +167,49 @@ export function recordingFeatures(channels: readonly Float32Array[], maxSeconds 
       localPeak = Math.max(localPeak, framePeaks[i]);
     }
     const weight = framePeaks[frame] > strongest * 0.02 ? Math.min(1, framePeaks[frame] / (localPeak * 0.75)) : 0;
+    loudness[frame] = weight;
     if (weight !== 1) for (const channel of result.activity) channel[frame] *= weight;
   }
+  fillOnsets(result);
+  return result;
+}
+
+function fillOnsets(result: PitchFeatures) {
   for (let pitch = 0; pitch < pitches; pitch++) {
     const channel = result.activity[pitch], onset = result.onsets[pitch];
-    for (let frame = 2; frame + 1 < frames; frame++) {
+    for (let frame = 2; frame + 1 < result.frames; frame++) {
       onset[frame] = Math.max(0, (channel[frame] + channel[frame + 1] - channel[frame - 1] - channel[frame - 2]) / 2);
     }
   }
+}
+
+/** Re-bin measured fundamentals for analysis only. The original waveform stays intact. */
+export function retuneFeatures(input: PitchFeatures, cents: (time: number) => number) {
+  if (!input.fundamentals) return input;
+  const result = features(input.frames);
+  const { pitches: measured, strengths, loudness } = input.fundamentals;
+  for (let frame = 0; frame < input.frames; frame++) {
+    if (!loudness[frame]) continue;
+    const shift = cents(frame * alignmentFrameMs / 1000) / 100;
+    if (!shift) {
+      input.activity.forEach((channel, pitch) => { result.activity[pitch][frame] = channel[frame]; });
+      continue;
+    }
+    for (let voice = 0; voice < measured.length; voice++) {
+      const pitch = measured[voice][frame] + shift;
+      const nearest = Math.round(pitch);
+      const channel = result.activity[nearest - firstPitch];
+      if (!channel || !strengths[voice][frame]) continue;
+      const spread = Math.abs(pitch - nearest) / 2;
+      channel[frame] += strengths[voice][frame] * (1 - spread);
+      const neighbor = result.activity[nearest - firstPitch + Math.sign(pitch - nearest)];
+      if (spread && neighbor) neighbor[frame] += strengths[voice][frame] * spread;
+    }
+    const norm = Math.sqrt(result.activity.reduce((sum, channel) => sum + channel[frame] ** 2, 0));
+    if (norm) for (const channel of result.activity) channel[frame] *= loudness[frame] / norm;
+  }
+  fillOnsets(result);
   return result;
 }
+
+export function featurePitch(channel: number) { return firstPitch + channel; }

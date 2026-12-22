@@ -1,17 +1,12 @@
 import { error, json } from "@sveltejs/kit";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { env } from "$env/dynamic/private";
 import { emptyScoreTiming, maxRecordingAdvanceMs, minRecordingAdvanceMs, recordingVoiceSet } from "$lib/score-timing";
 import { accessStore } from "$lib/server/access-instance";
 import { audioOptionId } from "$lib/server/catalog";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { accessibleScore } from "$lib/server/score-access";
 import { settingsStore } from "$lib/server/settings-instance";
-import { editRecordingAnchors, previewRecordingAnchors, queueRecordingAlignment, recordingAlignment, type RecordingSource } from "$lib/server/recording-warp";
-import type { Score } from "$lib/types";
-import { sharedAudioFile } from "$lib/server/share-media";
-import { shareCache } from "$lib/server/share-source";
+import { editRecordingAnchors, previewRecordingAnchors, queueRecordingAlignment, recordingAlignment } from "$lib/server/recording-warp";
+import { recordingSources, recordingSourceWithReference } from "$lib/server/recording-sources";
 import type { RequestHandler } from "./$types";
 
 const headers = { "cache-control": "private, no-store" };
@@ -47,7 +42,16 @@ export const GET: RequestHandler = async ({ params, locals, url }) => {
       if (typeof recording === "string" && voices) choices.set(recording, voices);
     } catch { /* Invalid selection. */ }
   }
-  for (const [recording, source] of recordingSources(score, profile)) {
+  const references = new Map<string, string>();
+  const sources = recordingSources(score, profile);
+  for (const entry of url.searchParams.getAll("reference").slice(0, 256)) {
+    try {
+      const [recording, reference] = JSON.parse(entry);
+      if (typeof recording === "string" && recording !== reference && sources.has(reference)) references.set(recording, reference);
+    } catch { /* Invalid selection. */ }
+  }
+  for (const [recording, take] of sources) {
+    const source = recordingSourceWithReference({ ...take }, sources, references.get(recording) ?? null);
     source.voices = choices.get(recording);
     const result = recordingAlignment(score, source);
     if (result) timing.alignments[recording] = result;
@@ -56,22 +60,6 @@ export const GET: RequestHandler = async ({ params, locals, url }) => {
   return json(timing, { headers });
 };
 
-function recordingSources(score: Score, profile: string) {
-  const sources = new Map<string, RecordingSource>();
-  const options = new Map((score.audioOptions ?? []).map(({ url, name }) => [url, name]));
-  for (const url of Object.values(score.audioTracks ?? {})) if (!options.has(url)) options.set(url, url);
-  for (const [url, name] of options) {
-    const file = sharedAudioFile(score, name, url);
-    sources.set("/api/scores/" + score.id + "/audio/file-" + audioOptionId(url),
-      { key: file.key, name, load: async () => (await shareCache().get(file, false)).bytes });
-  }
-  for (const { id, name } of accessStore().accessibleAudio(profile, score.id)) {
-    sources.set("/api/scores/" + score.id + "/recordings?audio=" + id,
-      { key: id, name, load: () => readFile(join(env.DATA_DIR ?? "./data", "recordings", id)) });
-  }
-  return sources;
-}
-
 export const PATCH: RequestHandler = async ({ params, locals, request, url }) => {
   if (request.headers.get("origin") !== url.origin) throw error(403, "Invalid request origin.");
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) throw error(415, "Expected JSON.");
@@ -79,25 +67,30 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
   const body = await request.json().catch(() => null);
   const { recording, advance, automatic = false } = body ?? {};
   if (body && Object.hasOwn(body, "offsets")) {
-    const { offsets, revision, preview, tapHints = {} } = body;
+    const { offsets, revision, preview, reference, correctPitch = false, tapHints = {} } = body;
     const voices = recordingVoiceSet(body.voices);
     if (typeof recording !== "string" || typeof revision !== "string" ||
-        (body.voices !== undefined && !voices) || !offsets || typeof offsets !== "object" || Array.isArray(offsets) ||
+        (body.voices !== undefined && !voices) || (reference !== undefined && typeof reference !== "string") ||
+        typeof correctPitch !== "boolean" || !offsets || typeof offsets !== "object" || Array.isArray(offsets) ||
         Object.keys(offsets).length > 4096 || !tapHints || typeof tapHints !== "object" || Array.isArray(tapHints) ||
         Object.keys(tapHints).length > 4096) {
       throw error(400, "Invalid local timing adjustment.");
     }
-    const source = recordingSources(score, profile).get(recording);
-    if (!source) throw error(404, "Recording not found.");
+    const sources = recordingSources(score, profile);
+    const take = sources.get(recording);
+    if (!take) throw error(404, "Recording not found.");
+    const source = recordingSourceWithReference(take, sources, reference ?? null);
     source.voices = voices;
     if (preview) {
       const { start, end, index } = preview;
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || !Number.isInteger(index)) {
         throw error(400, "Invalid preview range.");
       }
-      const result = await previewRecordingAnchors(score, source, revision, offsets, index, start, end, request.signal, tapHints);
+      const result = await previewRecordingAnchors(score, source, revision, offsets, index, start, end, request.signal, tapHints, correctPitch);
       return new Response(new Uint8Array(result.bytes), { headers: {
-        ...headers, "content-type": "audio/mp4", "x-sheetplayer-preview-map": JSON.stringify(result.map)
+        ...headers, "content-type": "audio/mp4", "x-sheetplayer-preview-map": JSON.stringify(result.map),
+        "x-sheetplayer-preview-fit": JSON.stringify(result.activeFit?.local.flatMap((fit, index) =>
+          fit === null ? [] : [[index, Math.round(fit * 100)]]) ?? [])
       } });
     }
     return json(await editRecordingAnchors(score, source, revision, offsets, tapHints), { headers });

@@ -138,6 +138,8 @@
   let audioDialog: HTMLDialogElement;
   let recordingPart = 0;
   let recordingAssignments: Record<string, number[]> = {};
+  let recordingReferences: Record<string, string> = {};
+  let pitchPreferences: Record<string, boolean> = {};
   let applyingWarps = new Set<string>();
   let recordingVersions: Partial<Record<string, RecordingVersion>> = {};
   const recordingVersionLabels = { original: "Original", speed: "Speed corrected", warp: "Time warped" };
@@ -711,6 +713,8 @@
     alignmentMessage = "";
     recordingPart = 0;
     recordingAssignments = readScoreSettings("recording-assignments", score.id);
+    recordingReferences = readScoreSettings("recording-references", score.id);
+    pitchPreferences = readScoreSettings("recording-pitch", score.id);
     shareRecording = false;
     void loadRecordings(score, controller.signal);
     personalMidiVoices = sharedMidiVoices = midiVoiceAssignments = {};
@@ -2968,12 +2972,35 @@
       Number.isFinite(knownRecordingOffset(url, offsets, timing, scoreAdvance)));
   }
 
-  function playbackRecordingUrl(url: string, choices = recordingVersions, timing = sharedTiming, offsets = audioOffsets) {
+  function playbackRecordingUrl(url: string, choices = recordingVersions, timing = sharedTiming, offsets = audioOffsets, pitch = pitchPreferences) {
     const version = recordingVersion(url, choices, timing, offsets);
-    const revision = timing.alignments?.[url]?.revision;
-    const voices = timing.alignments?.[url]?.voices;
+    const analysis = timing.alignments?.[url];
+    const revision = analysis?.revision;
+    const voices = analysis?.voices;
     return version === "original" ? url : url + (url.includes("?") ? "&" : "?") + "processed=" + version +
-      (revision ? "&analysis=" + encodeURIComponent(revision) : "") + (voices ? "&voices=" + voices.join(",") : "");
+      (revision ? "&analysis=" + encodeURIComponent(revision) : "") + (voices ? "&voices=" + voices.join(",") : "") +
+      (analysis?.referenceUrl ? "&reference=" + encodeURIComponent(analysis.referenceUrl) : "") +
+      (version === "warp" && analysis?.pitchAvailable && pitch[url] ? "&pitch=1" : "");
+  }
+
+  function toggleRecordingPitch(url: string) {
+    if (!selected || !sharedTiming.alignments?.[url]?.pitchAvailable) return;
+    pitchPreferences = { ...pitchPreferences, [url]: !(pitchPreferences[url] && recordingVersion(url) === "warp") };
+    localStorage.setItem("sheetplayer-recording-pitch:" + selected.id, JSON.stringify(pitchPreferences));
+    void chooseRecordingVersion(url, "warp");
+  }
+
+  function selectRecordingReference(url: string, reference: string) {
+    if (!selected) return;
+    const alignments = { ...sharedTiming.alignments };
+    delete alignments[url];
+    recordingReferences = { ...recordingReferences, [url]: reference };
+    localStorage.setItem("sheetplayer-recording-references:" + selected.id, JSON.stringify(recordingReferences));
+    sharedTiming = { ...sharedTiming, alignments };
+    pendingSharedTiming = null;
+    timingGeneration++;
+    void loadSharedTiming();
+    void updateSource(false);
   }
 
   async function chooseRecordingVersion(url: string, version?: RecordingVersion) {
@@ -3067,6 +3094,9 @@
     try {
       const query = new URLSearchParams();
       for (const [url, voices] of Object.entries(recordingAssignments)) query.append("voices", JSON.stringify([url, voices]));
+      for (const [url, reference] of Object.entries(recordingReferences)) {
+        if (reference) query.append("reference", JSON.stringify([url, reference]));
+      }
       const response = await fetch("/api/scores/" + score.id + "/timing" + (query.size ? "?" + query : ""), { signal: fetchSignal });
       if (!response.ok) return;
       const timing: SharedScoreTiming = await response.json();
@@ -3230,8 +3260,12 @@
     const activeScore = selected;
     if (!api || !score || !bars?.length || !activeScore) return;
     const analysis = sharedTiming.alignments?.[url];
+    const reference = analysis?.referenceUrl;
+    const referenceSelection = recordingReferences[url];
+    const correctPitch = Boolean(analysis?.pitchAvailable && pitchPreferences[url] && recordingVersion(url) === "warp");
     const anchors = localAdjustment && analysis?.available.warp
-      ? [...(analysis.anchors ?? [])].sort((a, b) => a.score - b.score)
+      ? (analysis.anchors ?? []).map((point) => correctPitch
+        ? { ...point, fit: analysis.correctedFit?.local[point.index] ?? null } : point).sort((a, b) => a.score - b.score)
       : [];
     if (localAdjustment && (!anchors.length || !analysis?.revision)) return;
     const revision = analysis?.revision;
@@ -3289,7 +3323,7 @@
         clip?: { index: number; start: number; end: number }) {
       const response = await fetch(endpoint, {
         method: "PATCH", headers: { "content-type": "application/json" }, signal,
-        body: JSON.stringify({ recording: url, offsets: changes, tapHints, revision, voices, preview: clip })
+        body: JSON.stringify({ recording: url, offsets: changes, tapHints, revision, voices, preview: clip, reference, correctPitch })
       });
       if (!response.ok) {
         const result = await response.json().catch(() => ({}));
@@ -3309,7 +3343,8 @@
       async preview(changes, hints, index, start, end, signal) {
         const response = await editWarp(changes, hints, signal, { index, start, end });
         const map = response.headers.get("x-sheetplayer-preview-map");
-        return { bytes: await response.arrayBuffer(), map: map ? JSON.parse(map) : undefined };
+        const fit = response.headers.get("x-sheetplayer-preview-fit");
+        return { bytes: await response.arrayBuffer(), map: map ? JSON.parse(map) : undefined, fit: fit ? JSON.parse(fit) : undefined };
       },
       save(changes, hints) {
         applyingWarps = new Set([...applyingWarps, url]);
@@ -3318,7 +3353,7 @@
         void editWarp(changes, hints).then(async (response) => {
           const alignment: RecordingAlignment = await response.json();
           localStorage.removeItem(draftKey);
-          if (selected !== activeScore || recordingAssignments[url] !== selection) return;
+          if (selected !== activeScore || recordingAssignments[url] !== selection || recordingReferences[url] !== referenceSelection) return;
           timingGeneration++;
           sharedTiming = { ...sharedTiming, alignments: { ...sharedTiming.alignments, [url]: alignment } };
           pendingSharedTiming = null;
@@ -3331,7 +3366,7 @@
       }
     } : undefined;
     timingPreview = {
-      url: local ? playbackRecordingUrl(url, { [url]: "warp" }) : url,
+      url: local ? playbackRecordingUrl(url, { [url]: "warp" }, sharedTiming, audioOffsets, { [url]: correctPitch }) : url,
       originalUrl: url,
       name, initialOffset: local ? 0 : knownRecordingOffset(url) ?? 0, sectionAt, local,
       sections: bars.map(({ masterBar }) => "Measure " + (masterBar.index + 1)),
@@ -4205,9 +4240,11 @@
             {@const analysis = sharedTiming.alignments?.[recording.url]}
             {@const manual = manualRecordingOffset(recording.url, audioOffsets, sharedTiming)}
             {@const version = recordingVersion(recording.url, recordingVersions, sharedTiming, audioOffsets)}
+            {@const pitchEnabled = version === "warp" && analysis?.pitchAvailable && Boolean(pitchPreferences[recording.url])}
+            {@const referenceOptions = managedRecordings.filter((candidate) => candidate.url !== recording.url)}
             <section class="score-recording" aria-label={recording.name}>
               <h4>{recording.name}</h4>
-              <audio controls preload="none" src={playbackRecordingUrl(recording.url, recordingVersions, sharedTiming, audioOffsets)} aria-label={"Preview " + recording.name}
+              <audio controls preload="none" src={playbackRecordingUrl(recording.url, recordingVersions, sharedTiming, audioOffsets, pitchPreferences)} aria-label={"Preview " + recording.name}
                 on:play={(event) => previewRecording(event.currentTarget)}></audio>
               <fieldset>
                 <legend>Voices</legend>
@@ -4251,20 +4288,35 @@
                     <option value="auto">Automatic ({recordingVersionLabels[manual === undefined ? analysis?.preferred ?? "original" : "original"]})</option>
                     {#each ["original", "speed", "warp"] as candidate}
                       {@const key = candidate as RecordingVersion}
+                      {@const fit = key === "warp" && pitchEnabled ? analysis?.correctedFit?.overall : analysis?.fits[key]}
                       <option value={key} disabled={key !== "original" && !analysis?.available[key]}>
-                        {recordingVersionLabels[key]}{analysis?.fits[key] != null
-                          ? " · " + (key !== "original" && !analysis.available[key] ? "Candidate fit " : "Pitch fit ") + Math.round(analysis.fits[key]! * 100) + " / 100"
+                        {recordingVersionLabels[key]}{fit != null
+                          ? " · " + (key !== "original" && !analysis?.available[key] ? "Candidate fit " : "Pitch fit ") + Math.round(fit * 100) + " / 100"
                           : key === "warp" && analysis?.anchors?.some((anchor) => anchor.recording !== anchor.automatic) ? " · Edited" : ""}
                       </option>
                     {/each}
                   </select>
                 </label>
+                {#if analysis?.pitchAvailable}
+                  <button type="button" aria-pressed={Boolean(pitchEnabled)} on:click={() => toggleRecordingPitch(recording.url)}>Gentle pitch correction</button>
+                {/if}
                 {#if analysis?.available.warp && analysis.anchors?.length}
                   <button type="button" disabled={!ready || preparing || applyingWarps.has(recording.url)} on:click={() => openTimingPreview(recording.url, recording.name, true)}>
                     {applyingWarps.has(recording.url) ? "Applying timing…" : "Adjust local timing"}
                   </button>
                 {/if}
               </div>
+              {#if referenceOptions.length}
+                <label>Alignment reference
+                  <select value={recordingReferences[recording.url] ?? ""}
+                    on:change={(event) => selectRecordingReference(recording.url, event.currentTarget.value)}>
+                    <option value="">Score</option>
+                    {#each referenceOptions as reference (reference.url)}
+                      <option value={reference.url}>{reference.name}</option>
+                    {/each}
+                  </select>
+                </label>
+              {/if}
               {#if usable && !parts.length}<p class="muted">Add this recording with + in the mixer, or assign it to a voice here.</p>{/if}
               {#if analysis}
                 <p class="muted">

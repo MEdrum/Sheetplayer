@@ -47,6 +47,7 @@
   let previewRequest: AbortController | undefined;
   let previewPending = false;
   let previewedOffset = 0;
+  let previewFits: Record<number, number> = {};
   let bufferMap: WarpPoint[] | undefined;
   let submitted = false;
   let tapping = false;
@@ -92,10 +93,11 @@
   $: displayedTime = continuous || playing || tapping
     ? Math.max(0, Math.min(tapping && local?.renderedMap ? scoreTimeAt(local.renderedMap, start + position) : start + position,
         local?.duration ?? Infinity)) : selectedBeat?.time ?? start;
-  $: certainty = local ? local.confidence.reduce<WarpAnchor | undefined>((best, point) =>
-    !best || Math.abs(point.score - displayedTime) < Math.abs(best.score - displayedTime) ? point : best, undefined)?.fit : null;
+  $: confidence = local?.confidence.map((point) => ({ ...point, fit: previewFits[point.index] ?? point.fit })) ?? [];
+  $: certainty = confidence.reduce<WarpAnchor | undefined>((best, point) =>
+    !best || Math.abs(point.score - displayedTime) < Math.abs(best.score - displayedTime) ? point : best, undefined)?.fit;
   $: corrected = local?.marks.filter(({ key }) => Boolean(drafts[key])) ?? [];
-  $: confidenceParts = local?.confidence.map((point, index, points) => ({
+  $: confidenceParts = confidence.map((point, index, points) => ({
     ...point, from: index ? (points[index - 1].score + point.score) / 2 : 0,
     to: index + 1 < points.length ? (points[index + 1].score + point.score) / 2 : local?.duration ?? point.score
   })) ?? [];
@@ -201,12 +203,13 @@
     try {
       const advance = drafts[point.index] ?? 0;
       const signal = AbortSignal.any([request.signal, controller.signal]);
-      const { bytes, map } = await local.preview(drafts, tapHints, point.index, start, start + length, signal);
+      const { bytes, map, fit } = await local.preview(drafts, tapHints, point.index, start, start + length, signal);
       const buffer = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(bytes);
       if (signal.aborted) return;
       recordingStart = start;
       recording = buffer;
       bufferMap = map;
+      if (fit) previewFits = Object.fromEntries(fit.map(([index, value]) => [index, value / 100]));
       previewedOffset = advance;
       if (playing) pendingAdvance = advance;
     } catch (error) {
@@ -856,7 +859,7 @@
         {/each}
         <span class="cursor" style:left={100 * displayedTime / local.duration + "%"} aria-hidden="true"></span>
       </div>
-      <p class="muted">Bar height shows automatic fit. Diamonds mark manual corrections.</p>
+      <p class="muted">Bar height shows the fit of the current timing. Diamonds mark manual corrections.</p>
     </div>
     <div class="timing-navigation">
       <button type="button" aria-label="Previous measure" disabled={selectedBeat.occurrence === local.beats[0].occurrence} on:click={() => stepMeasure(-1)}>‹</button>

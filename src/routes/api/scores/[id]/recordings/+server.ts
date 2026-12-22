@@ -10,6 +10,7 @@ import { error, json } from "@sveltejs/kit";
 import { recordingCacheControl } from "$lib/server/recording-cache";
 import { recordingPreview } from "$lib/server/recording-preview";
 import { queueRecordingAlignment, serveRecordingRendition } from "$lib/server/recording-warp";
+import { recordingSources, recordingSourceWithReference } from "$lib/server/recording-sources";
 import { audioRange } from "$lib/server/audio-range";
 import { accessStore } from "$lib/server/access-instance";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
@@ -101,9 +102,11 @@ const handleAudio: RequestHandler = async ({ locals, params, url, request, setHe
   if (version === "speed" || version === "warp" || url.searchParams.get("warp") === "1") {
     const score = accessibleScore(locals.sessionId, params.id);
     if (!score) throw error(404, "Score not found.");
-    return serveRecordingRendition(score, { key: recording.id, name: recording.name,
-      voices: recordingVoiceSet(url.searchParams.get("voices")?.split(",").filter(Boolean).map(Number)), load: () => readFile(path) },
-      request, version === "speed" ? "speed" : "warp");
+    const take = { key: recording.id, name: recording.name,
+      voices: recordingVoiceSet(url.searchParams.get("voices")?.split(",").filter(Boolean).map(Number)), load: () => readFile(path) };
+    const reference = url.searchParams.get("reference");
+    const selected = reference ? recordingSourceWithReference(take, recordingSources(score, profile), reference) : take;
+    return serveRecordingRendition(score, selected, request, version === "speed" ? "speed" : "warp");
   }
   const preview = await recordingPreview(url, request, path);
   if (preview) return preview;

@@ -4,10 +4,12 @@ import { promisify } from "node:util";
 import { parentPort, workerData } from "node:worker_threads";
 import { importer, midi } from "@coderline/alphatab";
 import { alignmentNotes } from "../client/alignment-score";
-import { alignmentFrameMs, alignmentRate, alignmentSearchSeconds, alignmentSeconds, recordingFeatures, scoreFeatures } from "../client/alignment-features";
+import { alignmentFrameMs, alignmentRate, alignmentSearchSeconds, alignmentSeconds, recordingFeatures, retuneFeatures, scoreFeatures } from "../client/alignment-features";
 import { matchPitchFeatures } from "../client/alignment-match";
 import { findRecordingOpening, openingFrameStride } from "../client/alignment-start";
-import { compareRecordingWarp, fitConstrainedWarp, warpMaxRate, warpSearchSeconds, type WarpPoint } from "../client/alignment-warp";
+import { compareRecordingWarp, fitConstrainedWarp, measureWarpFit, warpMaxRate, warpSearchSeconds, type WarpPoint } from "../client/alignment-warp";
+import { estimateTuning, gentleCorrection, pitchShiftAt } from "../client/alignment-tuning";
+import { scoreWithReference } from "../client/alignment-reference";
 import type { WarpHint } from "../score-timing";
 import { recordingGain } from "../client/recording-gain";
 import { recordingMatchesVoice } from "../client/recording-voices";
@@ -20,10 +22,11 @@ const controller = new AbortController();
 parentPort!.on("message", () => controller.abort());
 
 async function analyze() {
-  const { path, pcmPath, ffmpeg, allowedFormats, xml, name, groups, assignments, voices, pins, hints } = workerData as {
+  const { path, pcmPath, ffmpeg, allowedFormats, xml, name, groups, assignments, voices, pins, hints, referencePath, graph, context, measureMap } = workerData as {
     path: string; pcmPath: string; ffmpeg: string; allowedFormats: string; xml: string; name: string;
     groups: VoiceGroup[]; assignments: MidiTrackAssignments | null;
-    voices?: number[]; pins?: WarpPoint[]; hints?: WarpHint[];
+    voices?: number[]; pins?: WarpPoint[]; hints?: WarpHint[]; referencePath?: string;
+    graph?: WarpPoint[]; context?: { before: WarpPoint[]; after: WarpPoint[] }; measureMap?: WarpPoint[];
   };
   const score = importer.ScoreLoader.loadScoreFromBytes(new TextEncoder().encode(xml));
   const indexes = score.tracks.filter(({ name: label, index }) => {
@@ -41,9 +44,10 @@ async function analyze() {
   const inputArgs = ["-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", allowedFormats, "-threads", "1"];
   const signal = controller.signal;
   parentPort!.postMessage({ seconds });
-  let recordingStart = pins ? Math.max(0, Math.floor(pins[0].recording)) : 0;
+  const bounds = measureMap ?? pins;
+  let recordingStart = bounds ? Math.max(0, Math.floor(context?.before[0]?.recording ?? bounds[0].recording)) : 0;
   // Query container duration before decoding. Pinned edits already specify their own recording window.
-  if (!pins && notes.length) {
+  if (!bounds && notes.length) {
     const probe = await execute(ffmpeg, ["-hide_banner", ...inputArgs, "-i", path, "-t", "0", "-f", "null", "-"],
       { signal, timeout: 5000 }).catch(() => undefined);
     signal.throwIfAborted();
@@ -82,7 +86,8 @@ async function analyze() {
   }
 
   // Decode the window that can match this score, with room for a lead-in and a slower performance.
-  const decodeSeconds = pins ? Math.ceil(pins.at(-1)!.recording - recordingStart) + 1 : seconds;
+  const decodeSeconds = bounds ? Math.ceil((context?.after.at(-1)?.recording ?? bounds.at(-1)!.recording) - recordingStart) + 1 : seconds;
+  if (bounds) parentPort!.postMessage({ seconds: decodeSeconds });
   await execute(ffmpeg, [
     "-v", "error", ...inputArgs, "-ss", String(recordingStart), "-i", path, "-map", "0:a:0", "-ac", "2", "-ar", String(alignmentRate),
     "-t", String(decodeSeconds), "-f", "f32le", pcmPath
@@ -96,18 +101,9 @@ async function analyze() {
     channels[1][i] = pcm.readFloatLE(i * 8 + 4);
     mono[i] = (channels[0][i] + channels[1][i]) * .5;
   }
-  if (pins) return { map: fitConstrainedWarp(scoreFeatures(notes, Infinity), recordingFeatures([mono], decodeSeconds), pins, recordingStart, hints) };
   const gain = recordingGain({ sampleRate: alignmentRate, numberOfChannels: channels.length, getChannelData: (index) => channels[index] });
   if (!notes.length) return { timing: null, gain, comparison: null };
-  const observed = recordingFeatures([mono], seconds);
-  // Fixed-offset matching only needs the opening excerpt. Keep its FFT size independent of the full warp length.
-  const frames = Math.min(observed.frames, offsetSeconds * 1000 / alignmentFrameMs);
-  const excerpt = {
-    frames,
-    activity: observed.activity.map((channel) => channel.subarray(0, frames)),
-    onsets: observed.onsets.map((channel) => channel.subarray(0, frames))
-  };
-  const timing = matchPitchFeatures(scoreFeatures(notes), excerpt);
+  const observed = recordingFeatures([mono], decodeSeconds);
   const expected = scoreFeatures(notes, Infinity);
   // Include rests after the selected voice's final note so the fit covers the score.
   const scoreFrames = Math.ceil(end / alignmentFrameMs);
@@ -121,12 +117,89 @@ async function analyze() {
     }
     expected.frames = scoreFrames;
   }
-  const offsetMs = timing.offsetMs !== null && Math.abs(timing.offsetMs) <= 10250 ? timing.offsetMs : null;
-  const comparison = compareRecordingWarp(expected, observed, true, offsetMs ?? 0);
-  for (const map of [comparison.speed, comparison.warp]) {
-    for (const point of map ?? []) point.recording += recordingStart;
+  let guide = expected;
+  if (referencePath && !measureMap) {
+    try {
+      await execute(ffmpeg, ["-v", "error", ...inputArgs, "-i", referencePath, "-map", "0:a:0", "-ac", "1",
+        "-ar", String(alignmentRate), "-t", String(seconds), "-f", "f32le", pcmPath], { signal, timeout: 25000 + seconds * 200 });
+      const bytes = await readFile(pcmPath);
+      guide = scoreWithReference(expected, recordingFeatures([new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)], seconds));
+    } catch { signal.throwIfAborted(); }
+    finally { await rm(pcmPath, { force: true }); }
   }
-  return { timing: { ...timing, offsetMs: offsetMs === null ? null : offsetMs + recordingStart * 1000 }, gain, comparison };
+  const shift = (map: WarpPoint[], start: number) => map.map(({ score, recording }) => ({ score, recording: recording + start }));
+  const tuningFor = (map: WarpPoint[]) => estimateTuning(expected, observed, shift(map, -recordingStart));
+  const withTuning = (curve: ReturnType<typeof tuningFor>) => curve.length
+    ? retuneFeatures(observed, (time) => pitchShiftAt(curve, time)) : observed;
+  const metrics = (map: WarpPoint[], anchors = map) => {
+    const curve = gentleCorrection(tuningFor(map));
+    return {
+      fit: measureWarpFit(expected, observed, map, anchors, recordingStart),
+      correctedFit: curve.length ? measureWarpFit(expected, withTuning(curve), map, anchors, recordingStart) : undefined,
+      pitch: curve.map(({ time, cents }) => ({ time: time + recordingStart, cents }))
+    };
+  };
+  if (measureMap) return { map: measureMap, ...metrics(measureMap, graph) };
+  if (pins) {
+    const coarse = fitConstrainedWarp(guide, observed, pins, recordingStart, hints, true);
+    if (!coarse) return { map: null };
+    const initial = context ? [...context.before, ...coarse, ...context.after] : coarse;
+    const tuned = withTuning(tuningFor(initial));
+    const fitted = tuned === observed ? coarse : fitConstrainedWarp(guide, tuned, pins, recordingStart, hints, true) ?? coarse;
+    const map = context ? [...context.before, ...fitted, ...context.after] : fitted;
+    return { map, ...metrics(map, graph) };
+  }
+  // Fixed-offset matching only needs the opening excerpt.
+  const excerpt = scoreFeatures(notes);
+  const matchOpening = (features: typeof observed) => {
+    const frames = Math.min(features.frames, offsetSeconds * 1000 / alignmentFrameMs);
+    return matchPitchFeatures(excerpt, {
+      frames, activity: features.activity.map((channel) => channel.subarray(0, frames)),
+      onsets: features.onsets.map((channel) => channel.subarray(0, frames))
+    });
+  };
+  const usableOffset = (match: ReturnType<typeof matchOpening>) =>
+    match.offsetMs !== null && Math.abs(match.offsetMs) <= (recordingStart ? alignmentSearchSeconds * 1000 : 10250) ? match.offsetMs : null;
+  let timing = matchOpening(observed);
+  const coarse = compareRecordingWarp(guide, observed, true, usableOffset(timing) ?? undefined, true);
+  const offset = (usableOffset(timing) ?? coarse.searchOffsetMs ?? 0) / 1000;
+  const duration = Math.floor(expected.frames / 10) / 10;
+  const straight = [{ score: 0, recording: offset }, { score: duration, recording: duration + offset }];
+  const initial = coarse.preferred === "speed" ? coarse.speed! : coarse.warp ?? coarse.speed ?? straight;
+  const tuning = tuningFor(shift(initial, recordingStart));
+  const tuned = withTuning(tuning);
+  if (tuned !== observed) {
+    const refined = matchOpening(tuned);
+    if (usableOffset(refined) !== null && (usableOffset(timing) === null || refined.reliability > timing.reliability)) timing = refined;
+  }
+  const offsetMs = usableOffset(timing);
+  const comparison = tuned === observed ? coarse : compareRecordingWarp(guide, tuned, true, offsetMs ?? undefined, true);
+  const fallbackOffset = (offsetMs ?? comparison.searchOffsetMs ?? offset * 1000) / 1000;
+  const fixed = [{ score: 0, recording: fallbackOffset }, { score: duration, recording: duration + fallbackOffset }];
+  if (!comparison.warp && tuning.length && duration >= 3) {
+    // A pitched rendition can still be useful when the timing only needs an offset.
+    const base = comparison.speed ?? fixed;
+    const intervals = Math.max(2, Math.ceil(duration / 4));
+    comparison.warp = Array.from({ length: intervals + 1 }, (_, i) => {
+      const score = i * duration / intervals;
+      return { score, recording: base[0].recording + (base[1].recording - base[0].recording) * score / duration };
+    });
+  }
+  if (comparison.speed) comparison.speed = shift(comparison.speed, recordingStart);
+  if (comparison.warp) comparison.warp = shift(comparison.warp, recordingStart);
+  const originalFit = measureWarpFit(expected, observed, shift(fixed, recordingStart)).overall;
+  if (offsetMs !== null) comparison.originalFit = originalFit;
+  if (comparison.speed) comparison.speedFit = measureWarpFit(expected, observed, comparison.speed, undefined, recordingStart).overall;
+  const measured = comparison.warp ? metrics(comparison.warp) : undefined;
+  if (measured) {
+    comparison.warpFit = measured.fit.overall;
+    comparison.localFits = measured.fit.local;
+    if (comparison.preferred === "original" && offsetMs === null &&
+        (measureWarpFit(expected, tuned, comparison.warp!, undefined, recordingStart).overall ?? 0) >= .5) {
+      comparison.preferred = "warp";
+    }
+  }
+  return { timing: { ...timing, offsetMs: offsetMs === null ? null : offsetMs + recordingStart * 1000 }, gain, comparison, ...measured };
 }
 
 void analyze().then((result) => parentPort!.postMessage(result));
