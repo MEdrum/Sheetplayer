@@ -73,6 +73,22 @@ it("improves a local timing error from the original playback offset", () => {
   expect(Math.abs(warpRecordingAt(alignment.warp!, 8) - stretch(8000) / 1000)).toBeLessThan(.25);
 });
 
+it("aligns phrase entrances after rests when sustained notes overlap at the original offset", () => {
+  const notes = Array.from({ length: 10 }, (_, index) => ({
+    pitch: 60 + (index * 7) % 17, start: index * 4000, end: index * 4000 + 3000
+  }));
+  const entranceDelay = (index: number) => index >= 3 && index <= 6 ? 400 : 0;
+  const observed = scoreFeatures(notes.map(({ pitch, start, end }, index) => ({
+    pitch, start: start + 1000 + entranceDelay(index), end: end + 1000
+  })));
+  const { warp } = compareRecordingWarp(scoreFeatures(notes), observed, true, 1000);
+  expect(warp).not.toBeNull();
+  for (const index of [3, 4, 5, 6]) {
+    const time = notes[index].start / 1000;
+    expect(Math.abs(warpRecordingAt(warp!, time) - (time + 1.4))).toBeLessThan(.25);
+  }
+});
+
 it("refits intervening notes while passing through exact user timing points", () => {
   const notes = Array.from({ length: 32 }, (_, i) => ({
     pitch: 55 + (i * 13 + Math.floor(i / 5)) % 27, start: i * 500, end: i * 500 + 430

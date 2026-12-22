@@ -45,14 +45,49 @@ function frames(features: PitchFeatures) {
       return sum / hop;
     });
     const norm = Math.hypot(...row);
-    return norm > .15 ? row.map((value) => value / norm) : row.fill(0);
+    return {
+      activity: norm > .15 ? row.flatMap((weight, pitch) => weight ? [{ pitch, weight: weight / norm }] : []) : [],
+      starts: features.onsets.flatMap((channel, pitch) => {
+        let weight = 0;
+        for (let j = 0; j < hop; j++) weight = Math.max(weight, channel[index * hop + j]);
+        return weight >= .2 ? [{ pitch, weight }] : [];
+      }),
+      sounding: Math.min(1, norm)
+    };
   });
+}
+
+function timingSimilarity(score: ReturnType<typeof frames>, recording: ReturnType<typeof frames>) {
+  const heard = recording.map(({ activity, starts }) => ({
+    activity: new Map(activity.map(({ pitch, weight }) => [pitch, weight])),
+    starts: new Map(starts.map(({ pitch, weight }) => [pitch, weight]))
+  }));
+  // Measure the breath immediately before a phrase as well as the sung notes.
+  const breath = score.map(({ activity }, i) => activity.length === 0 &&
+    (Boolean(score[i + 1]?.starts.length) || Boolean(score[i + 2]?.starts.length)));
+  const active = score.map(({ activity }, i) => activity.length > 0 || breath[i]);
+  // Always check the phrase boundary. A periodic holdout can otherwise miss every entrance.
+  const checkFit = (frame: number) => hold(frame) || breath[frame] || score[frame].starts.length > 0;
+  function similarity(i: number, j: number) {
+    const target = score[i], take = heard[j];
+    if (!target || !take) return 0;
+    if (breath[i]) return 1 - recording[j].sounding;
+    const pitchFit = target.activity.reduce((sum, { pitch, weight }) => sum + weight * (take.activity.get(pitch) ?? 0), 0);
+    if (!target.starts.length) return pitchFit;
+    let attackFit = 0;
+    for (const { pitch } of target.starts) {
+      attackFit += Math.max(take.starts.get(pitch) ?? 0,
+        .45 * (heard[j - 1]?.starts.get(pitch) ?? 0), .45 * (heard[j + 1]?.starts.get(pitch) ?? 0));
+    }
+    return .55 * pitchFit + .45 * Math.min(1, attackFit / target.starts.length);
+  }
+  return { active, similarity, checkFit };
 }
 
 /** Refit pitch activity between hard anchors. Times on the supplied pins stay exact. */
 export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatures, pins: WarpPoint[],
     recordingStart = 0, hints: WarpHint[] = []): WarpPoint[] | null {
-  const score = frames(expected), recording = frames(observed);
+  const { similarity } = timingSimilarity(frames(expected), frames(observed));
   const guidance = new Map<number, { recording: number; tolerance: number; weight: number }>();
   for (const hint of hints) {
     const center = Math.round(hint.score / frameSeconds);
@@ -74,8 +109,7 @@ export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatu
     const d = Math.round((right.recording - recordingStart) / frameSeconds);
     if (b - a >= 5 && d > c) {
       const path = findWarpPath(b - a, d - c, { offset: 0, rate: (d - c) / (b - a) }, 45, (i, j) => {
-        const heard = recording[c + j], target = score[a + i];
-        const fit = heard && target ? target.reduce((sum, weight, pitch) => sum + weight * heard[pitch], 0) : 0;
+        const fit = similarity(a + i, c + j);
         const guide = guidance.get(a + i);
         if (!guide) return fit;
         const beyond = Math.max(0, Math.abs((c + j) * frameSeconds - guide.recording) - guide.tolerance);
@@ -100,7 +134,7 @@ export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatu
   return map;
 }
 
-/** Fit using pitch activity, withholding short phrases to check against a fixed offset. */
+/** Fit the timing of sustained pitches, attacks and the rests leading into phrases. */
 export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFeatures, allowProcessed = true,
     originalOffsetMs?: number): WarpComparison {
   const result: WarpComparison = { originalFit: null, speedFit: null, warpFit: null, speed: null, warp: null, preferred: "original" };
@@ -108,18 +142,11 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
   const recording = frames(observed);
   const n = score.length, m = recording.length;
   if (n < 30 || m < 20) return result;
-  const sparse = score.map((row) => row.flatMap((weight, pitch) => weight ? [{ pitch, weight }] : []));
-  const similarity = (i: number, j: number) => {
-    const heard = recording[j];
-    if (!heard) return 0;
-    let sum = 0;
-    for (const { pitch, weight } of sparse[i]) sum += weight * heard[pitch];
-    return sum;
-  };
+  const { active, similarity, checkFit } = timingSimilarity(score, recording);
   function evaluate(lookup: (frame: number) => number, withheld: boolean, step = 1) {
     let count = 0, total = 0;
     for (let frame = 0; frame < n; frame += step) {
-      if (hold(frame) !== withheld || !sparse[frame].length) continue;
+      if (!active[frame] || (withheld ? !checkFit(frame) : hold(frame))) continue;
       total += similarity(frame, lookup(frame));
       count++;
     }
@@ -136,7 +163,7 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
   if (!allowProcessed || result.originalFit >= .99) return result;
   let speed = { offset: 0, rate: 1, match: -1 };
   function trySpeed(offset: number, rate: number, step: number) {
-    if (offset < 0 || offset > 250 || rate < .65 || rate > warpMaxRate || offset + rate * n > m) return;
+    if (offset < 0 || offset > 250 || rate < .65 || rate > warpMaxRate || Math.round(offset + rate * (n - 1)) >= m) return;
     const match = evaluate((frame) => Math.round(offset + rate * frame), false, step);
     if (match > speed.match) speed = { offset, rate, match };
   }
@@ -159,15 +186,30 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
   }
   if (m < n * .65) return result;
   const center = speed.match >= 0 ? speed : { offset: Math.max(0, lag), rate: 1 };
-  const threshold = Math.max(.36, result.originalFit + .035, (result.speed ? result.speedFit! : 0) + .015);
-  const active = sparse.map((row) => row.length > 0);
-  let optimized = optimizeWarp(n, lag, null, similarity, active);
+  const threshold = Math.max(.36, result.originalFit + .035, (result.speed ? result.speedFit! : 0) + .03);
+  const phraseBounds: number[] = [];
+  const silent = (index: number) => score[index].activity.length === 0;
+  for (let frame = 8; frame <= n - 8; frame++) {
+    const entrance = !silent(frame) && silent(frame - 1) && silent(frame - 2) && silent(frame - 3);
+    const release = silent(frame) && !silent(frame - 1) && silent(frame + 1) && silent(frame + 2);
+    if (!entrance && !release) continue;
+    const previous = phraseBounds.at(-1);
+    if (previous === undefined || frame - previous >= 7) phraseBounds.push(frame);
+    else if (entrance && silent(previous)) phraseBounds[phraseBounds.length - 1] = frame;
+  }
+  const grid = new Set(Array.from({ length: Math.ceil((n - 20) / 40) }, (_, index) => index * 40));
+  for (const bound of phraseBounds) {
+    const nearest = Math.round(bound / 40) * 40;
+    if (Math.abs(bound - nearest) < 7) grid.delete(nearest);
+  }
+  const anchors = [...grid, ...phraseBounds, n].sort((a, b) => a - b);
+  let optimized = optimizeWarp(anchors, lag, null, similarity, active, checkFit, center.rate);
   for (const width of [30, 80]) {
     const alignment = findWarpPath(n, m, center, width, similarity);
     if (!alignment) continue;
-    const guide = smoothWarpPath(alignment.path, alignment.end);
-    const candidate = optimizeWarp(n, lag, guide, similarity, active);
-    if (candidate.fit > optimized.fit) optimized = candidate;
+    const guide = smoothWarpPath(alignment.path, alignment.end, anchors);
+    const candidate = optimizeWarp(anchors, lag, guide, similarity, active, checkFit, center.rate);
+    if (candidate.merit > optimized.merit) optimized = candidate;
     if (!alignment.touchesEdge && optimized.fit >= threshold) break;
   }
   result.warpFit = optimized.fit;
@@ -185,9 +227,9 @@ type FrameKnot = { x: number; y: number };
  * Optimize the rendered interpolation itself. Every column includes the original timing,
  * so the no-correction path is feasible and scored by the same objective as every other path.
  */
-function optimizeWarp(n: number, lag: number, guide: FrameKnot[] | null,
-    similarity: (i: number, j: number) => number, active: boolean[]) {
-  const anchors = guide?.map(({ x }) => x) ?? Array.from({ length: Math.ceil((n - 20) / 40) }, (_, index) => index * 40).concat(n);
+function optimizeWarp(anchors: number[], lag: number, guide: FrameKnot[] | null,
+    similarity: (i: number, j: number) => number, active: boolean[],
+    checkFit: (frame: number) => boolean, steadyRate: number) {
   const candidates = anchors.map((x, index) => {
     const baseline = x + lag;
     const proposed = guide?.[index].y;
@@ -196,7 +238,7 @@ function optimizeWarp(n: number, lag: number, guide: FrameKnot[] | null,
       .filter((y) => y >= 0 || y === baseline);
   });
   const parents: number[][] = [];
-  let previous = candidates[0].map((y) => ({ fit: 0, training: 0, movement: Math.abs(y - lag) }));
+  let previous = candidates[0].map((y) => ({ fit: 0, merit: 0, training: 0, movement: Math.abs(y - lag) }));
   for (let k = 1; k < anchors.length; k++) {
     const start = anchors[k - 1], end = anchors[k], duration = end - start;
     const used = Array.from({ length: duration }, (_, i) => start + i).filter((frame) => active[frame]);
@@ -204,7 +246,7 @@ function optimizeWarp(n: number, lag: number, guide: FrameKnot[] | null,
     const baselineTraining = training.reduce((sum, i) => sum + similarity(i, i + lag), 0);
     const parent: number[] = [];
     const current = candidates[k].map((right, to) => {
-      let best = { fit: -Infinity, training: -Infinity, movement: Infinity };
+      let best = { fit: -Infinity, merit: -Infinity, training: -Infinity, movement: Infinity };
       for (let from = 0; from < candidates[k - 1].length; from++) {
         const left = candidates[k - 1][from], prior = previous[from];
         const rate = (right - left) / duration;
@@ -212,16 +254,20 @@ function optimizeWarp(n: number, lag: number, guide: FrameKnot[] | null,
         let fit = 0, support = 0;
         for (const frame of used) {
           const value = similarity(frame, Math.round(left + (frame - start) * rate));
-          if (hold(frame)) fit += value;
-          else support += value;
+          if (checkFit(frame)) fit += value;
+          if (!hold(frame)) support += value;
         }
         // Avoid gains on a small measured subset that spoil the rest of the passage.
         if (support + training.length * .025 + 1e-8 < baselineTraining) continue;
         const total = prior.fit + fit, totalSupport = prior.training + support;
+        // A small local fit gain does not justify a large change in tempo.
+        // Offset-only playback stays a zero-penalty candidate.
+        const deviation = Math.min(Math.abs(rate - steadyRate), Math.abs(rate - 1));
+        const merit = prior.merit + fit - duration * .4 * deviation ** 2;
         const movement = prior.movement + Math.abs(right - end - lag);
-        if (total > best.fit + 1e-8 || (Math.abs(total - best.fit) <= 1e-8 &&
+        if (merit > best.merit + 1e-8 || (Math.abs(merit - best.merit) <= 1e-8 &&
             (totalSupport > best.training + 1e-8 || (Math.abs(totalSupport - best.training) <= 1e-8 && movement < best.movement)))) {
-          best = { fit: total, training: totalSupport, movement };
+          best = { fit: total, merit, training: totalSupport, movement };
           parent[to] = from;
         }
       }
@@ -230,8 +276,9 @@ function optimizeWarp(n: number, lag: number, guide: FrameKnot[] | null,
     parents.push(parent);
     previous = current;
   }
-  let index = previous.reduce((best, entry, i) => entry.fit > previous[best].fit + 1e-8 ||
-    (Math.abs(entry.fit - previous[best].fit) <= 1e-8 && entry.movement < previous[best].movement) ? i : best, 0);
+  let index = previous.reduce((best, entry, i) => entry.merit > previous[best].merit + 1e-8 ||
+    (Math.abs(entry.merit - previous[best].merit) <= 1e-8 && entry.movement < previous[best].movement) ? i : best, 0);
+  const merit = previous[index].merit;
   const knots = new Array<FrameKnot>(anchors.length);
   for (let k = anchors.length - 1; k >= 0; k--) {
     knots[k] = { x: anchors[k], y: candidates[k][index] };
@@ -243,7 +290,7 @@ function optimizeWarp(n: number, lag: number, guide: FrameKnot[] | null,
     const left = knots[k - 1], right = knots[k];
     const rate = (right.y - left.y) / (right.x - left.x);
     for (let frame = left.x; frame < right.x; frame++) {
-      if (!hold(frame) || !active[frame]) continue;
+      if (!checkFit(frame) || !active[frame]) continue;
       const value = similarity(frame, Math.round(left.y + (frame - left.x) * rate));
       const nearest = frame - left.x <= right.x - frame ? k - 1 : k;
       totals[nearest].sum += value;
@@ -252,7 +299,7 @@ function optimizeWarp(n: number, lag: number, guide: FrameKnot[] | null,
       count++;
     }
   }
-  return { knots, fit: count ? sum / count : 0, localFits: totals.map((row) => row.count ? row.sum / row.count : null) };
+  return { knots, merit, fit: count ? sum / count : 0, localFits: totals.map((row) => row.count ? row.sum / row.count : null) };
 }
 
 function findWarpPath(n: number, m: number, center: { offset: number; rate: number }, width: number,
@@ -307,10 +354,10 @@ function findWarpPath(n: number, m: number, center: { offset: number; rate: numb
   return { path, end, touchesEdge };
 }
 
-function smoothWarpPath(path: Int32Array, end: number) {
+function smoothWarpPath(path: Int32Array, end: number, anchors: number[]) {
   const n = path.length;
   const knots: { x: number; y: number }[] = [];
-  for (let x = 0; x < n - 20; x += 40) {
+  for (const x of anchors.slice(0, -1)) {
     const first = Math.max(0, x - 12);
     const offsets = Array.from(path.slice(first, Math.min(n, x + 13)), (y, index) => y - first - index)
       .sort((a, b) => a - b);
