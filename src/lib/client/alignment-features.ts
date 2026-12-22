@@ -91,9 +91,11 @@ function spectralPeaks(magnitude: Float64Array): Peak[] {
   return peaks.sort((a, b) => b.amplitude - a.amplitude).slice(0, 24);
 }
 
-export function recordingFeatures(channels: readonly Float32Array[], maxSeconds = alignmentSeconds + alignmentSearchSeconds): PitchFeatures {
-  const frames = Math.min(Math.ceil((channels[0]?.length ?? 0) / hop),
-    maxSeconds * 1000 / alignmentFrameMs);
+export function recordingFeatures(channels: readonly Float32Array[], maxSeconds = alignmentSeconds + alignmentSearchSeconds,
+    frameStride = 1): PitchFeatures {
+  const step = hop * frameStride;
+  const frames = Math.min(Math.ceil((channels[0]?.length ?? 0) / step),
+    Math.floor(maxSeconds * 1000 / (alignmentFrameMs * frameStride)));
   const result = features(frames);
   const fft = new AlignmentFFT(spectrumSize);
   const real = new Float64Array(spectrumSize);
@@ -102,7 +104,7 @@ export function recordingFeatures(channels: readonly Float32Array[], maxSeconds 
   const framePeaks = new Float64Array(frames);
   let strongest = 0;
   for (let frame = 0; frame < frames; frame++) {
-    const start = frame * hop - windowSize / 2;
+    const start = frame * step - windowSize / 2;
     magnitude.fill(0);
     for (const samples of channels) {
       real.fill(0); imaginary.fill(0);
@@ -146,6 +148,7 @@ export function recordingFeatures(channels: readonly Float32Array[], maxSeconds 
     for (const channel of result.activity) energy += channel[frame] ** 2;
     if (energy > 0) for (const channel of result.activity) channel[frame] /= Math.sqrt(energy);
   }
+  if (frameStride > 1) return result;
   // Preserve the rising edge of each note without making the score match depend
   // on the singer's overall loudness. A centered window sees weak signal before an onset.
   for (let frame = 0; frame < frames; frame++) {

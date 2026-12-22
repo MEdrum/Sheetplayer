@@ -1,4 +1,6 @@
 export type RecordingVersion = "original" | "speed" | "warp";
+export const minRecordingAdvanceMs = -120000;
+export const maxRecordingAdvanceMs = 24 * 60 * 60 * 1000;
 export type WarpPoint = { score: number; recording: number };
 export type TapHints = Record<number, { advance: number; tolerance: number }>;
 export type WarpHint = WarpPoint & { tolerance: number };

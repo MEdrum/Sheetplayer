@@ -9,7 +9,7 @@
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { clickSamples, metronomeSounds, scheduleClick, synthSounds, type MetronomeSound } from "$lib/client/playback-sounds";
   import { playCountIn } from "$lib/client/count-in";
-  import { beatTimingKey, beatTimingSeconds, emptyScoreTiming, type LocalTimingPreview, type RecordingAlignment, type RecordingVersion, type SharedScoreTiming, type TapHints, type WarpAnchor } from "$lib/score-timing";
+  import { beatTimingKey, beatTimingSeconds, emptyScoreTiming, maxRecordingAdvanceMs, minRecordingAdvanceMs, type LocalTimingPreview, type RecordingAlignment, type RecordingVersion, type SharedScoreTiming, type TapHints, type WarpAnchor } from "$lib/score-timing";
   import { renderTimingGuide } from "$lib/client/timing-guide";
   import { alignmentNotes } from "$lib/client/alignment-score";
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
@@ -3150,7 +3150,7 @@
 
   function setRecordingOffset(url: string, value: number | null) {
     if (!selected || (value !== null && !Number.isFinite(value))) return;
-    const advance = value === null ? null : Math.round(Math.max(-120000, Math.min(120000, value)));
+    const advance = value === null ? null : Math.round(Math.max(minRecordingAdvanceMs, Math.min(maxRecordingAdvanceMs, value)));
     const previous = selectedStems();
     if (advance === null) {
       audioOffsets = Object.fromEntries(Object.entries(audioOffsets).filter(([key]) => key !== url && !key.endsWith(":" + url)));
@@ -4217,7 +4217,7 @@
                 </div>
               </fieldset>
               <div class="toolbar">
-                <label>Advance (ms) <input type="number" min="-120000" max="120000" step="5" placeholder="Unknown" value={recordingOffset ?? ""}
+                <label>Advance (ms) <input type="number" min={minRecordingAdvanceMs} max={maxRecordingAdvanceMs} step="5" placeholder="Unknown" value={recordingOffset ?? ""}
                   on:change={(event) => setRecordingOffset(recording.url, event.currentTarget.value === "" ? null : event.currentTarget.valueAsNumber)} /></label>
                 <button type="button" data-recording-command="clearOffset" disabled={manual === undefined}
                   on:click={() => setRecordingOffset(recording.url, null)}>Use detected offset <ShortcutBadge binding={shortcutFor("clearOffset", overrides)} /></button>

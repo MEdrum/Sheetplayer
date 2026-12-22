@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { clickSamples, scheduleClick } from "$lib/client/playback-sounds";
-  import { scoreTimeAt, sourceTimeAt, warpPreviewDelta, type LocalTimingPreview, type TapHints, type WarpAnchor, type WarpPoint } from "$lib/score-timing";
+  import { maxRecordingAdvanceMs, minRecordingAdvanceMs, scoreTimeAt, sourceTimeAt, warpPreviewDelta, type LocalTimingPreview, type TapHints, type WarpAnchor, type WarpPoint } from "$lib/score-timing";
   import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, tapRunCountIn, tapScoreTime, type BeatTapRun, type TapCalibration, type TapPlaybackRange } from "$lib/client/beat-taps";
   import { auditionBuffer, auditionTime } from "$lib/client/timing-audition";
 
@@ -83,8 +83,7 @@
 
   let controller: AbortController;
 
-  const limit = 120000;
-  $: offset = Math.max(-limit, Math.min(limit, base + rough + fine));
+  $: offset = Math.max(minRecordingAdvanceMs, Math.min(maxRecordingAdvanceMs, base + rough + fine));
   $: anchor = local?.beats[section]?.anchor;
   $: review = runs[activeRun];
   $: shownTaps = !tapPanel ? [] : tapping ? captured : review ? replayTimes(review) : [];
@@ -783,7 +782,7 @@
     if (coarse) rough = value;
     else fine = value;
     if (local) rememberPoint();
-    else if (playing) pendingAdvance = Math.max(-limit, Math.min(limit, base + rough + fine));
+    else if (playing) pendingAdvance = Math.max(minRecordingAdvanceMs, Math.min(maxRecordingAdvanceMs, base + rough + fine));
   }
 
   function rememberPoint() {
@@ -964,10 +963,10 @@
     {/if}
   {/if}
   {#if !local}<label>Base advance (seconds)
-    <input type="number" min="-120" max="120" step=".1" value={base / 1000}
+    <input type="number" min={minRecordingAdvanceMs / 1000} max={maxRecordingAdvanceMs / 1000} step=".1" value={base / 1000}
       on:change={(event) => {
         if (!Number.isFinite(event.currentTarget.valueAsNumber)) return;
-        base = Math.round(Math.max(-120, Math.min(120, event.currentTarget.valueAsNumber)) * 1000);
+        base = Math.max(minRecordingAdvanceMs, Math.min(maxRecordingAdvanceMs, Math.round(event.currentTarget.valueAsNumber * 1000)));
         rough = fine = 0;
         loadSection();
       }} />

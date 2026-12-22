@@ -2,7 +2,7 @@ import { error, json } from "@sveltejs/kit";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { env } from "$env/dynamic/private";
-import { emptyScoreTiming, recordingVoiceSet } from "$lib/score-timing";
+import { emptyScoreTiming, maxRecordingAdvanceMs, minRecordingAdvanceMs, recordingVoiceSet } from "$lib/score-timing";
 import { accessStore } from "$lib/server/access-instance";
 import { audioOptionId } from "$lib/server/catalog";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
@@ -107,8 +107,10 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
     accessStore().clearSharedTiming(score.id, recording);
     return json({ advance: null }, { headers });
   }
+  const min = recording ? (automatic ? -10250 : minRecordingAdvanceMs) : -250;
+  const max = recording ? (automatic ? 10250 : maxRecordingAdvanceMs) : 250;
   if (typeof recording !== "string" || typeof automatic !== "boolean" ||
-      !Number.isInteger(advance) || Math.abs(advance) > (recording ? (automatic ? 10250 : 120000) : 250) ||
+      !Number.isInteger(advance) || advance < min || advance > max ||
       (!recording && automatic)) throw error(400, "Invalid timing offset.");
   if (recording && !recordings.has(recording)) throw error(404, "Shared recording not found.");
   return json({ advance: accessStore().saveSharedTiming(score.id, recording, advance, automatic) }, { headers });
