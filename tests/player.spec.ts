@@ -2164,6 +2164,11 @@ test("records beat taps over the original, replays over the warp and deletes a r
   await tapStart;
   const tap = editor.getByRole("button", { name: "Tap beat" });
   await expect(tap).toBeEnabled();
+  const [target, panel] = await Promise.all([
+    tap.boundingBox(), editor.getByRole("region", { name: "Beat tap runs" }).boundingBox()
+  ]);
+  expect(target!.height).toBeGreaterThanOrEqual(100);
+  expect(target!.width).toBeGreaterThanOrEqual(panel!.width - 2);
   await expect.poll(() => editor.locator(".waveforms .cursor").evaluate((element) =>
     Number.parseFloat((element as HTMLElement).style.left))).toBeGreaterThan(0);
   await tap.press("Space");

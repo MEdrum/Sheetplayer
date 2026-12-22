@@ -923,16 +923,21 @@
     {#if tapPanel}
       <section class="tap-review" aria-label="Beat tap runs">
         <p class="muted">Tap along to the original recording from the selected beat to the end of the piece, or press Finish run to stop early. If a passage needs work, record another run there. Calibrate to the metronome to account for consistent early or late taps.</p>
+        {#if tapping || calibrating}
+          <button type="button" class="primary tap-beat" disabled={calibrating ? !calibrationBeats.length : !Number.isFinite(tapStarted)} bind:this={tapButton}
+            on:pointerdown={(event) => { if (event.isPrimary && event.button === 0) recordTap(event); }}
+            on:keydown={(event) => {
+              if (event.key !== " " && event.key !== "Enter") return;
+              event.preventDefault();
+              if (!event.repeat) recordTap(event);
+            }}
+            on:click={(event) => { if (event.detail === 0) recordTap(event); }}>
+            Tap beat
+            <span aria-hidden="true">Space or Enter</span>
+          </button>
+        {/if}
         <div class="toolbar">
           {#if tapping || calibrating}
-            <button type="button" class="primary" disabled={calibrating ? !calibrationBeats.length : !Number.isFinite(tapStarted)} bind:this={tapButton}
-              on:pointerdown={(event) => { if (event.isPrimary && event.button === 0) recordTap(event); }}
-              on:keydown={(event) => {
-                if (event.key !== " " && event.key !== "Enter") return;
-                event.preventDefault();
-                if (!event.repeat) recordTap(event);
-              }}
-              on:click={(event) => { if (event.detail === 0) recordTap(event); }}>Tap beat</button>
             {#if calibrating}
               <button type="button" on:click={() => finishCalibration(false)}>Cancel calibration</button>
               <span>{calibrationTaps.length} taps · Tap after two count-in clicks</span>
@@ -1011,6 +1016,11 @@
   .confidence-segment.low::before { background: var(--secondary); }
   .timing-mark { position: absolute; top: .25rem; width: .5rem; height: .5rem; transform: translateX(-50%) rotate(45deg); background: var(--secondary); outline: 1px solid currentColor; pointer-events: none; }
   .tap-review { border-block: 1px solid var(--line); padding-block: .5rem; margin-block: .5rem; }
+  .tap-beat { display: block; width: 100%; min-height: 6.875rem; margin-block: .65rem; font-size: 1.55rem; font-weight: 650; touch-action: manipulation; }
+  .tap-beat span { display: none; font-size: .95rem; font-weight: 400; }
+  @media (hover: hover) and (pointer: fine) {
+    .tap-beat span { display: block; }
+  }
   .tap-line { position: absolute; inset-block: 0; width: 2px; background: var(--secondary); pointer-events: none; }
   label { display: grid; margin-block: .6rem; gap: .3rem; }
 </style>
