@@ -9,6 +9,11 @@ export const maxListeningSeconds = 600;
 
 type TempoBar = { start: number; end: number; tempoChanges: readonly { tick: number; tempo: number }[] };
 
+// AlphaTab's MIDI sequencer starts at 120 BPM before the score's first tempo event.
+export function midiPrerollSeconds(tickShift: number, division = 960) {
+  return Math.max(0, tickShift) / (division * 2);
+}
+
 export function scoreSecondsAtTick(bars: readonly TempoBar[], through: number, initialTempo: number): number {
   let tempo = initialTempo;
   let time = 0;
@@ -71,6 +76,8 @@ interface ListeningMix {
   transpose: number;
   stems: { url: string; level: number; advance?: number }[];
   playbackRange?: synth.PlaybackRange;
+  prerollTicks?: number;
+  prerollSeconds?: number;
 }
 
 /** Bounces the configured mix to one native media resource before playback. */
@@ -105,15 +112,20 @@ export async function renderListeningMix(
     options.metronomeVolume = nativeClick ? mix.metronomeVolume : 0;
     options.trackVolume = mix.tracks;
     options.trackTranspositionPitches = new Map([...mix.tracks.keys()].map((index) => [index, mix.transpose]));
-    options.playbackRange = mix.playbackRange;
+    const shift = mix.prerollTicks ?? 0;
+    options.playbackRange = mix.playbackRange ? {
+      startTick: mix.playbackRange.startTick + shift, endTick: mix.playbackRange.endTick + shift
+    } : undefined;
     const exporter = await api.exportAudio(options);
     try {
       let written = 0;
+      let skip = mix.playbackRange ? 0 : Math.round((mix.prerollSeconds ?? 0) * sampleRate);
       while (written < length) {
         signal.throwIfAborted();
         const chunk = await exporter.render(1500);
         if (!chunk?.samples.length) break;
         for (let i = 0; i + 3 < chunk.samples.length && written < length; i += 4) {
+          if (skip > 0) { skip--; continue; }
           samples[written++] = (chunk.samples[i] + chunk.samples[i + 1] + chunk.samples[i + 2] + chunk.samples[i + 3]) / 4;
         }
       }

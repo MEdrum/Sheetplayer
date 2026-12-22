@@ -15,7 +15,7 @@
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
   import { RecordedVoiceEngine } from "$lib/client/audio-engine";
   import { silentTrack } from "$lib/client/silent-transport";
-  import { maxListeningSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
+  import { maxListeningSeconds, midiPrerollSeconds, renderListeningMix, scoreSecondsAtTick } from "$lib/client/background-listening";
   import { SystemFollow } from "$lib/client/system-follow";
   import { PitchPreview } from "$lib/client/pitch-preview";
   import ScorePdf from "$lib/components/ScorePdf.svelte";
@@ -93,6 +93,8 @@
     onValue: (value: number) => void;
   } | null = null;
   let teachMeAdvance = 0;
+  let scorePreroll = 0;
+  let scorePrerollTicks = 0;
   let localScoreAdvance = 0;
   let sharedTiming = emptyScoreTiming();
   let pendingSharedTiming: SharedScoreTiming | null = null;
@@ -141,6 +143,7 @@
   let pieceReference = "";
   let sliceReferenceDialog: HTMLDialogElement;
   let referenceStripId = "";
+  let sliceDialogMode: "source" | "reference" = "reference";
   $: referenceStrip = mixerRecordings.find(({ id }) => id === referenceStripId);
   let pitchPreferences: Record<string, boolean> = {};
   let applyingWarps = new Set<string>();
@@ -645,6 +648,8 @@
   }
 
   function releaseScore() {
+    sliceReferenceDialog?.close();
+    scorePreroll = scorePrerollTicks = 0;
     timingPreview = null;
     midiTrackDialog?.close();
     audioDialog?.close();
@@ -907,6 +912,8 @@
       const metronomeEvent = alphaTab.midi.MidiEventType.AlphaTabMetronome;
       api.midiEventsPlayedFilter = [metronomeEvent];
       api.midiLoad.on((file) => {
+        scorePrerollTicks = file.tickShift;
+        scorePreroll = midiPrerollSeconds(file.tickShift, file.division);
         metronomeTicks = file.events.flatMap((event) => event.type === metronomeEvent
           ? [{ tick: event.tick - file.tickShift, accent: (event as import("@coderline/alphatab").midi.AlphaTabMetronomeEvent).metronomeNumerator === 0 }]
           : []);
@@ -987,16 +994,16 @@
             followAhead(api, currentMeasure - 1, event.currentTick, bar.end, directSeek, event.modifiedTempo);
           }
         }
-        const seconds = event.currentTime * speed / 1000;
-        const whole = reachedEnd ? duration : Math.floor(seconds * 10) / 10;
+        const seconds = playbackToScoreTime(event.currentTime);
+        const whole = reachedEnd ? duration : Math.max(0, Math.floor(seconds * 10) / 10);
         if (current !== whole) current = whole;
-        const total = Math.round(event.endTime * speed / 100) / 10;
+        const total = Math.round(playbackToScoreTime(event.endTime) * 10) / 10;
         if (duration !== total) duration = total;
         // Count-in and stationary position events should not start the TeachMe track.
         if (!backgroundListening && playing && (event.isSeek || event.currentTick !== lastTick) && (event.currentTick > 0 || lastTick > 0)) {
           nextEngine.synchronize(seconds, event.currentTick, speed, recordedLevels, playbackMix ? 1 : outputVolume, event.isSeek, teachMeAdvance);
         }
-        publishLivePosition(api, event.isSeek, seconds);
+        publishLivePosition(api, event.isSeek, Math.max(0, seconds));
         lastTick = event.currentTick;
       });
       api.playbackRangeChanged.on(({ playbackRange }) => {
@@ -1082,10 +1089,18 @@
     return scoreSecondsAtTick(api.tickCache?.masterBars ?? [], position, api.score?.tempo ?? 120);
   }
 
+  function playbackToScoreTime(milliseconds: number) {
+    return milliseconds * speed / 1000 - scorePreroll;
+  }
+
+  function scoreToPlaybackTime(seconds: number) {
+    return (seconds + scorePreroll) * 1000 / speed;
+  }
+
   function scorePosition(api: AlphaTabApi) {
     if (listening) return listening.start + listening.audio.currentTime;
     if (livePausedAt !== undefined) return livePausedAt;
-    return api.timePosition * speed / 1000;
+    return Math.max(0, playbackToScoreTime(api.timePosition));
   }
 
   function syncListeningPosition() {
@@ -1098,7 +1113,7 @@
       reachedEnd = false;
       const position = scorePosition(renderer);
       if (liveSwitchMuted) current = position;
-      else renderer.timePosition = position * 1000 / speed;
+      else renderer.timePosition = scoreToPlaybackTime(position);
     }
   }
 
@@ -1301,7 +1316,7 @@
       cancelCountIn();
       storeBackgroundMode(enabled);
       if (!enabled) setAudioSessionType("auto");
-      if (api && ready) api.timePosition = position * 1000 / speed;
+      if (api && ready) api.timePosition = scoreToPlaybackTime(position);
       return;
     }
 
@@ -1332,7 +1347,7 @@
 
       liveSwitchMuted = true;
       applyLiveOutput();
-      api.timePosition = position() * 1000 / speed;
+      api.timePosition = scoreToPlaybackTime(position());
       starting = true;
       if (!await startLiveForSwitch(api, signal)) {
         if (stillCurrent()) audioError = "Live audio did not start. Background listening is still playing.";
@@ -1340,7 +1355,7 @@
       }
       if (!stillCurrent()) return;
       const at = position();
-      api.timePosition = at * 1000 / speed;
+      api.timePosition = scoreToPlaybackTime(at);
       clearListening(true);
       storeBackgroundMode(false);
       setAudioSessionType("auto");
@@ -1386,7 +1401,7 @@
     if (!handoff && pendingSharedTiming) applySharedTiming(pendingSharedTiming);
     else applyMix();
     const range = api.playbackRange ?? undefined;
-    const scoreEnd = Math.round(api.endTime * speed) / 1000;
+    const scoreEnd = playbackToScoreTime(api.endTime);
     const fullScoreMix = Boolean(range) && scoreEnd <= maxListeningSeconds;
     const exportRange = fullScoreMix ? undefined : range;
     const start = exportRange ? secondsAtTick(api, exportRange.startTick) : 0;
@@ -1398,6 +1413,7 @@
       clicks: effectiveMetronomeVolume > 0 && metronomeSound !== "default"
         ? metronomeTicks.map(({ tick, accent }) => ({ time: secondsAtTick(api, tick), accent })) : [],
       tracks: new Map(synthLevels), transpose, playbackRange: exportRange,
+      prerollTicks: scorePrerollTicks, prerollSeconds: scorePreroll,
       stems: [...tracks.flatMap((track) => {
         const url = recordedUrl(track);
         const level = recordedLevels[track.index];
@@ -1741,7 +1757,7 @@
     const active = engine;
     if (reachedEnd) {
       reachedEnd = false;
-      api.timePosition = secondsAtTick(api, api.playbackRange?.startTick ?? 0) * 1000 / speed;
+      api.timePosition = api.playbackRange ? scoreToPlaybackTime(secondsAtTick(api, api.playbackRange.startTick)) : 0;
     }
     const count = countIn && !resuming ? new AbortController() : null;
     countInAbort = count;
@@ -1752,9 +1768,10 @@
       await prepareSynthSound(api);
       if (attempt !== playAttempt || api !== renderer) return;
       if (livePausedAt !== undefined) {
-        api.timePosition = livePausedAt * 1000 / speed;
+        api.timePosition = scoreToPlaybackTime(livePausedAt);
         livePausedAt = undefined;
       }
+      if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
       const prepare = active?.prepare(selectedStems(), true);
       const bar = barAtTick(api, api.tickPosition)?.masterBar;
       const beatTicks = 960 * 4 / (bar?.timeSignatureDenominator || 4);
@@ -1770,13 +1787,16 @@
           pitches, metronomeSound, metronomeMuted ? 0 : metronomeVolume)
       ]);
       if (attempt !== playAttempt || api !== renderer) return;
-      if (pendingSharedTiming) applySharedTiming(pendingSharedTiming);
-      else applyMix();
-      await active?.cue(api.timePosition * speed / 1000, speed, teachMeAdvance);
+      if (pendingSharedTiming) {
+        applySharedTiming(pendingSharedTiming);
+        await active?.prepare(selectedStems(), true);
+      } else applyMix();
+      if (attempt !== playAttempt || api !== renderer) return;
+      await active?.cue(playbackToScoreTime(api.timePosition), speed, teachMeAdvance);
       if (attempt === playAttempt && api === renderer) {
         if (!api.play()) audioError = "Playback could not start. Try again.";
         else {
-          active?.synchronize(api.timePosition * speed / 1000, api.tickPosition, speed, recordedLevels, playbackMix ? 1 : outputVolume, true, teachMeAdvance);
+          // Start the recordings on the first rendered score position. The synth starts asynchronously.
           startLiveMedia(api);
         }
       }
@@ -1854,9 +1874,9 @@
       const start = secondsAtTick(api, range.startTick);
       const end = secondsAtTick(api, range.endTick);
       const position = Math.max(start, Math.min(end, target));
-      api.timePosition = position * 1000 / speed;
+      api.timePosition = scoreToPlaybackTime(position);
       refreshListeningRange(api, position);
-    } else if (!seekListening(target)) api.timePosition = target * 1000 / speed;
+    } else if (!seekListening(target)) api.timePosition = scoreToPlaybackTime(target);
   }
 
   let zoomTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2876,9 +2896,15 @@
     mixerRecordings = [...mixerRecordings, { id, url: "", volume: .7, muted: false, solo: false, focused: false }];
     storeMixerRecordings();
     await tick();
-    const select = document.getElementById(id);
-    select?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    select?.focus({ preventScroll: true });
+    const picker = document.getElementById(id);
+    picker?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    picker?.focus({ preventScroll: true });
+  }
+
+  function openMixerRecording(id: string, mode: "source" | "reference") {
+    referenceStripId = id;
+    sliceDialogMode = mode;
+    if (!sliceReferenceDialog.open) sliceReferenceDialog.showModal();
   }
 
   function changeMixerRecording(id: string, patch: Partial<MixerRecording>) {
@@ -3269,9 +3295,12 @@
     alignmentMessage = "";
     try {
       const params = new URLSearchParams({ name: file.name, part: String(track.index), shared: String(shareRecording), append: "true" });
-      const response = await fetch("/api/scores/" + score.id + "/recordings?" + params, { method: "PUT", body: file });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.message ?? "The recording could not be uploaded.");
+      const response = await fetch("/api/scores/" + score.id + "/recordings?" + params, {
+        method: "PUT", headers: { accept: "application/json" }, body: file
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result) throw new Error(result?.message ?? (response.status === 413
+        ? "The recording exceeds the upload size limit." : "The recording could not be uploaded."));
       if (selected === score) {
         uploads = [...uploads, result];
         void loadSharedTiming();
@@ -3303,16 +3332,18 @@
     }
   }
 
-  function openTimingPreview(url: string, name: string, localAdjustment = false) {
+  function openTimingPreview(url: string, name: string, localAdjustment = false, strip?: MixerRecording) {
     const api = renderer;
     const bars = api?.tickCache?.masterBars;
     const score = api?.score;
     const activeScore = selected;
     if (!api || !score || !bars?.length || !activeScore) return;
-    const analysis = sharedTiming.alignments?.[url];
+    const timing = strip ? mixerRecordingTiming(strip) : sharedTiming;
+    const sliceOverride = strip && timing !== sharedTiming;
+    const analysis = timing.alignments?.[url];
     const reference = analysis?.referenceUrl;
     const referenceSelection = pieceReference;
-    const correctPitch = Boolean(analysis?.pitchAvailable && pitchPreferences[url] && recordingVersion(url) === "warp");
+    const correctPitch = Boolean(analysis?.pitchAvailable && pitchPreferences[url] && recordingVersion(url, recordingVersions, timing) === "warp");
     const anchors = localAdjustment && analysis?.available.warp
       ? (analysis.anchors ?? []).map((point) => correctPitch
         ? { ...point, fit: analysis.correctedFit?.local[point.index] ?? null } : point).sort((a, b) => a.score - b.score)
@@ -3364,6 +3395,7 @@
       };
     };
     audioDialog.close();
+    sliceReferenceDialog.close();
     const draftKey = "sheetplayer-warp-draft:" + url + ":" + revision;
     const offsets = analysis?.offsets ?? {};
     const voices = analysis?.voices;
@@ -3405,7 +3437,10 @@
           localStorage.removeItem(draftKey);
           if (selected !== activeScore || recordingAssignments[url] !== selection || pieceReference !== referenceSelection) return;
           timingGeneration++;
-          sharedTiming = { ...sharedTiming, alignments: { ...sharedTiming.alignments, [url]: alignment } };
+          if (sliceOverride && strip) {
+            if (!mixerRecordings.some((item) => item.id === strip.id && item.url === url && item.reference === strip.reference)) return;
+            sharedTiming = { ...sharedTiming, sliceAlignments: { ...sharedTiming.sliceAlignments, [strip.id]: { recording: url, alignment } } };
+          } else sharedTiming = { ...sharedTiming, alignments: { ...sharedTiming.alignments, [url]: alignment } };
           pendingSharedTiming = null;
           await chooseRecordingVersion(url, "warp");
         }).catch((error) => {
@@ -3416,9 +3451,9 @@
       }
     } : undefined;
     timingPreview = {
-      url: local ? playbackRecordingUrl(url, { [url]: "warp" }, sharedTiming, audioOffsets, { [url]: correctPitch }) : url,
+      url: local ? playbackRecordingUrl(url, { [url]: "warp" }, timing, audioOffsets, { [url]: correctPitch }) : url,
       originalUrl: url,
-      name, initialOffset: local ? 0 : knownRecordingOffset(url) ?? 0, sectionAt, local,
+      name, initialOffset: local ? 0 : knownRecordingOffset(url, audioOffsets, timing) ?? 0, sectionAt, local,
       sections: bars.map(({ masterBar }) => "Measure " + (masterBar.index + 1)),
       async renderReference(start, end, signal) {
         const alphaTab = await loadNotationEngine();
@@ -4271,7 +4306,7 @@
         <button type="button" aria-pressed={shareRecording} disabled={audioWorking} on:click={() => { shareRecording = !shareRecording; }}>
           Share with everyone who can access this score
         </button>
-        <label>Audio file <input type="file" accept=".mp3,.wav,.ogg,.m4a,.flac" disabled={audioWorking}
+        <label>Audio file <input type="file" accept=".mp3,.wav,.ogg,.opus,.m4a,.flac" disabled={audioWorking}
           on:change={uploadRecording} /></label>
       </fieldset>
       {#if alignmentMessage}<p role="status">{alignmentMessage}</p>{/if}
@@ -4383,10 +4418,30 @@
 
   <dialog use:dismissOnBackdrop class="score-audio-dialog" bind:this={sliceReferenceDialog} aria-labelledby="slice-reference-title">
     <div class="toolbar score-audio-heading">
-      <h2 id="slice-reference-title">Recording alignment reference</h2>
+      <h2 id="slice-reference-title">{sliceDialogMode === "source" ? "Choose recording" : "Recording alignment reference"}</h2>
       <button type="button" on:click={() => sliceReferenceDialog.close()}>Done</button>
     </div>
-    {#if referenceStrip}
+    {#if referenceStrip && sliceDialogMode === "source"}
+      <div class="slice-source-options">
+        <button type="button" aria-pressed={!referenceStrip.url} on:click={() => {
+          if (referenceStrip) changeMixerRecording(referenceStrip.id, { url: "" });
+          sliceReferenceDialog.close();
+        }}>No recording</button>
+        {#each mixerRecordingOptions as option (option.url)}
+          {@const active = option.url === referenceStrip.url}
+          <button type="button" aria-pressed={active}
+            disabled={mixerRecordings.some((other) => other.id !== referenceStrip?.id && other.url === option.url)}
+            on:click={() => {
+              if (referenceStrip && !active) changeMixerRecording(referenceStrip.id, { url: option.url });
+              sliceReferenceDialog.close();
+            }}>{option.name}</button>
+        {/each}
+      </div>
+    {:else if referenceStrip}
+      {@const take = managedRecordings.find(({ url }) => url === referenceStrip?.url)}
+      {@const timing = mixerRecordingTiming(referenceStrip, sharedTiming)}
+      {@const version = recordingVersion(referenceStrip.url, recordingVersions, timing, audioOffsets)}
+      {@const analysis = timing.alignments?.[referenceStrip.url]}
       <label class="piece-reference">Alignment reference
         <select value={referenceStrip.reference ?? "piece"} on:change={(event) => {
           const value = event.currentTarget.value;
@@ -4401,6 +4456,10 @@
       </label>
       {#if referenceStrip.reference !== undefined && mixerRecordingTiming(referenceStrip, sharedTiming) === sharedTiming}
         <p role="status">Preparing alignment…</p>
+      {:else if take && ready && !preparing && (version === "original" || (version === "warp" && analysis?.anchors?.length))}
+        <button type="button" on:click={() => openTimingPreview(take.url, take.name, version === "warp", referenceStrip)}>
+          {version === "warp" ? "Adjust local timing" : "Adjust recording timing"}
+        </button>
       {/if}
     {/if}
   </dialog>
@@ -4842,12 +4901,14 @@
               {/each}
               {#each mixerRecordings as strip, index (strip.id)}
                 {@const name = "Added recording " + (index + 1)}
+                {@const choice = mixerRecordingOptions.find(({ url }) => url === strip.url)}
+                {@const version = recordingVersion(strip.url, recordingVersions, mixerRecordingTiming(strip, sharedTiming), audioOffsets)}
                 <div class="voice-strip added-recording-strip" role="group" aria-label={name}>
                   <div class="added-recording-heading">
                     <strong>Recording {index + 1}</strong>
                     <button class="slice-reference-button" type="button" disabled={!strip.url}
                       aria-label={"Alignment reference for " + name} title="Alignment reference"
-                      on:click={() => { referenceStripId = strip.id; sliceReferenceDialog.showModal(); }}>Ref</button>
+                      on:click={() => openMixerRecording(strip.id, "reference")}>Ref</button>
                     <button type="button" aria-label={"Remove " + name} data-remove-recording title="Remove recording" on:click={() => removeMixerRecording(strip.id)}>×</button>
                   </div>
                   <div class="voice-volume" role="group" aria-label={name + " volume control"}
@@ -4861,20 +4922,12 @@
                     <button type="button" aria-label={"Mute " + name} aria-pressed={strip.muted} on:click={() => changeMixerRecording(strip.id, { muted: !strip.muted })}>M</button>
                     <button type="button" aria-label={"Focus " + name} aria-pressed={strip.focused} on:click={() => changeMixerRecording(strip.id, { focused: !strip.focused })}>F</button>
                   </div>
-                  <label class="voice-source"><span class="sr-only">{name} source</span>
-                    <select id={strip.id} value={strip.url} title={transpose !== 0 ? "Added recordings are silent while the score is transposed" : ""}
-                      on:change={(event) => changeMixerRecording(strip.id, { url: event.currentTarget.value })}>
-                      <option value="">Choose audio…</option>
-                      {#if strip.url && !mixerRecordingOptions.some(({ url }) => url === strip.url)}<option value={strip.url}>Recording unavailable</option>{/if}
-                      {#each mixerRecordingOptions as option (option.url)}
-                        {@const timing = option.url === strip.url ? mixerRecordingTiming(strip, sharedTiming) : sharedTiming}
-                        {@const version = recordingVersion(option.url, recordingVersions, timing, audioOffsets)}
-                        <option value={option.url} disabled={mixerRecordings.some((other) => other.id !== strip.id && other.url === option.url)}>
-                          {option.name}{version === "warp" ? " (time warped)" : version === "speed" ? " (speed corrected)" : ""}
-                        </option>
-                      {/each}
-                    </select>
-                  </label>
+                  <button class="slice-source-button" type="button" id={strip.id} aria-haspopup="dialog" aria-label={name + " source"}
+                    title={transpose !== 0 ? "Added recordings are silent while the score is transposed" : choice?.name}
+                    on:click={() => openMixerRecording(strip.id, "source")}>
+                    {choice ? choice.name + (version === "warp" ? " (time warped)" : version === "speed" ? " (speed corrected)" : "")
+                      : strip.url ? "Recording unavailable" : "Choose audio…"}
+                  </button>
                 </div>
               {/each}
               {#if managedRecordings.length}

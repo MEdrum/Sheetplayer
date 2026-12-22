@@ -1,7 +1,13 @@
 import { expect, it } from "vitest";
+import { midiPrerollSeconds } from "../src/lib/client/background-listening";
 import { auditionBuffer, auditionTime } from "../src/lib/client/timing-audition";
 import type { WarpAnchor } from "../src/lib/score-timing";
 
+it("accounts for AlphaTab's inserted MIDI preroll at its initial tempo", () => {
+  expect(midiPrerollSeconds(480, 960)).toBe(.25);
+  expect(midiPrerollSeconds(240, 480)).toBe(.25);
+  expect(midiPrerollSeconds(0, 960)).toBe(0);
+});
 const point: WarpAnchor = {
   index: 1, score: 2, recording: 2, automatic: 2, fit: null,
   min: 1, max: 3, affectedFrom: 1, affectedTo: 3

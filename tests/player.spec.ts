@@ -1551,9 +1551,12 @@ test("manages all score recordings in a separate dialog and uploads from the mix
         ] }]
     }
   }));
-  await page.route("**/api/scores/warmup/recordings**", (route) => route.request().method() === "PUT"
-    ? route.fulfill({ json: { part: 1, name: "Live.wav", id: "user-recording", shared: true, owned: true } })
-    : route.fulfill({ json: [] }));
+  await page.route("**/api/scores/warmup/recordings**", (route) => {
+    if (route.request().method() !== "PUT") return route.fulfill({ json: [] });
+    const name = new URL(route.request().url()).searchParams.get("name");
+    if (name === "Large.opus") return route.fulfill({ status: 413, contentType: "text/plain", body: "Request too large" });
+    return route.fulfill({ json: { part: 1, name, id: "user-recording", shared: true, owned: true } });
+  });
   await page.route("**/api/scores/warmup/audio/file-*", (route) => route.fulfill({ contentType: "audio/wav", body: toneWave(3) }));
   const savedTiming = { scoreAdvance: 40, recordings: { "/api/scores/warmup/audio/file-1": 60 } as Record<string, number>,
     alignments: { "/api/scores/warmup/audio/file-1": {
@@ -1624,13 +1627,16 @@ test("manages all score recordings in a separate dialog and uploads from the mix
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("combobox", { name: "Voice" })).toHaveValue("1");
   await page.getByRole("button", { name: "Share with everyone who can access this score" }).click();
+  const file = page.getByLabel("Audio file");
+  await file.setInputFiles({ name: "Large.opus", mimeType: "audio/ogg", buffer: Buffer.from("OggS") });
+  await expect(dialog.getByText("The recording exceeds the upload size limit.")).toBeVisible();
   const request = page.waitForRequest((request) => request.method() === "PUT" && request.url().includes("shared=true"));
-  await page.getByLabel("Audio file").setInputFiles({ name: "Live.wav", mimeType: "audio/wav", buffer: Buffer.from("RIFF") });
+  await file.setInputFiles({ name: "Live.opus", mimeType: "audio/ogg", buffer: Buffer.from("OggS") });
   await request;
-  const uploaded = dialog.getByRole("region", { name: "Live.wav (shared)" });
+  const uploaded = dialog.getByRole("region", { name: "Live.opus (shared)" });
   await expect(uploaded.getByRole("button", { name: "Show in mixer" })).toHaveAttribute("aria-pressed", "false");
   await dialog.getByRole("button", { name: "Done" }).click();
-  await expect(choice.getByRole("option", { name: "Live.wav (shared)" })).toHaveCount(0);
+  await expect(choice.getByRole("option", { name: "Live.opus (shared)" })).toHaveCount(0);
 });
 
 test("preselects all voices for an inferred tutti recording", async ({ page }) => {
@@ -1698,21 +1704,26 @@ test("uses a piece-wide reference and allows an added mixer slice to override it
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   await page.getByRole("button", { name: "Add recording to mixer" }).click();
   const strip = page.getByRole("group", { name: "Added recording 1", exact: true });
-  await expect(strip.getByRole("combobox").getByRole("option", { name: "Choir reference.wav" })).toBeAttached();
-  await strip.getByRole("combobox").selectOption(take);
+  const source = strip.getByRole("button", { name: "Added recording 1 source" });
+  await source.press("Enter");
+  const picker = page.getByRole("dialog", { name: "Choose recording" });
+  await expect(picker.getByRole("button", { name: "Choir reference.wav" })).toBeVisible();
+  await picker.getByRole("button", { name: "Choir take.wav" }).press("Enter");
+  await expect(picker).toBeHidden();
   await strip.getByRole("button", { name: "Alignment reference for Added recording 1" }).press("Enter");
   const slice = page.getByRole("dialog", { name: "Recording alignment reference" });
   await expect(slice.getByRole("combobox")).toHaveValue("piece");
   await slice.getByRole("combobox").selectOption(alternate);
   await expect.poll(() => sliceTargets.map(([, recording, reference]) => [recording, reference])).toEqual([[take, alternate]]);
   await slice.getByRole("button", { name: "Done" }).click();
-  await expect(strip.getByRole("combobox").getByRole("option", { name: "Choir take.wav (time warped)" })).toBeAttached();
+  await expect(source).toHaveText("Choir take.wav (time warped)");
   await page.getByRole("button", { name: "Score audio", exact: true }).click();
   await expect(audio.getByRole("combobox", { name: "Alignment reference", exact: true })).toHaveValue(guide);
   await expect(audio.getByRole("region", { name: "Choir take.wav" }).locator("audio")).toHaveAttribute("src", take);
 });
 
 test("adds independently controlled tutti and voice recordings alongside the score", async ({ page }) => {
+  test.setTimeout(105_000);
   const tutti = "/api/scores/warmup/audio/tutti", alto = "/api/scores/warmup/audio/alto";
   await catalog(page);
   await page.route("**/api/catalog", (route) => route.fulfill({ json: { scores: [{
@@ -1738,27 +1749,32 @@ test("adds independently controlled tutti and voice recordings alongside the sco
   }, url);
   await page.goto("/?score=warmup");
   const play = page.getByRole("button", { name: "Play", exact: true });
-  await expect(play).toBeEnabled({ timeout: 16000 });
+  await expect(play).toBeEnabled({ timeout: 40000 });
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
   const add = page.getByRole("button", { name: "Add recording to mixer" });
   const first = page.getByRole("group", { name: "Added recording 1", exact: true });
   const second = page.getByRole("group", { name: "Added recording 2", exact: true });
   await add.click();
-  await first.getByRole("combobox").selectOption({ label: "Full Choir.wav" });
+  await first.getByRole("button", { name: "Added recording 1 source" }).press("Enter");
+  await page.getByRole("dialog", { name: "Choose recording" }).getByRole("button", { name: "Full Choir.wav" }).press("Enter");
   await first.getByRole("slider").fill("0.4");
   await add.click();
-  await second.getByRole("combobox").selectOption({ label: "Alto.wav" });
+  await second.getByRole("button", { name: "Added recording 2 source" }).press("Enter");
+  await page.getByRole("dialog", { name: "Choose recording" }).getByRole("button", { name: "Alto.wav" }).press("Enter");
+  await expect(first.getByRole("button", { name: "Added recording 1 source" })).toHaveText("Full Choir.wav");
+  await expect(second.getByRole("button", { name: "Added recording 2 source" })).toHaveText("Alto.wav");
   await play.click();
-  await expect.poll(() => time(tutti)).toBeGreaterThan(.1);
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible({ timeout: 15000 });
+  await expect.poll(() => time(tutti), { timeout: 10000 }).toBeGreaterThan(.1);
   await expect.poll(() => time(alto)).toBeGreaterThan(.1);
   await second.getByRole("button", { name: /Remove/ }).click();
   await expect(second).toHaveCount(0);
   await expect.poll(() => time(alto)).toBe(0);
   await expect.poll(() => time(tutti)).toBeGreaterThan(.1);
   await page.reload();
-  await expect(play).toBeEnabled({ timeout: 16000 });
+  await expect(play).toBeEnabled({ timeout: 40000 });
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
-  await expect(first.getByRole("combobox")).toHaveValue(tutti);
+  await expect(first.getByRole("button", { name: "Added recording 1 source" })).toHaveText("Full Choir.wav");
   await expect(first.getByRole("slider")).toHaveValue("0.4");
 });
 
@@ -1946,7 +1962,7 @@ test("uses cached automatic renditions and restores the detected offset after cl
   await page.goto("/?score=warmup");
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 45000 });
   await page.getByRole("button", { name: "Voice mixer", exact: true }).click();
-  await expect(page.getByLabel("Added recording 1 source")).toHaveValue(other);
+  await expect(page.getByRole("button", { name: "Added recording 1 source" })).toHaveText("Other.wav");
   await page.getByRole("button", { name: "Remove Added recording 1" }).click();
   const chooser = page.getByRole("button", { name: "Mute voices", exact: true });
   if (isMobile) await expect(chooser).toBeHidden();

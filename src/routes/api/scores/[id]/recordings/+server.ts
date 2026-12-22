@@ -22,7 +22,7 @@ const uploadLimit = 32 * 1024 * 1024;
 const directory = () => join(env.DATA_DIR ?? "./data", "recordings");
 const audioPath = (id: string) => join(directory(), id);
 const mimeTypes: Record<string, string> = {
-  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", flac: "audio/flac"
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", opus: "audio/ogg", m4a: "audio/mp4", flac: "audio/flac"
 };
 
 async function requireScore(sessionId: string, scoreId: string) {
@@ -38,6 +38,10 @@ function audioMatches(extension: string, bytes: Buffer) {
     case "mp3": return start.startsWith("ID3") || (bytes[0] === 255 && (bytes[1] & 224) === 224);
     case "wav": return start === "RIFF" && bytes.toString("ascii", 8, 12) === "WAVE";
     case "ogg": return start === "OggS";
+    case "opus": {
+      const packet = 27 + (bytes[26] ?? 0);
+      return start === "OggS" && bytes.toString("ascii", packet, packet + 8) === "OpusHead";
+    }
     case "m4a": return bytes.toString("ascii", 4, 8) === "ftyp";
     case "flac": return start === "fLaC";
     default: return false;
@@ -51,7 +55,7 @@ export const PUT: RequestHandler = async ({ locals, params, url, request }) => {
   const part = Number(url.searchParams.get("part") ?? NaN);
   const extension = name.split(".").at(-1)?.toLowerCase() ?? "";
   if (name.length > 180 || !Object.hasOwn(mimeTypes, extension) || !request.body ||
-      !Number.isInteger(part) || part < 0 || part > 255) throw error(400, "Choose an MP3, WAV, Ogg, M4A, or FLAC audio file.");
+      !Number.isInteger(part) || part < 0 || part > 255) throw error(400, "Choose an MP3, WAV, Ogg, Opus, M4A, or FLAC audio file.");
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
