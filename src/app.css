@@ -626,11 +626,16 @@ button[aria-pressed="true"], button[aria-pressed="true"]:hover:not(:disabled) {
 .score-audio-dialog::backdrop { background: #0008; }
 .score-audio-heading { justify-content: space-between; margin-block: .1rem .7rem; }
 .score-audio-heading h2, .score-audio-heading h3, .score-recording h4 { margin: 0; }
-.score-recordings { display: grid; gap: .65rem; margin-top: .75rem; }
-.score-recording { display: grid; min-width: 0; gap: .55rem; padding: .8rem; border: 1px solid var(--line); border-radius: .55rem; }
+.score-recordings { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; margin-top: .75rem; }
+.score-recording { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: .55rem; padding: .8rem; border: 1px solid var(--line); border-radius: .55rem; }
 .score-recording audio { width: 100%; min-width: 0; height: 2.6rem; }
 .score-recording h4 { overflow-wrap: anywhere; }
-.score-recording fieldset { border: 0; padding: 0; margin: 0; }
+.score-recording fieldset { min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+.score-recording label, .recording-upload label { min-inline-size: 0; max-inline-size: 100%; }
+.score-recording select, .recording-upload select { min-inline-size: 0; max-inline-size: 100%; }
+.score-recording .toolbar select { flex: 1 1 0; }
+.score-recording > label { display: grid; gap: .25rem; }
+.score-recording button { max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
 .score-recording-voices { display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
 .score-recording-voices label { display: flex; align-items: center; gap: .35rem; min-height: 2.25rem; }
 .score-recording .muted { margin: 0; }

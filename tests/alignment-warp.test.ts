@@ -118,6 +118,23 @@ it("uses tap guidance with a tolerance instead of forcing the tapped time", () =
   expect(warpRecordingAt(pinned, 8)).toBe(8);
 });
 
+it("keeps a consistent half-beat tap correction in the rendered map between sampled frames", () => {
+  const notes = Array.from({ length: 28 }, (_, index) => ({
+    pitch: 60 + (index * 7) % 12, start: index * 500, end: index * 500 + 390
+  }));
+  const score = scoreFeatures(notes);
+  const pins = [{ score: 0, recording: 0 }, { score: 10, recording: 10 }, { score: 14, recording: 14 }];
+  const hints = [3.5, 5.5, 7.5].map((time) => ({ score: time, recording: time + .25, tolerance: .15 }));
+  const map = fitConstrainedWarp(score, score, pins, 0, hints)!;
+  for (const { score, recording } of hints) {
+    const mapped = warpRecordingAt(map, score);
+    expect(Math.abs(mapped - recording)).toBeLessThan(.12);
+    expect(mapped).not.toBe(recording);
+  }
+  expect(Math.abs(warpRecordingAt(map, 4.5) - 4.75)).toBeLessThan(.12);
+  for (const pin of pins) expect(warpRecordingAt(map, pin.score)).toBe(pin.recording);
+});
+
 it("widens the search around the overall speed for a larger local tempo change", () => {
   const notes = Array.from({ length: 240 }, (_, index) => ({
     pitch: 55 + ((index * 19 ^ index * index * 7) >>> 0) % 29,

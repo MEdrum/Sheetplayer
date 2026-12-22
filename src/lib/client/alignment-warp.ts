@@ -94,6 +94,7 @@ export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatu
     recordingStart = 0, hints: WarpHint[] = [], pitchTolerance = false): WarpPoint[] | null {
   const { similarity } = timingSimilarity(frames(expected), frames(observed), pitchTolerance);
   const guidance = new Map<number, { recording: number; tolerance: number; weight: number }>();
+  const orderedHints = [...hints].sort((a, b) => a.score - b.score);
   for (const hint of hints) {
     const center = Math.round(hint.score / frameSeconds);
     for (let distance = -3; distance <= 3; distance++) {
@@ -121,16 +122,39 @@ export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatu
         return fit - guide.weight * Math.min(1, beyond / .35);
       }, true);
       if (!path) return null;
-      // Sample the fitted path, limiting rates in both directions so the next hard pin stays reachable.
+      // Include tap positions in the rendered map. A hint merely used in the path score
+      // can disappear when the path is sampled at one-second intervals.
+      const soft = orderedHints.filter(({ score }) => score >= left.score + .15 && score <= right.score - .15);
+      const knots: { time: number; hint?: WarpHint }[] = [];
       for (let frame = 10; frame < b - a - 5; frame += 10) {
         const time = (a + frame) * frameSeconds;
+        if (!soft.some((hint) => Math.abs(hint.score - time) < .25)) knots.push({ time });
+      }
+      knots.push(...soft.map((hint) => ({ time: hint.score, hint })));
+      knots.sort((one, two) => one.time - two.time);
+      let nextHint = 0;
+      for (const { time, hint } of knots) {
+        while (nextHint < soft.length && soft[nextHint].score <= time) nextHint++;
+        const frame = Math.round(time / frameSeconds) - a;
         const previous = map.at(-1)!;
         const before = time - previous.score, after = right.score - time;
+        if (before <= .001) continue;
         const min = Math.max(previous.recording + before * warpMinRate, right.recording - after * warpMaxRate);
         const max = Math.min(previous.recording + before * warpMaxRate, right.recording - after * warpMinRate);
-        const nearby = Array.from(path.path.slice(frame - 3, frame + 4), (value, offset) => value + 4 - offset)
+        const start = Math.max(0, frame - 3);
+        const nearby = Array.from(path.path.slice(start, frame + 4), (value, offset) => value + 1 + frame - start - offset)
           .sort((x, y) => x - y);
-        const target = recordingStart + (c + nearby[Math.floor(nearby.length / 2)]) * frameSeconds;
+        const fitted = recordingStart + (c + nearby[Math.floor(nearby.length / 2)]) * frameSeconds;
+        const earlier = soft[nextHint - 1], later = soft[nextHint];
+        let guide = hint;
+        if (!guide && earlier && later && later.score - earlier.score <= 4) {
+          const fraction = (time - earlier.score) / (later.score - earlier.score);
+          guide = { score: time, recording: earlier.recording + fraction * (later.recording - earlier.recording),
+            tolerance: Math.max(earlier.tolerance, later.tolerance) };
+        }
+        // Even a clean tap has reaction-time error. Favor its neighborhood without pinning it.
+        const weight = guide ? Math.max(.25, .92 - .9 * guide.tolerance) : 0;
+        const target = guide ? fitted + (guide.recording - fitted) * weight : fitted;
         map.push({ score: time, recording: Math.max(min, Math.min(max, target)) });
       }
     }

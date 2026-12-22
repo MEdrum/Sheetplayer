@@ -64,6 +64,7 @@
   let activeRun = 0;
   let replaying = false;
   let runHints: TapHints = {};
+  let tapRunsApplied = false;
   type TapReplay = { times: number[]; end: number };
   let legacyTapOffsets: Record<number, number> = {};
   let tapHints: TapHints = { ...local?.tapHints };
@@ -183,7 +184,7 @@
     const point = local?.beats[section]?.anchor;
     previewedOffset = point ? local?.offsets[point.index] ?? 0 : 0;
     void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
-    if (point && ((drafts[point.index] ?? 0) !== previewedOffset || hintsChanged())) void loadLocalPreview();
+    if (point && ((drafts[point.index] ?? 0) !== previewedOffset || hintsChanged() || tapRunsApplied)) void loadLocalPreview();
   }
 
   function cancelLocalPreview() {
@@ -770,14 +771,15 @@
     }
     runHints = Object.fromEntries(selected.map(({ key, advance, tolerance }) => [key, { advance, tolerance }]));
     tapHints = { ...kept, ...runHints };
+    tapRunsApplied ||= selected.length > 0;
     storeTapRuns();
     for (const { key } of selected) {
       if (drafts[key] && drafts[key] === legacyTapOffsets[key]) drafts = { ...drafts, [key]: 0 };
     }
     local?.remember(drafts);
-    tapSummary = selected.length ? selected.length + " tap suggestions added as timing guidance." : "No new suggestions above 50 ms.";
-    restoreSliders();
-    loadSection();
+    tapSummary = selected.length ? "Previewing tap guidance. Done applies it to the full recording." : "No new suggestions above 50 ms.";
+    if (selected.length) goToBeat(nearestBeat(selected[0].time));
+    else loadSection();
   }
 
   function slide(event: Event, coarse: boolean) {
@@ -820,7 +822,8 @@
   }
 
   function submitLocalDraft() {
-    if (!submitted && local && (hintsChanged() || Object.entries(drafts).some(([index, value]) => value !== (local?.offsets[Number(index)] ?? 0)))) {
+    if (!submitted && local && (tapRunsApplied || hintsChanged() ||
+        Object.entries(drafts).some(([index, value]) => value !== (local?.offsets[Number(index)] ?? 0)))) {
       submitted = true;
       local.save(drafts, tapHints);
     }

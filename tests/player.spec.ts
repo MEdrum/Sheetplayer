@@ -1637,13 +1637,20 @@ test("preselects all voices for an inferred tutti recording", async ({ page }) =
   test.setTimeout(60_000);
   const name = "Aufnahmen/Choir rehearsal.wav";
   await catalog(page, false, name);
-  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [{
+    id: "reference", part: 0, shared: true, owned: false,
+    name: "Aufnahmen/Choir rehearsal recording from the second evening with the full choir and conductor.wav"
+  }] }));
   await page.route("**/api/scores/warmup/timing*", (route) => route.fulfill({ json: {
     scoreAdvance: null, recordings: { "/api/scores/warmup/audio/alto": 0 }
   } }));
   await page.goto("/?score=warmup");
   await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 35000 });
   await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Score audio" });
+  await expect(dialog.getByRole("combobox", { name: "Alignment reference" }).first()
+    .getByRole("option", { name: /second evening/ })).toHaveCount(1);
+  expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   const voices = page.getByRole("region", { name }).getByRole("group", { name: "Voices" });
   await expect(voices.getByRole("button", { pressed: true })).toHaveCount(2);
   await voices.getByRole("button", { name: "Alt", exact: true }).click();
