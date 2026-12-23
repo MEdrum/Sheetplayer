@@ -3436,8 +3436,8 @@
         ...navigation.filter(({ anchor }) => anchor.index < 0).map(({ anchor }) => ({ key: anchor.index, time: beatTimingSeconds(anchor.index) }))],
       draft: JSON.parse(localStorage.getItem(draftKey) ?? "null") ?? undefined,
       remember: (changes) => localStorage.setItem(draftKey, JSON.stringify(changes)),
-      async preview(changes, hints, index, start, end, signal) {
-        const response = await editWarp(changes, hints, signal, { index, start, end });
+      async preview(changes, hints, index, start, end, signal, opening) {
+        const response = await editWarp(changes, hints, signal, { index, start, end }, opening);
         const map = response.headers.get("x-sheetplayer-preview-map");
         const fit = response.headers.get("x-sheetplayer-preview-fit");
         return { bytes: await response.arrayBuffer(), map: map ? JSON.parse(map) : undefined, fit: fit ? JSON.parse(fit) : undefined };

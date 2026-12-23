@@ -17,6 +17,38 @@ it("keeps the automatic beginning pin when a recording start point is added", ()
   expect(startWarpPins(automatic, [{ score: 30, recording: 35 }], opening)[0]).toEqual(automatic[0]);
 });
 
+it("keeps first-measure and measure-5 local timing around the opening anchor", () => {
+  const automatic = [
+    { score: 0, recording: 0 },
+    { score: 4, recording: 4.1 },
+    { score: 8, recording: 8.2 },
+    { score: 20, recording: 20.3 },
+    { score: 40, recording: 40.4 },
+    { score: 120, recording: 120.5 }
+  ];
+  const opening = { score: 8, recording: 9 };
+  const targets = [
+    { score: 1, recording: 1.15 },
+    { score: 3, recording: 3.25 },
+    { score: 8, recording: 8.35 },
+    { score: 40, recording: 40.65 }
+  ];
+  const pins = startWarpPins(automatic, targets, opening);
+  expect(pins).toContainEqual(targets[0]);
+  expect(pins).toContainEqual(targets[1]);
+  expect(pins).toContainEqual({ score: 8, recording: 9.15 });
+  expect(pins).toContainEqual(targets[3]);
+  expect(pins.filter(({ score }) => score === 8)).toHaveLength(1);
+
+  const expected = scoreFeatures([{ pitch: 60, start: 0, end: 50000 }], 52);
+  const map = fitConstrainedWarp(expected, expected, pins.slice(0, -1), 0, [
+    { score: 2, recording: 2.5, tolerance: .15 },
+    { score: 30, recording: 30.5, tolerance: .15 }
+  ]);
+  expect(map).not.toBeNull();
+  for (const pin of pins.slice(0, -1)) expect(map).toContainEqual(pin);
+});
+
 it("selects an available 50% warp over a 36% original and favors simpler near-ties", () => {
   expect(bestRecordingVersion({ original: .36, speed: null, warp: .5 }, { speed: false, warp: true })).toBe("warp");
   expect(bestRecordingVersion({ original: .49, speed: null, warp: .5 }, { speed: false, warp: true })).toBe("original");

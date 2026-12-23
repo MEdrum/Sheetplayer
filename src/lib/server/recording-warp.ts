@@ -455,7 +455,7 @@ export async function previewRecordingOpening(score: Score, source: RecordingSou
   const to = Math.min(end, automatic.at(-1)!.score);
   if (to - start < .25 || to - start > 40 || (opening && opening.score >= to)) throw error(400, "Invalid start preview range.");
   const targets = timingPins(automatic, offsets);
-  const hints = timingHints(automatic, tapHints).filter((point) => !opening || point.score > opening.score);
+  const hints = timingHints(automatic, tapHints);
   const pins = startPins(automatic, targets, opening ?? undefined);
   if (activePreviews >= 3) throw error(429, "Timing preview is busy. Try again shortly.");
   activePreviews++;
@@ -468,31 +468,38 @@ export async function previewRecordingOpening(score: Score, source: RecordingSou
 }
 
 export async function previewRecordingAnchors(score: Score, source: RecordingSource, revision: string,
-    offsets: Record<number, number>, index: number, start: number, end: number, signal: AbortSignal, tapHints: TapHints = {}, correctPitch = false) {
+    offsets: Record<number, number>, index: number, start: number, end: number, signal: AbortSignal, tapHints: TapHints = {},
+    correctPitch = false, requestedOpening?: WarpPoint | null) {
   const { saved, automatic } = savedWarp(score, source, revision);
   const current = saved.edited?.map ?? automatic;
+  const opening = requestedOpening === undefined ? saved.edited?.opening : requestedOpening ?? undefined;
   const from = Math.max(0, Math.min(start, automatic.at(-1)!.score));
   const to = Math.min(end, automatic.at(-1)!.score);
   if (to - from < .25 || to - from > 40) throw error(400, "Invalid preview range.");
   const time = pointTime(automatic, index);
-  const join = saved.edited?.opening?.score ?? 0;
-  if (time < from || time >= to || (saved.edited?.opening && time <= join)) {
+  if (time < from || time >= to) {
     throw error(400, "Invalid preview timing point.");
   }
-  const left = Math.max(from, join, automatic.findLast((point) => point.score <= time - 2)?.score ?? from);
+  const left = Math.max(from, automatic.findLast((point) => point.score <= time - 2)?.score ?? from);
   const right = Math.min(to, automatic.find((point) => point.score >= time + 2)?.score ?? to);
   const at = (score: number) => ({ score, recording: warpRecordingAt(current, score) });
-  const pins = timingPins(automatic, offsets).filter((point) =>
-    point.score >= left && point.score <= right && (!saved.edited?.opening || point.score > join));
-  if (!pins.some((point) => point.score === time) && (saved.edited?.offsets?.[index] || !Object.keys(tapHints).length)) {
-    pins.push({ score: time, recording: sourceTimeAt(automatic, time) });
+  const constrainedPins = startPins(automatic, timingPins(automatic, offsets), opening);
+  const pins = constrainedPins.filter((point) => point.score >= left && point.score <= right);
+  if (!pins.some((point) => Math.abs(point.score - time) < .0005) &&
+      (saved.edited?.offsets?.[index] || !Object.keys(tapHints).length)) {
+    pins.push(at(time));
   }
   if (!pins.some((point) => point.score === left)) pins.push(at(left));
   if (!pins.some((point) => point.score === right)) pins.push(at(right));
   const bounds = pins.sort((a, b) => a.score - b.score);
-  const audibleFrom = Math.max(from, join);
-  const before = audibleFrom < left ? [at(audibleFrom), ...current.filter(({ score }) => score > audibleFrom && score < left)] : [];
-  const after = right < to ? [...current.filter(({ score }) => score > right && score < to), at(to)] : [];
+  const openingPin = opening && constrainedPins.find((point) => Math.abs(point.score - opening.score) < .0005);
+  const contextual = (start: number, end: number) => [
+    ...current.filter(({ score }) => score > start && score < end &&
+      (!openingPin || Math.abs(score - openingPin.score) >= .0005)),
+    ...(openingPin && openingPin.score > start && openingPin.score < end ? [openingPin] : [])
+  ].sort((a, b) => a.score - b.score);
+  const before = from < left ? [at(from), ...contextual(from, left)] : [];
+  const after = right < to ? [...contextual(right, to), at(to)] : [];
   if (activePreviews >= 3) throw error(429, "Timing preview is busy. Try again shortly.");
   activePreviews++;
   try {
@@ -511,10 +518,10 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
   const targets = timingPins(automatic, offsets);
   const opening = requestedOpening === undefined ? saved.edited?.opening : requestedOpening ?? undefined;
   const pins = startPins(automatic, targets, opening);
-  const hints = timingHints(automatic, tapHints).filter((point) => !opening || point.score > opening.score);
+  const hints = timingHints(automatic, tapHints);
   const constrained = Boolean(opening) || targets.length > 0 || hints.length > 0;
   const cache = shareCache();
-  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v5", targets, hints,
+  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v6", targets, hints,
     ...(opening ? [opening] : [])])).digest("hex") : key;
   if (next === revision) return recordingAlignment(score, source);
   const controller = new AbortController();

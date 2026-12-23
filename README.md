@@ -84,7 +84,7 @@ On a score with a new mixer setup, Sheetplayer adds the best available full-choi
 
 Use the **Recording version** menu in Score audio to switch renditions. Changing the assigned voices uses a warp fitted to those voices and reuses an existing fit for the same selection when available. **Adjust local timing** opens near the weakest checked fit. Use the fit overview, measure and beat controls, or **Play through** to find a passage, then loop its preview and adjust the beat. Diamonds mark manual corrections. Use **Reset to 0 ms** to remove a correction. Closing the editor applies the changes together and refits the recording with the edited points held fixed. Edits to shared recordings are available to everyone with access to the recording.
 
-When a manual recording start is set, the editor moves to the first score beat after it if the current beat is before or at the start. Beats before or at the start cannot receive local corrections because that part of the recording is not available.
+The manual recording start is a mapping anchor, not an editing boundary: local timing corrections and beat-tap guidance are available before, at, and after it. A correction on the same beat fine-tunes the manually chosen start time.
 
 Use **Beat taps** to tap along to the original recording from the selected beat. Press **Finish run** to stop early. Select a run to see where its taps land on the warped waveform and hear them over the warped recording. **Use tap runs** favors more consistent takes in each passage. Delete any unusable runs. **Calibrate taps** measures early or late tapping and variation. Tap history and calibration are stored on the device.
 

@@ -98,7 +98,6 @@
   $: selectedBeat = local?.beats[section];
   $: opening = openingDraft === undefined ? local?.opening : openingDraft;
   $: openingBeat = opening && local?.beats[nearestBeat(opening.score)];
-  $: beforeOpening = Boolean(opening && selectedBeat && selectedBeat.time <= opening.score);
   $: maxMeasure = local?.beats.reduce((maximum, point) => Math.max(maximum, point.measure), 1) ?? 1;
   $: displayedTime = continuous || playing || tapping
     ? Math.max(0, Math.min(tapping && local?.renderedMap ? scoreTimeAt(local.renderedMap, start + position) : start + position,
@@ -117,10 +116,6 @@
 
   onMount(() => {
     dialog.showModal();
-    if (opening && selectedBeat && selectedBeat.time <= opening.score) {
-      const nextBeat = local?.beats.findIndex((beat) => beat.time > opening!.score);
-      if (nextBeat !== undefined && nextBeat >= 0) section = nextBeat;
-    }
     if (local?.tapKey) {
       try {
         const cached = JSON.parse(localStorage.getItem(local.tapKey) ?? "{}");
@@ -201,8 +196,7 @@
     const point = local?.beats[section]?.anchor;
     previewedOffset = point ? local?.offsets[point.index] ?? 0 : 0;
     void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
-    if (point && (!local?.opening || point.score > local.opening.score) &&
-        ((drafts[point.index] ?? 0) !== previewedOffset || hintsChanged() || tapRunsApplied)) void loadLocalPreview();
+    if (point && ((drafts[point.index] ?? 0) !== previewedOffset || hintsChanged() || tapRunsApplied)) void loadLocalPreview();
   }
 
   function cancelLocalPreview() {
@@ -222,7 +216,7 @@
     try {
       const advance = drafts[point.index] ?? 0;
       const signal = AbortSignal.any([request.signal, controller.signal]);
-      const { bytes, map, fit } = await local.preview(drafts, tapHints, point.index, start, start + length, signal);
+      const { bytes, map, fit } = await local.preview(drafts, tapHints, point.index, start, start + length, signal, openingDraft);
       const buffer = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(bytes);
       if (signal.aborted) return;
       recordingStart = start;
@@ -851,10 +845,6 @@
     if (recenter) markerCenter = recording;
     local?.rememberOpening(openingDraft);
     message = "";
-    if (selectedBeat && selectedBeat.time <= score) {
-      const nextBeat = local?.beats.findIndex((beat) => beat.time > score);
-      if (nextBeat !== undefined && nextBeat >= 0) goToBeat(nextBeat);
-    }
   }
 
   function formatRecordingPoint(seconds: number) {
@@ -1103,14 +1093,14 @@
       }} />
   </label>{/if}
   <label>{local ? "Adjust passage (ms)" : "Coarse adjustment relative to base"}
-    <input type="range" disabled={beforeOpening || continuous || tapping || calibrating} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
+    <input type="range" disabled={continuous || tapping || calibrating} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
   </label>
-  <label>Fine advance <input type="range" disabled={beforeOpening || continuous || tapping || calibrating} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
+  <label>Fine advance <input type="range" disabled={continuous || tapping || calibrating} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
   <p>{offset} ms</p>
   <div class="toolbar">
     {#if local}
       <button type="button" class="primary" on:click={dismiss}>Done</button>
-      <button type="button" disabled={!offset || beforeOpening || continuous || tapping || calibrating} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>
+      <button type="button" disabled={!offset || continuous || tapping || calibrating} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>
       {#if local.shared}<span class="muted">Changes apply for everyone when you close the editor.</span>{/if}
     {:else}
       <button type="button" class="primary" on:click={saveTiming}>Save timing</button>

@@ -18,8 +18,16 @@ export function startWarpPins(automatic: WarpPoint[], targets: WarpPoint[], open
   if (!automatic.length) return [];
   const pins = new Map<number, WarpPoint>();
   pins.set(automatic[0].score, automatic[0]);
-  for (const target of targets) pins.set(target.score, target);
-  if (opening) pins.set(opening.score, opening);
+  const openingTarget = opening && targets.find((target) => Math.abs(target.score - opening.score) < .0005);
+  for (const target of targets) {
+    if (target !== openingTarget) pins.set(target.score, target);
+  }
+  if (opening) {
+    const adjustment = openingTarget
+      ? openingTarget.recording - sourceTimeAt(automatic, opening.score)
+      : 0;
+    pins.set(opening.score, { ...opening, recording: opening.recording + adjustment });
+  }
   pins.set(automatic.at(-1)!.score, automatic.at(-1)!);
   return [...pins.values()].sort((left, right) => left.score - right.score);
 }
@@ -68,7 +76,8 @@ export type LocalTimingPreview = {
   save: (offsets: Record<number, number>, hints: TapHints, opening?: WarpPoint | null) => void;
   previewOpening: (offsets: Record<number, number>, hints: TapHints, opening: WarpPoint | null,
     start: number, end: number, signal: AbortSignal) => Promise<ArrayBuffer>;
-  preview: (offsets: Record<number, number>, hints: TapHints, index: number, start: number, end: number, signal: AbortSignal) =>
+  preview: (offsets: Record<number, number>, hints: TapHints, index: number, start: number, end: number, signal: AbortSignal,
+    opening?: WarpPoint | null) =>
     Promise<{ bytes: ArrayBuffer; map?: WarpPoint[]; fit?: [number, number][] }>;
 };
 

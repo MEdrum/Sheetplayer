@@ -111,7 +111,7 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
         return new Response(new Uint8Array(result.bytes), { headers: { ...headers, "content-type": "audio/mp4" } });
       }
       if (!Number.isInteger(index)) throw error(400, "Invalid preview timing point.");
-      const result = await previewRecordingAnchors(score, source, revision, offsets, index, start, end, request.signal, tapHints, correctPitch);
+      const result = await previewRecordingAnchors(score, source, revision, offsets, index, start, end, request.signal, tapHints, correctPitch, opening);
       return new Response(new Uint8Array(result.bytes), { headers: {
         ...headers, "content-type": "audio/mp4", "x-sheetplayer-preview-map": JSON.stringify(result.map),
         "x-sheetplayer-preview-fit": JSON.stringify(result.activeFit?.local.flatMap((fit, index) =>
