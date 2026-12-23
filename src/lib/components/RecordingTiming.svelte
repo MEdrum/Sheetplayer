@@ -50,6 +50,13 @@
   let previewFits: Record<number, number> = {};
   let bufferMap: WarpPoint[] | undefined;
   let submitted = false;
+  let openingPanel = local?.openingDraft !== undefined;
+  let openingDraft = local?.openingDraft;
+  let markerCenter = (openingDraft ?? local?.opening)?.recording ?? 0;
+  let originalPlayer: HTMLAudioElement | undefined;
+  let originalDuration = 0;
+  let openingAudition = false;
+  let openingRequest: AbortController | undefined;
   let tapping = false;
   let tapPanel = false;
   let tapRanges: TapPlaybackRange[] = [];
@@ -90,6 +97,9 @@
   $: review = runs[activeRun];
   $: shownTaps = !tapPanel ? [] : tapping ? captured : review ? replayTimes(review) : [];
   $: selectedBeat = local?.beats[section];
+  $: opening = openingDraft === undefined ? local?.opening : openingDraft;
+  $: openingBeat = opening && local?.beats[nearestBeat(opening.score)];
+  $: beforeOpening = Boolean(opening && selectedBeat && selectedBeat.time <= opening.score);
   $: maxMeasure = local?.beats.reduce((maximum, point) => Math.max(maximum, point.measure), 1) ?? 1;
   $: displayedTime = continuous || playing || tapping
     ? Math.max(0, Math.min(tapping && local?.renderedMap ? scoreTimeAt(local.renderedMap, start + position) : start + position,
@@ -103,8 +113,8 @@
     to: index + 1 < points.length ? (points[index + 1].score + point.score) / 2 : local?.duration ?? point.score
   })) ?? [];
 
-  $: if (canvas && (reference || recording)) draw(continuous || tapping ? 0 : previewDelta(offset, anchor, bufferMap, previewedOffset),
-    recordingStart, scoreAdvance / 1000, reference, recording, continuous || tapping ? undefined : anchor);
+  $: if (canvas && (reference || recording)) draw(continuous || tapping || openingAudition ? 0 : previewDelta(offset, anchor, bufferMap, previewedOffset),
+    recordingStart, openingAudition ? 0 : scoreAdvance / 1000, reference, recording, continuous || tapping || openingAudition ? undefined : anchor);
 
   onMount(() => {
     dialog.showModal();
@@ -129,6 +139,7 @@
       if (tapping) finishTapRun(false);
       finishCalibration(false);
       submitLocalDraft();
+      openingRequest?.abort();
       continuousRequest?.abort();
       cancelLocalPreview();
       controller.abort();
@@ -138,6 +149,9 @@
   });
 
   function loadSection() {
+    openingRequest?.abort();
+    openingRequest = undefined;
+    openingAudition = false;
     cancelLocalPreview();
     controller?.abort();
     stop();
@@ -184,7 +198,8 @@
     const point = local?.beats[section]?.anchor;
     previewedOffset = point ? local?.offsets[point.index] ?? 0 : 0;
     void loadRecording(duration > 0 && duration <= 45 && previewUrl.origin === window.location.origin).catch(fail);
-    if (point && ((drafts[point.index] ?? 0) !== previewedOffset || hintsChanged() || tapRunsApplied)) void loadLocalPreview();
+    if (point && (!local?.opening || point.score > local.opening.score) &&
+        ((drafts[point.index] ?? 0) !== previewedOffset || hintsChanged() || tapRunsApplied)) void loadLocalPreview();
   }
 
   function cancelLocalPreview() {
@@ -308,11 +323,11 @@
     }
     const cursor = when - started;
     const time = start + cursor;
-    const from = time + scoreAdvance / 1000 - recordingStart + (local ? 0 : advance / 1000);
+    const from = time + (openingAudition ? 0 : scoreAdvance / 1000) - recordingStart + (local ? 0 : advance / 1000);
     if (from >= recording.duration || cursor >= length) return;
     const source = audio.createBufferSource();
     const gain = audio.createGain();
-    source.buffer = anchor && !continuous ? auditionBuffer(audio, recording, recordingStart, anchor,
+    source.buffer = anchor && !continuous && !openingAudition ? auditionBuffer(audio, recording, recordingStart, anchor,
       previewDelta(advance, anchor, bufferMap, previewedOffset)) : recording;
     gain.gain.value = 0;
     source.connect(gain).connect(takeOutput!);
@@ -378,7 +393,7 @@
       position = Math.max(0, audio.currentTime - started);
       if (position >= length) {
         stop();
-        playCycle();
+        if (!openingAudition) playCycle();
       }
       else {
         if (pendingAdvance !== undefined && audio.currentTime >= nextShiftAt) {
@@ -821,15 +836,80 @@
     return JSON.stringify(tapHints) !== JSON.stringify(local?.tapHints ?? {});
   }
 
+  function setOpening(score: number, recording: number, recenter = true) {
+    if (!Number.isFinite(recording) || recording < 0 || recording >= originalDuration) return;
+    openingRequest?.abort();
+    openingRequest = undefined;
+    stop();
+    openingDraft = { score, recording };
+    if (recenter) markerCenter = recording;
+    local?.rememberOpening(openingDraft);
+    message = "";
+  }
+
+  function toggleOpeningPanel() {
+    originalPlayer?.pause();
+    openingPanel = !openingPanel;
+    loadSection();
+  }
+
+  function formatRecordingPoint(seconds: number) {
+    const tenth = Math.round(seconds * 10);
+    return Math.floor(tenth / 600) + ":" + ((tenth % 600) / 10).toFixed(1).padStart(4, "0");
+  }
+
+  async function auditionOpening() {
+    if (!local) return;
+    if (openingRequest || (openingAudition && playing)) {
+      loadSection();
+      return;
+    }
+    originalPlayer?.pause();
+    controller.abort();
+    cancelLocalPreview();
+    stop();
+    const request = new AbortController();
+    openingRequest = request;
+    message = "";
+    const from = opening && opening.score > 28 ? Math.max(0, opening.score - 4) : 0;
+    const end = Math.min(local.duration, Math.max(from + 12, (opening?.score ?? 0) + 8));
+    try {
+      audio ??= new AudioContext();
+      await audio.resume();
+      request.signal.throwIfAborted();
+      const [guide, bytes] = await Promise.all([
+        renderReference(from, end, request.signal),
+        local.previewOpening(drafts, tapHints, opening ?? null, from, end, request.signal)
+      ]);
+      const buffer = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(bytes);
+      if (request.signal.aborted) return;
+      controller = request;
+      start = from;
+      length = end - from;
+      beats = local.beatsIn(from, end);
+      reference = guide;
+      recording = buffer;
+      recordingStart = from;
+      openingAudition = true;
+      playCycle();
+    } catch (error) {
+      if (!request.signal.aborted) message = error instanceof Error ? error.message : "Could not preview the recording start.";
+    } finally {
+      if (openingRequest === request) openingRequest = undefined;
+    }
+  }
+
   function submitLocalDraft() {
-    if (!submitted && local && (tapRunsApplied || hintsChanged() ||
+    if (!submitted && local && (openingDraft !== undefined || tapRunsApplied || hintsChanged() ||
         Object.entries(drafts).some(([index, value]) => value !== (local?.offsets[Number(index)] ?? 0)))) {
       submitted = true;
-      local.save(drafts, tapHints);
+      local.save(drafts, tapHints, openingDraft);
     }
   }
 
   function dismiss() {
+    openingRequest?.abort();
+    originalPlayer?.pause();
     if (tapping) finishTapRun(false);
     submitLocalDraft();
     close();
@@ -887,13 +967,54 @@
       </select>
     </label>
   {/if}
+  {#if local && selectedBeat}
+    <button type="button" aria-expanded={openingPanel} disabled={tapping || calibrating || continuous}
+      on:click={toggleOpeningPanel}>{opening ? "Adjust recording start" : "Fix where the recording starts"}</button>
+    {#if openingPanel}
+      <section class="opening-panel" aria-label="Recording start">
+        <p>Choose the measure and beat above, then find the matching sound in the original recording.</p>
+        <audio bind:this={originalPlayer} src={originalUrl} controls preload="metadata" aria-label="Original recording"
+          on:loadedmetadata={(event) => {
+            originalDuration = event.currentTarget.duration;
+            if (opening && opening.recording < originalDuration) event.currentTarget.currentTime = opening.recording;
+          }}
+          on:play={() => { openingRequest?.abort(); openingRequest = undefined; stop(); }}></audio>
+        <button type="button" disabled={!Number.isFinite(originalDuration) || !originalDuration}
+          on:click={() => setOpening(selectedBeat!.time, originalPlayer?.currentTime ?? 0)}>Use this point</button>
+        {#if opening && openingBeat}
+          <p>Play from <strong>{formatRecordingPoint(opening.recording)}</strong> at <strong>measure {openingBeat.measure}, beat {openingBeat.beat}</strong>.</p>
+          {#if Number.isFinite(originalDuration) && originalDuration > 0}
+            <label>Fine-tune recording start
+              <input type="range" min={Math.max(0, markerCenter - 1)}
+                max={Math.min(originalDuration, markerCenter + 1)} step=".01" value={opening.recording}
+                on:change={(event) => {
+                  originalPlayer?.pause();
+                  const time = event.currentTarget.valueAsNumber;
+                  if (originalPlayer) originalPlayer.currentTime = time;
+                  setOpening(opening!.score, time, false);
+                }} />
+            </label>
+          {/if}
+        {/if}
+        <div class="toolbar">
+          <button type="button" disabled={!opening && openingDraft !== null}
+            on:click={auditionOpening}>{openingRequest ? "Cancel preview" : openingAudition && playing ? "Stop preview"
+              : opening && opening.score > 28 ? "Preview around the start" : "Preview from the beginning"}</button>
+          {#if opening}
+            <button type="button" on:click={() => { originalPlayer?.pause(); openingDraft = null; local?.rememberOpening(null); loadSection(); }}>Use automatic start</button>
+          {/if}
+        </div>
+        {#if openingRequest}<p role="status">Preparing start preview…</p>{/if}
+      </section>
+    {/if}
+  {/if}
   <p class="muted">
     {local ? "Preview " + Math.round(start) + "–" + Math.round(start + length) + " s" : "Preview from " + Math.round(start) + " s"}
     · Synthesized guide above · Recording below
   </p>
   <div class="waveforms">
     <canvas bind:this={canvas} width="1000" height="180" aria-label="Score and recording waveforms with metronome beat lines"></canvas>
-    {#if anchor && !continuous && !tapping}
+    {#if anchor && !continuous && !tapping && !openingAudition}
       <span class="affected-passage" aria-hidden="true"
         style:left={100 * (Math.max(anchor.affectedFrom, start) - start) / length + "%"}
         style:width={100 * (Math.min(anchor.affectedTo, start + length) - Math.max(anchor.affectedFrom, start)) / length + "%"}></span>
@@ -911,13 +1032,13 @@
     <p role="alert">{message}</p>
   {/if}
   {#if previewPending}<p role="status">Warping preview…</p>{/if}
-  {#if continuous && !playing}<p role="status">Buffering playback…</p>
+  {#if !openingPanel && continuous && !playing}<p role="status">Buffering playback…</p>
   {:else if (!reference || !recording) && !message && !previewPending}
     <p role="status">{recording ? "Preparing synthesized guide…" : "Loading recording waveform…"}</p>
-  {:else if reference && recording}
+  {:else if !openingPanel && reference && recording}
     <button type="button" disabled={continuous || tapping || calibrating} on:click={play}>{playing && !continuous ? "Stop preview" : "Play preview"}</button>
   {/if}
-  {#if local}
+  {#if local && !openingPanel}
     <button type="button" disabled={tapping || calibrating} on:click={toggleContinuous}>{continuous ? "Pause playback" : "Play through"}</button>
     <button type="button" disabled={tapping || continuous || calibrating} aria-pressed={tapPanel} on:click={() => { tapPanel = !tapPanel; }}>Beat taps</button>
     {#if tapPanel}
@@ -982,15 +1103,17 @@
         loadSection();
       }} />
   </label>{/if}
-  <label>{local ? "Adjust passage (ms)" : "Coarse adjustment relative to base"}
-    <input type="range" disabled={continuous || tapping || calibrating} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
-  </label>
-  <label>Fine advance <input type="range" disabled={continuous || tapping || calibrating} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
-  <p>{offset} ms</p>
+  {#if !openingPanel}
+    <label>{local ? "Adjust passage (ms)" : "Coarse adjustment relative to base"}
+      <input type="range" disabled={beforeOpening || continuous || tapping || calibrating} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
+    </label>
+    <label>Fine advance <input type="range" disabled={beforeOpening || continuous || tapping || calibrating} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
+    <p>{offset} ms</p>
+  {/if}
   <div class="toolbar">
     {#if local}
       <button type="button" class="primary" on:click={dismiss}>Done</button>
-      <button type="button" disabled={!offset || continuous || tapping || calibrating} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>
+      {#if !openingPanel}<button type="button" disabled={!offset || beforeOpening || continuous || tapping || calibrating} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>{/if}
       {#if local.shared}<span class="muted">Changes apply for everyone when you close the editor.</span>{/if}
     {:else}
       <button type="button" class="primary" on:click={saveTiming}>Save timing</button>
@@ -1002,6 +1125,8 @@
 <style>
   .timing-dialog { margin: auto auto .6rem; max-height: 65dvh; }
   .timing-dialog::backdrop { background: #0004; }
+  .opening-panel { border-block: 1px solid var(--line); margin-block: .6rem; padding-block: .5rem; }
+  .opening-panel audio { display: block; width: 100%; margin-block: .5rem; }
   .waveforms { position: relative; margin-block: .6rem; }
   canvas { display: block; width: 100%; height: clamp(5rem, 14vh, 11rem); border: 1px solid var(--line); }
   .cursor { position: absolute; inset-block: 0; width: 1px; background: currentColor; pointer-events: none; }

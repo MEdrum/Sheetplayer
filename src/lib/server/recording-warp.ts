@@ -83,7 +83,8 @@ function renderingTimeout(seconds: number) {
   return 30000 + Math.ceil(seconds * 200);
 }
 
-async function renderMappedAudio(input: string, output: string, directory: string, map: WarpPoint[], signal?: AbortSignal, fixed = new Set<number>()) {
+async function renderMappedAudio(input: string, output: string, directory: string, map: WarpPoint[], signal?: AbortSignal,
+    fixed = new Set<number>(), leadIn = 0) {
   const pcm = join(directory, "decoded.pcm"), warped = join(directory, "warped.pcm");
   const first = map[0].recording, end = map.at(-1)!.recording;
   const sourceArgs = [
@@ -92,10 +93,11 @@ async function renderMappedAudio(input: string, output: string, directory: strin
   ];
   const encode = ["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", output];
   const delay = first < 0 ? `adelay=${-first * 1000}:all=1` : "";
+  const lead = leadIn > 0 ? `adelay=${Math.round(leadIn * renderRate)}S:all=1` : "";
   if (map.length === 2) {
     const duration = map[1].score;
     await execute(binary(), [
-      ...sourceArgs, "-af", `${delay ? delay + "," : ""}atempo=${(end - first) / duration},apad,atrim=duration=${duration}`,
+      ...sourceArgs, "-af", `${delay ? delay + "," : ""}atempo=${(end - first) / duration},apad,atrim=duration=${duration}${lead ? "," + lead : ""}`,
       "-ar", String(renderRate), "-ac", "2", ...encode
     ], { signal, timeout: renderingTimeout(Math.max(duration, end - first)) });
     return;
@@ -145,7 +147,7 @@ async function renderMappedAudio(input: string, output: string, directory: strin
     await source.close();
   }
   await execute(binary(), [
-    ...ffmpeg, ...pcmFormat, "-i", warped, ...encode
+    ...ffmpeg, ...pcmFormat, "-i", warped, ...(lead ? ["-af", lead] : []), ...encode
   ], { signal, timeout: renderingTimeout(map.at(-1)!.score) });
 }
 
@@ -165,7 +167,7 @@ type SavedAnalysis = WarpMetrics & Pick<RecordingAlignment, "offsetMs" | "gain" 
   maps: Record<Processed, WarpPoint[] | null>;
   localFits?: (number | null)[];
   preserveBaseline?: boolean;
-  edited?: CachedWarpMap & { revision: string; offsets?: Record<number, number>; tapHints?: TapHints };
+  edited?: CachedWarpMap & { revision: string; offsets?: Record<number, number>; tapHints?: TapHints; opening?: WarpPoint };
 };
 type CachedWarpMap = WarpMetrics & { key: string; map: WarpPoint[] };
 const processed = ["speed", "warp"] as const;
@@ -198,10 +200,11 @@ function rendition(key: string, source: RecordingSource, version: Processed, bui
   };
 }
 
-async function renderCorrectedPitch(input: string, output: string, directory: string, map: WarpPoint[], pitch: PitchShift[], signal?: AbortSignal) {
+async function renderCorrectedPitch(input: string, output: string, directory: string, map: WarpPoint[], pitch: PitchShift[],
+    signal?: AbortSignal, leadIn = 0) {
   const commands: string[] = [];
   let previous = 0;
-  const start = map[0].score, duration = map.at(-1)!.score - start;
+  const start = map[0].score - leadIn, duration = map.at(-1)!.score - start;
   for (const { time, cents } of pitch) {
     const changeAt = Math.max(0, scoreTimeAt(map, time) - start);
     if (changeAt >= duration || cents === previous) continue;
@@ -231,7 +234,7 @@ async function cacheCorrectedPitch(key: string, source: RecordingSource, directo
   if (!original) return;
   await cache.get(rendition(key + "-pitch", source, "warp", async () => {
     const output = join(directory, "corrected.m4a");
-    if (!await renderCorrectedPitch(original.path, output, directory, map, pitch, signal)) throw new Error("No pitch changes.");
+    if (!await renderCorrectedPitch(original.path, output, directory, map, pitch, signal, map[0].score)) throw new Error("No pitch changes.");
     return readFile(output);
   }), false).catch((cause) => { if (!signal.aborted) console.warn("Could not prepare gentle pitch correction", cause); });
 }
@@ -262,6 +265,7 @@ export function recordingAlignment(score: Score, source: RecordingSource): Recor
       .map((point) => ({ ...point, recording: saved.edited ? warpRecordingAt(saved.edited.map, point.score) : point.recording })) : undefined,
     offsets: saved.edited?.offsets ?? legacyOffsets(saved.maps.warp, saved.edited),
     tapHints: saved.edited?.tapHints,
+    opening: saved.edited?.opening,
     warpDuration: saved.maps.warp?.at(-1)?.score,
     automaticMap: saved.maps.warp ?? undefined,
     renderedMap: saved.edited?.map,
@@ -404,8 +408,20 @@ function timingHints(automatic: WarpPoint[], hints: TapHints): WarpHint[] {
   }).sort((a, b) => a.score - b.score || a.recording - b.recording);
 }
 
+function startPins(automatic: WarpPoint[], targets: WarpPoint[], opening?: WarpPoint) {
+  const end = automatic.at(-1)!;
+  if (opening && (!Number.isFinite(opening.score) || !Number.isFinite(opening.recording) ||
+      opening.score < 0 || opening.score >= end.score || opening.recording < 0 || opening.recording >= end.recording)) {
+    throw error(400, "Choose a start within the score and recording.");
+  }
+  const first = opening ?? automatic[0];
+  return [...(opening || targets[0]?.score !== first.score ? [first] : []),
+    ...targets.filter((point) => !opening || point.score > opening.score), end];
+}
+
 async function renderConstrained(score: Score, source: RecordingSource, pins: WarpPoint[], signal?: AbortSignal,
-    context?: WarpContext, hints?: WarpHint[], graph?: WarpPoint[], correctPitch = false) {
+    context?: WarpContext, hints?: WarpHint[], graph?: WarpPoint[], correctPitch = false,
+    clip?: { start: number; end: number; reuseMap?: WarpPoint[]; pitch?: PitchShift[] }) {
   signal?.throwIfAborted();
   const bytes = await source.load();
   if (!bytes) throw error(404, "Recording unavailable.");
@@ -414,13 +430,19 @@ async function renderConstrained(score: Score, source: RecordingSource, pins: Wa
   try {
     const input = join(directory, "recording"), output = join(directory, "warp.m4a");
     await writeFile(input, bytes, { mode: 0o600 });
-    const { map, fit: measured, correctedFit, pitch } = await fit(input, directory, xml, score, source, signal, pins, hints, graph, context);
+    const { map, fit: measured, correctedFit, pitch } = clip?.reuseMap
+      ? { map: clip.reuseMap, fit: undefined, correctedFit: undefined, pitch: clip.pitch }
+      : await fit(input, directory, xml, score, source, signal, pins, hints, graph, context);
     if (!map) throw error(400, "These timing points are too close together or require too much stretching.");
-    const start = map[0].score;
-    const relative = map.map((point) => ({ ...point, score: point.score - start }));
-    await renderMappedAudio(input, output, directory, relative, signal, new Set(pins.map((point) => point.score - start)));
+    const start = Math.max(map[0].score, clip?.start ?? map[0].score);
+    const end = Math.min(map.at(-1)!.score, clip?.end ?? map.at(-1)!.score);
+    const at = (score: number) => ({ score, recording: warpRecordingAt(map, score) });
+    const audible = [at(start), ...map.filter((point) => point.score > start && point.score < end), at(end)];
+    const leadIn = start - (clip?.start ?? start);
+    const relative = audible.map((point) => ({ ...point, score: point.score - start }));
+    await renderMappedAudio(input, output, directory, relative, signal, new Set(pins.map((point) => point.score - start)), leadIn);
     const corrected = join(directory, "corrected.m4a");
-    const shifted = correctPitch && pitch?.length && await renderCorrectedPitch(output, corrected, directory, map, pitch, signal);
+    const shifted = correctPitch && pitch?.length && await renderCorrectedPitch(output, corrected, directory, audible, pitch, signal, leadIn);
     return { bytes: await readFile(shifted ? corrected : output), map, fit: measured, correctedFit, pitch, activeFit: shifted ? correctedFit : measured };
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -428,6 +450,25 @@ async function renderConstrained(score: Score, source: RecordingSource, pins: Wa
 }
 
 let activePreviews = 0;
+export async function previewRecordingOpening(score: Score, source: RecordingSource, revision: string,
+    offsets: Record<number, number>, start: number, end: number, signal: AbortSignal, tapHints: TapHints,
+    opening: WarpPoint | null, correctPitch: boolean) {
+  const { automatic, saved } = savedWarp(score, source, revision);
+  const to = Math.min(end, automatic.at(-1)!.score);
+  if (to - start < .25 || to - start > 40 || (opening && opening.score >= to)) throw error(400, "Invalid start preview range.");
+  const targets = timingPins(automatic, offsets);
+  const hints = timingHints(automatic, tapHints).filter((point) => !opening || point.score > opening.score);
+  const pins = startPins(automatic, targets, opening ?? undefined);
+  if (activePreviews >= 3) throw error(429, "Timing preview is busy. Try again shortly.");
+  activePreviews++;
+  try {
+    return await renderConstrained(score, source, pins, signal, undefined, hints, automatic, correctPitch,
+      { start, end: to, reuseMap: !opening && !targets.length && !hints.length ? automatic : undefined, pitch: saved.pitch });
+  } finally {
+    activePreviews--;
+  }
+}
+
 export async function previewRecordingAnchors(score: Score, source: RecordingSource, revision: string,
     offsets: Record<number, number>, index: number, start: number, end: number, signal: AbortSignal, tapHints: TapHints = {}, correctPitch = false) {
   const { saved, automatic } = savedWarp(score, source, revision);
@@ -436,40 +477,47 @@ export async function previewRecordingAnchors(score: Score, source: RecordingSou
   const to = Math.min(end, automatic.at(-1)!.score);
   if (to - from < .25 || to - from > 40) throw error(400, "Invalid preview range.");
   const time = pointTime(automatic, index);
-  if (time < from || time >= to) {
+  const join = saved.edited?.opening?.score ?? 0;
+  if (time < from || time >= to || (saved.edited?.opening && time <= join)) {
     throw error(400, "Invalid preview timing point.");
   }
-  const left = Math.max(from, automatic.findLast((point) => point.score <= time - 2)?.score ?? from);
+  const left = Math.max(from, join, automatic.findLast((point) => point.score <= time - 2)?.score ?? from);
   const right = Math.min(to, automatic.find((point) => point.score >= time + 2)?.score ?? to);
   const at = (score: number) => ({ score, recording: warpRecordingAt(current, score) });
-  const pins = timingPins(automatic, offsets).filter((point) => point.score >= left && point.score <= right);
+  const pins = timingPins(automatic, offsets).filter((point) =>
+    point.score >= left && point.score <= right && (!saved.edited?.opening || point.score > join));
   if (!pins.some((point) => point.score === time) && (saved.edited?.offsets?.[index] || !Object.keys(tapHints).length)) {
     pins.push({ score: time, recording: sourceTimeAt(automatic, time) });
   }
   if (!pins.some((point) => point.score === left)) pins.push(at(left));
   if (!pins.some((point) => point.score === right)) pins.push(at(right));
   const bounds = pins.sort((a, b) => a.score - b.score);
-  const before = from < left ? [at(from), ...current.filter(({ score }) => score > from && score < left)] : [];
+  const audibleFrom = Math.max(from, join);
+  const before = audibleFrom < left ? [at(audibleFrom), ...current.filter(({ score }) => score > audibleFrom && score < left)] : [];
   const after = right < to ? [...current.filter(({ score }) => score > right && score < to), at(to)] : [];
   if (activePreviews >= 3) throw error(429, "Timing preview is busy. Try again shortly.");
   activePreviews++;
   try {
     const hints = timingHints(automatic, tapHints).filter((point) => point.score >= left && point.score <= right);
-    return await renderConstrained(score, source, bounds, signal, { before, after }, hints, automatic, correctPitch);
+    return await renderConstrained(score, source, bounds, signal, { before, after }, hints, automatic, correctPitch,
+      { start: from, end: to });
   } finally {
     activePreviews--;
   }
 }
 
 export async function editRecordingAnchors(score: Score, source: RecordingSource,
-    revision: string, offsets: Record<number, number>, tapHints: TapHints = {}) {
+    revision: string, offsets: Record<number, number>, tapHints: TapHints = {}, requestedOpening?: WarpPoint | null) {
   const { key, saved, automatic } = savedWarp(score, source, revision);
   if (running.has(key) || running.size >= 24) throw error(409, "Recording timing is busy. Try again shortly.");
   const targets = timingPins(automatic, offsets);
-  const hints = timingHints(automatic, tapHints);
-  const constrained = targets.length > 0 || hints.length > 0;
+  const opening = requestedOpening === undefined ? saved.edited?.opening : requestedOpening ?? undefined;
+  const pins = startPins(automatic, targets, opening);
+  const hints = timingHints(automatic, tapHints).filter((point) => !opening || point.score > opening.score);
+  const constrained = Boolean(opening) || targets.length > 0 || hints.length > 0;
   const cache = shareCache();
-  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v5", targets, hints])).digest("hex") : key;
+  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v5", targets, hints,
+    ...(opening ? [opening] : [])])).digest("hex") : key;
   if (next === revision) return recordingAlignment(score, source);
   const controller = new AbortController();
   controllers.set(key, controller);
@@ -477,8 +525,8 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
     controller.signal.throwIfAborted();
     await cache.get(rendition(next, source, "warp", async () => {
       if (constrained) {
-        const pins = [...(targets[0]?.score === automatic[0].score ? [] : [automatic[0]]), ...targets, automatic.at(-1)!];
-        const rendered = await renderConstrained(score, source, pins, controller.signal, undefined, hints, automatic);
+        const rendered = await renderConstrained(score, source, pins, controller.signal, undefined, hints, automatic, false,
+          opening ? { start: 0, end: automatic.at(-1)!.score } : undefined);
         cache.saveRecordingAnalysis(next + "-map", { key, map: rendered.map,
           fit: rendered.fit, correctedFit: rendered.correctedFit, pitch: rendered.pitch });
         return rendered.bytes;
@@ -499,7 +547,7 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
     if (fileKey(score, source) !== key) throw error(409, "Recording changed. Reopen the editor and try again.");
     const fitted = constrained ? cache.recordingAnalysis<CachedWarpMap>(next + "-map") : undefined;
     if (constrained && !fitted) throw error(500, "Could not load the updated timing map.");
-    const edited = fitted ? { ...fitted, revision: next, offsets, tapHints } : undefined;
+    const edited = fitted ? { ...fitted, revision: next, offsets, tapHints, opening } : undefined;
     const directory = await mkdtemp(join(tmpdir(), "sheetplayer-pitch-"));
     try {
       await cacheCorrectedPitch(next, source, directory, fitted?.map ?? automatic, (fitted ?? saved).pitch, controller.signal);

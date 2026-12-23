@@ -9,7 +9,7 @@
   import { BrowserSettings } from "$lib/client/settings-sync";
   import { clickSamples, metronomeSounds, scheduleClick, synthSounds, type MetronomeSound } from "$lib/client/playback-sounds";
   import { playCountIn } from "$lib/client/count-in";
-  import { beatTimingKey, beatTimingSeconds, emptyScoreTiming, maxRecordingAdvanceMs, minRecordingAdvanceMs, type LocalTimingPreview, type RecordingAlignment, type RecordingVersion, type SharedScoreTiming, type TapHints, type WarpAnchor } from "$lib/score-timing";
+  import { beatTimingKey, beatTimingSeconds, emptyScoreTiming, maxRecordingAdvanceMs, minRecordingAdvanceMs, type LocalTimingPreview, type RecordingAlignment, type RecordingVersion, type SharedScoreTiming, type TapHints, type WarpAnchor, type WarpPoint } from "$lib/score-timing";
   import { renderTimingGuide } from "$lib/client/timing-guide";
   import { alignmentNotes } from "$lib/client/alignment-score";
   import { attachPlaybackMix, type PlaybackMix } from "$lib/client/dynamics";
@@ -3405,15 +3405,17 @@
     audioDialog.close();
     sliceReferenceDialog.close();
     const draftKey = "sheetplayer-warp-draft:" + url + ":" + revision;
+    const openingDraftKey = "sheetplayer-warp-opening:" + url + ":" + revision;
+    const storedOpening = localStorage.getItem(openingDraftKey);
     const offsets = analysis?.offsets ?? {};
     const voices = analysis?.voices;
     const endpoint = "/api/scores/" + activeScore.id + "/timing";
     const shared = Boolean(scoreRecordings().find((recording) => recording.url === url)?.shared);
     async function editWarp(changes: Record<number, number>, tapHints: TapHints, signal?: AbortSignal,
-        clip?: { index: number; start: number; end: number }) {
+        clip?: { index?: number; start: number; end: number; opening?: boolean }, opening?: WarpPoint | null) {
       const response = await fetch(endpoint, {
         method: "PATCH", headers: { "content-type": "application/json" }, signal,
-        body: JSON.stringify({ recording: url, offsets: changes, tapHints, revision, voices, preview: clip, reference, correctPitch })
+        body: JSON.stringify({ recording: url, offsets: changes, tapHints, revision, voices, preview: clip, reference, correctPitch, opening })
       });
       if (!response.ok) {
         const result = await response.json().catch(() => ({}));
@@ -3425,6 +3427,9 @@
       beats: navigation, confidence: anchors, duration, beatsIn, initialBeat, shared, offsets,
       automaticMap: analysis?.automaticMap, renderedMap: analysis?.renderedMap ?? analysis?.automaticMap,
       tapHints: analysis?.tapHints,
+      opening: analysis?.opening,
+      openingDraft: storedOpening === null ? undefined : JSON.parse(storedOpening),
+      rememberOpening: (opening) => localStorage.setItem(openingDraftKey, JSON.stringify(opening)),
       tapKey: "sheetplayer-beat-taps:" + url + ":" + (analysis?.baselineRevision ?? revision),
       marks: [...anchors.map(({ index, score }) => ({ key: index, time: score })),
         ...navigation.filter(({ anchor }) => anchor.index < 0).map(({ anchor }) => ({ key: anchor.index, time: beatTimingSeconds(anchor.index) }))],
@@ -3436,13 +3441,18 @@
         const fit = response.headers.get("x-sheetplayer-preview-fit");
         return { bytes: await response.arrayBuffer(), map: map ? JSON.parse(map) : undefined, fit: fit ? JSON.parse(fit) : undefined };
       },
-      save(changes, hints) {
+      async previewOpening(changes, hints, opening, start, end, signal) {
+        const response = await editWarp(changes, hints, signal, { start, end, opening: true }, opening);
+        return response.arrayBuffer();
+      },
+      save(changes, hints, opening) {
         applyingWarps = new Set([...applyingWarps, url]);
         alignmentMessage = "";
         const selection = recordingAssignments[url];
-        void editWarp(changes, hints).then(async (response) => {
+        void editWarp(changes, hints, undefined, undefined, opening).then(async (response) => {
           const alignment: RecordingAlignment = await response.json();
           localStorage.removeItem(draftKey);
+          localStorage.removeItem(openingDraftKey);
           if (selected !== activeScore || recordingAssignments[url] !== selection || pieceReference !== referenceSelection) return;
           timingGeneration++;
           if (sliceOverride && strip) {

@@ -5,7 +5,7 @@ import { audioOptionId } from "$lib/server/catalog";
 import { getCatalogSnapshot, refreshCatalog } from "$lib/server/catalog-state";
 import { accessibleScore } from "$lib/server/score-access";
 import { settingsStore } from "$lib/server/settings-instance";
-import { editRecordingAnchors, previewRecordingAnchors, queueRecordingAlignment, recordingAlignment } from "$lib/server/recording-warp";
+import { editRecordingAnchors, previewRecordingAnchors, previewRecordingOpening, queueRecordingAlignment, recordingAlignment } from "$lib/server/recording-warp";
 import { recordingSources, recordingSourceWithReference } from "$lib/server/recording-sources";
 import type { RequestHandler } from "./$types";
 
@@ -85,11 +85,13 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
   const body = await request.json().catch(() => null);
   const { recording, advance, automatic = false } = body ?? {};
   if (body && Object.hasOwn(body, "offsets")) {
-    const { offsets, revision, preview, reference, correctPitch = false, tapHints = {} } = body;
+    const { offsets, revision, preview, reference, opening, correctPitch = false, tapHints = {} } = body;
     const voices = recordingVoiceSet(body.voices);
     if (typeof recording !== "string" || typeof revision !== "string" ||
         (body.voices !== undefined && !voices) || (reference !== undefined && typeof reference !== "string") ||
-        typeof correctPitch !== "boolean" || !offsets || typeof offsets !== "object" || Array.isArray(offsets) ||
+        typeof correctPitch !== "boolean" ||
+        (opening != null && (!Number.isFinite(opening.score) || !Number.isFinite(opening.recording))) ||
+        !offsets || typeof offsets !== "object" || Array.isArray(offsets) ||
         Object.keys(offsets).length > 4096 || !tapHints || typeof tapHints !== "object" || Array.isArray(tapHints) ||
         Object.keys(tapHints).length > 4096) {
       throw error(400, "Invalid local timing adjustment.");
@@ -101,9 +103,14 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
     source.voices = voices;
     if (preview) {
       const { start, end, index } = preview;
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || !Number.isInteger(index)) {
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0) {
         throw error(400, "Invalid preview range.");
       }
+      if (preview.opening === true && opening !== undefined) {
+        const result = await previewRecordingOpening(score, source, revision, offsets, start, end, request.signal, tapHints, opening, correctPitch);
+        return new Response(new Uint8Array(result.bytes), { headers: { ...headers, "content-type": "audio/mp4" } });
+      }
+      if (!Number.isInteger(index)) throw error(400, "Invalid preview timing point.");
       const result = await previewRecordingAnchors(score, source, revision, offsets, index, start, end, request.signal, tapHints, correctPitch);
       return new Response(new Uint8Array(result.bytes), { headers: {
         ...headers, "content-type": "audio/mp4", "x-sheetplayer-preview-map": JSON.stringify(result.map),
@@ -111,7 +118,7 @@ export const PATCH: RequestHandler = async ({ params, locals, request, url }) =>
           fit === null ? [] : [[index, Math.round(fit * 100)]]) ?? [])
       } });
     }
-    return json(await editRecordingAnchors(score, source, revision, offsets, tapHints), { headers });
+    return json(await editRecordingAnchors(score, source, revision, offsets, tapHints, opening), { headers });
   }
   if (typeof recording === "string" && recording && advance === null && automatic === false) {
     if (!recordings.has(recording)) throw error(404, "Shared recording not found.");

@@ -53,7 +53,12 @@ export type LocalTimingPreview = {
   draft?: Record<number, number>;
   remember: (offsets: Record<number, number>) => void;
   tapHints?: TapHints;
-  save: (offsets: Record<number, number>, hints: TapHints) => void;
+  opening?: WarpPoint;
+  openingDraft?: WarpPoint | null;
+  rememberOpening: (opening: WarpPoint | null) => void;
+  save: (offsets: Record<number, number>, hints: TapHints, opening?: WarpPoint | null) => void;
+  previewOpening: (offsets: Record<number, number>, hints: TapHints, opening: WarpPoint | null,
+    start: number, end: number, signal: AbortSignal) => Promise<ArrayBuffer>;
   preview: (offsets: Record<number, number>, hints: TapHints, index: number, start: number, end: number, signal: AbortSignal) =>
     Promise<{ bytes: ArrayBuffer; map?: WarpPoint[]; fit?: [number, number][] }>;
 };
@@ -72,6 +77,7 @@ export interface RecordingAlignment {
   warpDuration?: number;
   automaticMap?: WarpPoint[];
   renderedMap?: WarpPoint[];
+  opening?: WarpPoint;
   baselineRevision?: string;
   tapHints?: TapHints;
   correctedFit?: WarpFit;
