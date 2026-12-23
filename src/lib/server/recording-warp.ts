@@ -10,7 +10,7 @@ import { env } from "$env/dynamic/private";
 import workerSource from "virtual:recording-timing-worker";
 import { editableWarpAnchors, warpRecordingAt, type WarpComparison, type WarpPoint } from "../client/alignment-warp";
 import type { AlignmentResult } from "../client/alignment-match";
-import { beatTimingSeconds, bestRecordingVersion, scoreTimeAt, sourceTimeAt, type PitchShift, type RecordingAlignment, type RecordingVersion, type TapHints, type WarpFit, type WarpHint } from "../score-timing";
+import { beatTimingSeconds, bestRecordingVersion, scoreTimeAt, sourceTimeAt, startWarpPins, type PitchShift, type RecordingAlignment, type RecordingVersion, type TapHints, type WarpFit, type WarpHint } from "../score-timing";
 import type { Score } from "../types";
 import { voiceGroupOptions } from "../voice-groups";
 import { accessStore } from "./access-instance";
@@ -414,9 +414,7 @@ function startPins(automatic: WarpPoint[], targets: WarpPoint[], opening?: WarpP
       opening.score < 0 || opening.score >= end.score || opening.recording < 0 || opening.recording >= end.recording)) {
     throw error(400, "Choose a start within the score and recording.");
   }
-  const first = opening ?? automatic[0];
-  return [...(opening || targets[0]?.score !== first.score ? [first] : []),
-    ...targets.filter((point) => !opening || point.score > opening.score), end];
+  return startWarpPins(automatic, targets, opening);
 }
 
 async function renderConstrained(score: Score, source: RecordingSource, pins: WarpPoint[], signal?: AbortSignal,

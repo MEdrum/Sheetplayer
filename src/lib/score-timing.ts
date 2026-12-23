@@ -14,6 +14,15 @@ export type PitchShift = { time: number; cents: number };
 export type WarpFit = { overall: number | null; local: (number | null)[] };
 export type TapHints = Record<number, { advance: number; tolerance: number }>;
 export type WarpHint = WarpPoint & { tolerance: number };
+export function startWarpPins(automatic: WarpPoint[], targets: WarpPoint[], opening?: WarpPoint) {
+  if (!automatic.length) return [];
+  const pins = new Map<number, WarpPoint>();
+  pins.set(automatic[0].score, automatic[0]);
+  for (const target of targets) pins.set(target.score, target);
+  if (opening) pins.set(opening.score, opening);
+  pins.set(automatic.at(-1)!.score, automatic.at(-1)!);
+  return [...pins.values()].sort((left, right) => left.score - right.score);
+}
 function interpolateTiming(points: WarpPoint[], time: number, reverse: boolean) {
   const input = (point: WarpPoint) => reverse ? point.recording : point.score;
   const output = (point: WarpPoint) => reverse ? point.score : point.recording;

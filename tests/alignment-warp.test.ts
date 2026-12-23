@@ -1,7 +1,21 @@
 import { expect, it } from "vitest";
-import { bestRecordingVersion } from "../src/lib/score-timing";
+import { bestRecordingVersion, startWarpPins } from "../src/lib/score-timing";
 import { scoreFeatures } from "../src/lib/client/alignment-features";
 import { compareRecordingWarp, editableWarpAnchors, fitConstrainedWarp, warpRecordingAt } from "../src/lib/client/alignment-warp";
+
+it("keeps the automatic beginning pin when a recording start point is added", () => {
+  const automatic = [
+    { score: 0, recording: 0 },
+    { score: 8, recording: 12.1 },
+    { score: 20, recording: 24 },
+    { score: 120, recording: 125 }
+  ];
+  const opening = { score: 8, recording: 12.1 };
+  expect(startWarpPins(automatic, [], opening)).toEqual([
+    automatic[0], automatic[1], automatic[3]
+  ]);
+  expect(startWarpPins(automatic, [{ score: 30, recording: 35 }], opening)[0]).toEqual(automatic[0]);
+});
 
 it("selects an available 50% warp over a 36% original and favors simpler near-ties", () => {
   expect(bestRecordingVersion({ original: .36, speed: null, warp: .5 }, { speed: false, warp: true })).toBe("warp");

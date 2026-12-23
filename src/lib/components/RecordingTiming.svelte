@@ -50,7 +50,6 @@
   let previewFits: Record<number, number> = {};
   let bufferMap: WarpPoint[] | undefined;
   let submitted = false;
-  let openingPanel = local?.openingDraft !== undefined;
   let openingDraft = local?.openingDraft;
   let markerCenter = (openingDraft ?? local?.opening)?.recording ?? 0;
   let originalPlayer: HTMLAudioElement | undefined;
@@ -808,7 +807,10 @@
   function rememberPoint() {
     if (!anchor) return;
     const value = rough + fine;
-    if (playing) pendingAdvance = value;
+    if (playing) {
+      pendingAdvance = value;
+      shift(value);
+    }
     drafts = { ...drafts, [anchor.index]: value };
     local?.remember(drafts);
     cancelLocalPreview();
@@ -845,12 +847,6 @@
     if (recenter) markerCenter = recording;
     local?.rememberOpening(openingDraft);
     message = "";
-  }
-
-  function toggleOpeningPanel() {
-    originalPlayer?.pause();
-    openingPanel = !openingPanel;
-    loadSection();
   }
 
   function formatRecordingPoint(seconds: number) {
@@ -968,45 +964,40 @@
     </label>
   {/if}
   {#if local && selectedBeat}
-    <button type="button" aria-expanded={openingPanel} disabled={tapping || calibrating || continuous}
-      on:click={toggleOpeningPanel}>{opening ? "Adjust recording start" : "Fix where the recording starts"}</button>
-    {#if openingPanel}
-      <section class="opening-panel" aria-label="Recording start">
-        <p>Choose the measure and beat above, then find the matching sound in the original recording.</p>
-        <audio bind:this={originalPlayer} src={originalUrl} controls preload="metadata" aria-label="Original recording"
-          on:loadedmetadata={(event) => {
-            originalDuration = event.currentTarget.duration;
-            if (opening && opening.recording < originalDuration) event.currentTarget.currentTime = opening.recording;
-          }}
-          on:play={() => { openingRequest?.abort(); openingRequest = undefined; stop(); }}></audio>
-        <button type="button" disabled={!Number.isFinite(originalDuration) || !originalDuration}
+    <section class="opening-panel" aria-label="Recording start">
+      <strong>Recording start point</strong>
+      <p class="muted">Choose this score point above, then find the matching sound in the original recording.</p>
+      <audio bind:this={originalPlayer} src={originalUrl} controls preload="metadata" aria-label="Original recording"
+        on:loadedmetadata={(event) => {
+          originalDuration = event.currentTarget.duration;
+          if (opening && opening.recording < originalDuration) event.currentTarget.currentTime = opening.recording;
+        }}
+        on:play={() => { openingRequest?.abort(); openingRequest = undefined; stop(); }}></audio>
+      <div class="toolbar">
+        <button type="button" disabled={!Number.isFinite(originalDuration) || !originalDuration || tapping || calibrating || continuous}
           on:click={() => setOpening(selectedBeat!.time, originalPlayer?.currentTime ?? 0)}>Use this point</button>
-        {#if opening && openingBeat}
-          <p>Play from <strong>{formatRecordingPoint(opening.recording)}</strong> at <strong>measure {openingBeat.measure}, beat {openingBeat.beat}</strong>.</p>
-          {#if Number.isFinite(originalDuration) && originalDuration > 0}
-            <label>Fine-tune recording start
-              <input type="range" min={Math.max(0, markerCenter - 1)}
-                max={Math.min(originalDuration, markerCenter + 1)} step=".01" value={opening.recording}
-                on:change={(event) => {
-                  originalPlayer?.pause();
-                  const time = event.currentTarget.valueAsNumber;
-                  if (originalPlayer) originalPlayer.currentTime = time;
-                  setOpening(opening!.score, time, false);
-                }} />
-            </label>
-          {/if}
+        {#if opening}<button type="button" on:click={() => { originalPlayer?.pause(); openingDraft = null; local?.rememberOpening(null); loadSection(); }}>Use automatic start</button>{/if}
+      </div>
+      {#if opening && openingBeat}
+        <p>Linked to <strong>measure {openingBeat.measure}, beat {openingBeat.beat}</strong> at <strong>{formatRecordingPoint(opening.recording)}</strong>.</p>
+        {#if Number.isFinite(originalDuration) && originalDuration > 0}
+          <label>Fine-tune start point
+            <input type="range" min={Math.max(0, markerCenter - 1)}
+              max={Math.min(originalDuration, markerCenter + 1)} step=".01" value={opening.recording}
+              on:change={(event) => {
+                originalPlayer?.pause();
+                const time = event.currentTarget.valueAsNumber;
+                if (originalPlayer) originalPlayer.currentTime = time;
+                setOpening(opening!.score, time, false);
+              }} />
+          </label>
         {/if}
-        <div class="toolbar">
-          <button type="button" disabled={!opening && openingDraft !== null}
-            on:click={auditionOpening}>{openingRequest ? "Cancel preview" : openingAudition && playing ? "Stop preview"
-              : opening && opening.score > 28 ? "Preview around the start" : "Preview from the beginning"}</button>
-          {#if opening}
-            <button type="button" on:click={() => { originalPlayer?.pause(); openingDraft = null; local?.rememberOpening(null); loadSection(); }}>Use automatic start</button>
-          {/if}
-        </div>
-        {#if openingRequest}<p role="status">Preparing start preview…</p>{/if}
-      </section>
-    {/if}
+      {/if}
+      <button type="button" disabled={!opening && openingDraft !== null}
+        on:click={auditionOpening}>{openingRequest ? "Cancel preview" : openingAudition && playing ? "Stop preview"
+        : opening && opening.score > 28 ? "Preview around the start" : "Preview from the beginning"}</button>
+      {#if openingRequest}<p role="status">Preparing start preview…</p>{/if}
+    </section>
   {/if}
   <p class="muted">
     {local ? "Preview " + Math.round(start) + "–" + Math.round(start + length) + " s" : "Preview from " + Math.round(start) + " s"}
@@ -1032,13 +1023,13 @@
     <p role="alert">{message}</p>
   {/if}
   {#if previewPending}<p role="status">Warping preview…</p>{/if}
-  {#if !openingPanel && continuous && !playing}<p role="status">Buffering playback…</p>
+  {#if continuous && !playing}<p role="status">Buffering playback…</p>
   {:else if (!reference || !recording) && !message && !previewPending}
     <p role="status">{recording ? "Preparing synthesized guide…" : "Loading recording waveform…"}</p>
-  {:else if !openingPanel && reference && recording}
+  {:else if reference && recording}
     <button type="button" disabled={continuous || tapping || calibrating} on:click={play}>{playing && !continuous ? "Stop preview" : "Play preview"}</button>
   {/if}
-  {#if local && !openingPanel}
+  {#if local}
     <button type="button" disabled={tapping || calibrating} on:click={toggleContinuous}>{continuous ? "Pause playback" : "Play through"}</button>
     <button type="button" disabled={tapping || continuous || calibrating} aria-pressed={tapPanel} on:click={() => { tapPanel = !tapPanel; }}>Beat taps</button>
     {#if tapPanel}
@@ -1103,17 +1094,15 @@
         loadSection();
       }} />
   </label>{/if}
-  {#if !openingPanel}
-    <label>{local ? "Adjust passage (ms)" : "Coarse adjustment relative to base"}
-      <input type="range" disabled={beforeOpening || continuous || tapping || calibrating} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
-    </label>
-    <label>Fine advance <input type="range" disabled={beforeOpening || continuous || tapping || calibrating} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
-    <p>{offset} ms</p>
-  {/if}
+  <label>{local ? "Adjust passage (ms)" : "Coarse adjustment relative to base"}
+    <input type="range" disabled={beforeOpening || continuous || tapping || calibrating} min={local ? -1500 : -10000} max={local ? 1500 : 10000} step={local ? 20 : 100} value={rough} on:input={(event) => slide(event, true)} />
+  </label>
+  <label>Fine advance <input type="range" disabled={beforeOpening || continuous || tapping || calibrating} min="-100" max="100" step="1" value={fine} on:input={(event) => slide(event, false)} /></label>
+  <p>{offset} ms</p>
   <div class="toolbar">
     {#if local}
       <button type="button" class="primary" on:click={dismiss}>Done</button>
-      {#if !openingPanel}<button type="button" disabled={!offset || beforeOpening || continuous || tapping || calibrating} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>{/if}
+      <button type="button" disabled={!offset || beforeOpening || continuous || tapping || calibrating} on:click={() => { rough = fine = 0; rememberPoint(); }}>Reset to 0 ms</button>
       {#if local.shared}<span class="muted">Changes apply for everyone when you close the editor.</span>{/if}
     {:else}
       <button type="button" class="primary" on:click={saveTiming}>Save timing</button>
