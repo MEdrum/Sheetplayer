@@ -27,7 +27,7 @@ const attempts = new Map<string, number>();
 const controllers = new Map<string, AbortController>();
 const voiceRequests = new Map<string, { key: string; updated: number }>();
 const queue = new RecordingAnalysisQueue();
-const algorithm = 10; // Bump when offset, speed, or warp analysis changes.
+const algorithm = 11; // Bump when offset, speed, or warp analysis changes.
 const allowedFormats = "wav,mp3,mov,ogg,flac";
 const binary = () => env.FFMPEG_BIN || "ffmpeg";
 const renderRate = 48000;
@@ -181,7 +181,7 @@ function fileKey(score: Score, source: RecordingSource) {
   ];
   const keyFor = (version: number) => createHash("sha256").update(JSON.stringify([version, ...inputs])).digest("hex");
   // Keep the baseline that the user's saved timing points refer to.
-  for (const version of [9, 8, 7, 6, 5]) {
+  for (const version of [10, 9, 8, 7, 6, 5]) {
     const previous = keyFor(version);
     const legacy = cache.recordingAnalysis<SavedAnalysis>(previous);
     if (legacy?.edited || legacy?.preserveBaseline) return previous;
