@@ -13,7 +13,8 @@
 | Choose theme and accent | Implemented | Change theme and accent and reload to verify the current browser remembers them. |
 | Read-only share integration | Deliberate design | The host configures a Nextcloud folder. Browsers do not upload, edit, or remove arrangements. |
 | PDF-specific page layouts and overlays | Different format | Notation is rendered from score data. Fullscreen, zoom, staff layout, measure navigation, and part selection cover reading workflows. |
-| Edit scores, lyrics, or timing metadata | Outside rehearsal scope | Authoring remains in the score editor. |
+| Adjust local timing of a score-associated recording | Implemented | In **Score audio → Adjust local timing**, adjust a passage, set a matching score-beat/recording start point, preview, and save the warp. |
+| Edit score notation, lyrics, or score metadata | Outside rehearsal scope | Authoring remains in the score editor. |
 | Align informal rehearsal audio | Outside rehearsal scope | Use TeachMe stems from the arrangement’s exported timeline. |
 | Dedicated waveform and beat timeline editor | Outside rehearsal scope | The score cursor and measure controls are available for navigation and looping. |
 | Tablet and mobile touch | Implemented in browser layout | Check narrow widths, score scrolling and slider reachability. Engine-specific behavior on physical Safari devices may differ. |
