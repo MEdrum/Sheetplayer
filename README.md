@@ -3,9 +3,12 @@
 - [Getting started](#getting-started)
 - [Rehearsing a score](#rehearsing-a-score)
 - [Architecture](#architecture)
+- [Current state and known limits](#current-state-and-known-limits)
 - [Configuration and deployment](#configuration-and-deployment)
 - [Data and privacy](#data-and-privacy)
 - [API](#api)
+- [Project structure](#project-structure)
+- [Contributing](#contributing)
 - [Testing and licenses](#testing-and-licenses)
 
 Sheetplayer is a self-hostable rehearsal player for choirs. It reads a public, read-only Nextcloud folder and plays the score in each singer’s browser. Choir members can open an arrangement, isolate their part, slow a passage down, and repeat it while following the notes and lyrics.
@@ -81,9 +84,17 @@ On a score with a new mixer setup, Sheetplayer adds the best available full-choi
 
 Use the **Recording version** menu in Score audio to switch renditions. Changing the assigned voices uses a warp fitted to those voices and reuses an existing fit for the same selection when available. **Adjust local timing** opens near the weakest checked fit. Use the fit overview, measure and beat controls, or **Play through** to find a passage, then loop its preview and adjust the beat. Diamonds mark manual corrections. Use **Reset to 0 ms** to remove a correction. Closing the editor applies the changes together and refits the recording with the edited points held fixed. Edits to shared recordings are available to everyone with access to the recording.
 
+When a manual recording start is set, the editor moves to the first score beat after it if the current beat is before or at the start. Beats before or at the start cannot receive local corrections because that part of the recording is not available.
+
 Use **Beat taps** to tap along to the original recording from the selected beat. Press **Finish run** to stop early. Select a run to see where its taps land on the warped waveform and hear them over the warped recording. **Use tap runs** favors more consistent takes in each passage. Delete any unusable runs. **Calibrate taps** measures early or late tapping and variation. Tap history and calibration are stored on the device.
 
 Automatic timing accounts for sustained changes in ensemble tuning. When Sheetplayer detects one, **Gentle pitch correction** can apply part of the correction to the time-warped recording. Set the piece's **Alignment reference** in **Score audio** to guide full-choir recordings. Individual voice recordings use the score by default. Use **Ref** on an added mixer recording to follow the piece setting, use the score, or pick a different recording for that slice. The fit graph reflects the active pitch correction and updates when a local preview or saved timing edit is ready.
+
+## Current state and known limits
+
+Sheetplayer supports score rehearsal, per-browser preferences, administrator-managed choir groups and shares, score uploads, and audio timing correction. Conversion of MuseScore archives and MIDI depends on a compatible MuseScore Studio installation. Public Google Drive shares depend on Google allowing the file to be read without signing in. Background playback and media controls vary by browser and operating system.
+
+The configured Nextcloud share is read-only. The legacy `NEXTCLOUD_SHARE_URL` is public to visitors when neither managed shares nor an admin password is configured; use **Admin → Score shares** with group assignments to scope access. Keep `DATA_DIR` private and backed up, because it contains uploaded scores, profile/access data, and cached material.
 
 ## Configuration and deployment
 
@@ -151,6 +162,24 @@ Back up the settings database with SQLite’s backup command, or stop the app an
 | `GET/POST/PATCH/DELETE /api/admin/session` | Check access, initialize the first device or sign in, change the password, or sign out |
 | `POST/PUT /api/admin/devices` | Issue or redeem a single-use admin device code |
 | `GET /invite/:token` | Accept an invitation into the current browser profile |
+
+## Project structure
+
+| Path | Responsibility |
+| --- | --- |
+| `src/routes/` | SvelteKit pages, server-side page data, and HTTP API handlers |
+| `src/lib/client/` | Browser playback, score timing, synchronization, and rehearsal behavior |
+| `src/lib/components/` | Reusable Svelte interface components |
+| `src/lib/server/` | Catalog, access control, storage, conversion, caching, and recording analysis |
+| `tests/` | Vitest unit/integration tests and Playwright browser tests |
+| `deploy/` | Container startup helpers, including deployment metadata |
+| `static/` | Public assets served by the application |
+
+## Contributing
+
+Use Node.js 24 and npm. Start with `npm ci` and copy `.env.example` to `.env` for local configuration. Keep changes focused, follow the existing TypeScript/Svelte patterns, and add a regression test for behavior changes. For user-visible controls, keep keyboard shortcuts and their displayed bindings in sync.
+
+Before submitting a change, run `npm run check` and `npm test`. Run `npm run test:e2e` for browser-facing behavior and `npm run build` for production/build pipeline changes. Browser tests use Chromium; install it with `npx playwright install chromium` when needed. See [Testing and licenses](#testing-and-licenses) for the complete command list and license details.
 
 ## Testing and licenses
 

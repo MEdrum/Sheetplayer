@@ -117,6 +117,10 @@
 
   onMount(() => {
     dialog.showModal();
+    if (opening && selectedBeat && selectedBeat.time <= opening.score) {
+      const nextBeat = local?.beats.findIndex((beat) => beat.time > opening!.score);
+      if (nextBeat !== undefined && nextBeat >= 0) section = nextBeat;
+    }
     if (local?.tapKey) {
       try {
         const cached = JSON.parse(localStorage.getItem(local.tapKey) ?? "{}");
@@ -847,6 +851,10 @@
     if (recenter) markerCenter = recording;
     local?.rememberOpening(openingDraft);
     message = "";
+    if (selectedBeat && selectedBeat.time <= score) {
+      const nextBeat = local?.beats.findIndex((beat) => beat.time > score);
+      if (nextBeat !== undefined && nextBeat >= 0) goToBeat(nextBeat);
+    }
   }
 
   function formatRecordingPoint(seconds: number) {

@@ -2133,6 +2133,60 @@ test("refreshes the fit graph for pitch correction, local previews and saved tim
   await expect(editor.getByRole("button", { name: "Jump to 2.0 seconds, fit 92" })).toBeVisible();
 });
 
+test("keeps local timing editable after choosing a recording start point", async ({ page }) => {
+  test.setTimeout(60_000);
+  const alto = "/api/scores/warmup/audio/alto";
+  await catalog(page, false, "Alto.wav");
+  await page.route("**/api/scores/warmup/recordings", (route) => route.fulfill({ json: [] }));
+  const alignment = {
+    offsetMs: 0, gain: 1, fits: { original: .3, speed: null, warp: .4 }, revision: "initial",
+    available: { speed: false, warp: true }, preferred: "warp",
+    automaticMap: [{ score: 0, recording: 0 }, { score: 6, recording: 6 }],
+    anchors: [{ index: 1, score: 2, recording: 2.4, automatic: 2.4, fit: .23, min: 2, max: 3,
+      affectedFrom: 0, affectedTo: 4 }]
+  };
+  let localPreview: Record<string, unknown> | undefined;
+  let savedTiming: Record<string, unknown> | undefined;
+  await page.route("**/api/scores/warmup/timing*", (route) => {
+    if (route.request().method() === "PATCH") {
+      const body = route.request().postDataJSON();
+      if (body.preview) {
+        localPreview = body;
+        return route.fulfill({ contentType: "audio/wav", body: toneWave(6), headers: {
+          "x-sheetplayer-preview-map": JSON.stringify(alignment.automaticMap),
+          "x-sheetplayer-preview-fit": "[[1,40]]"
+        } });
+      }
+      savedTiming = body;
+      return route.fulfill({ json: { ...alignment, revision: "edited", offsets: body.offsets, opening: body.opening } });
+    }
+    return route.fulfill({ json: { scoreAdvance: 0, recordings: {}, alignments: { [alto]: alignment } } });
+  });
+  await page.route("**/api/scores/warmup/audio/alto*", (route) => {
+    const preview = new URL(route.request().url()).searchParams.get("preview");
+    const [start, duration] = preview?.split(",").map(Number) ?? [0, 6];
+    return route.fulfill({ contentType: "audio/wav", body: toneWave(duration),
+      headers: { "x-sheetplayer-preview-start": String(start) } });
+  });
+  await page.goto("/?score=warmup");
+  await expect(page.getByRole("button", { name: "Play", exact: true })).toBeEnabled({ timeout: 35000 });
+  await page.getByRole("button", { name: "Score audio", exact: true }).click();
+  await page.getByRole("button", { name: "Adjust local timing" }).click();
+  const editor = page.getByRole("dialog", { name: "Adjust local timing" });
+  const original = editor.getByLabel("Original recording");
+  await expect.poll(() => original.evaluate((audio: HTMLAudioElement) => Number.isFinite(audio.duration) && audio.duration > 0)).toBe(true);
+  await original.evaluate((audio: HTMLAudioElement) => { audio.currentTime = 1.25; });
+  await editor.getByRole("button", { name: "Use this point" }).click();
+  await expect(editor.getByLabel("Beat", { exact: true })).toHaveValue("2");
+  const fineAdvance = editor.getByRole("slider", { name: "Fine advance" });
+  await expect(fineAdvance).toBeEnabled();
+  await fineAdvance.fill("80");
+  await expect.poll(() => Object.values((localPreview?.offsets as Record<string, number> | undefined) ?? {})).toContain(80);
+  await expect(editor.getByText("80 ms", { exact: true })).toBeVisible();
+  await editor.getByRole("button", { name: "Done" }).click();
+  await expect.poll(() => savedTiming).toMatchObject({ opening: { score: 2, recording: 1.25 } });
+});
+
 test("records beat taps over the original, replays over the warp and deletes a run", async ({ page }) => {
   test.setTimeout(60_000);
   const alto = "/api/scores/warmup/audio/alto";
