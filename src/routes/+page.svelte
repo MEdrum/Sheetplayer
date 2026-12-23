@@ -27,6 +27,7 @@
   import { recordingHasVoiceName, recordingMatchesVoice } from "$lib/client/recording-voices";
   import { cleanMidiLyric } from "$lib/client/midi-lyrics";
   import RecordingTiming from "$lib/components/RecordingTiming.svelte";
+  import RevisionInfo from "$lib/components/RevisionInfo.svelte";
   import ChoirConcerts from "$lib/components/ChoirConcerts.svelte";
   import AccentColor from "$lib/components/AccentColor.svelte";
   import { isSingingVoice, loopBoundaryX, selectionRange, transportTime, voiceId } from "$lib/client/rehearsal";
@@ -4216,7 +4217,7 @@
 <div class="app" class:score-view={selected} class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
   <div class="app-header">
     <header class="topbar">
-      <a class="brand" href="/">Sheetplayer{#if data.canAdmin}<sup class="brand-revision" aria-label={"Revision " + __SHEETPLAYER_REVISION__}>{__SHEETPLAYER_REVISION__}</sup>{/if}</a>
+      <a class="brand" href="/">Sheetplayer{#if data.canAdmin}<sup class="brand-revision"><RevisionInfo deployedAt={data.deployedAt} compact /></sup>{/if}</a>
       <nav aria-label="Player menu">
         {#if selected}<button class="icon-button" type="button" aria-label="Home" title="Home" on:click={() => goto("/")}><Icon name="home" /><ShortcutBadge binding={shortcutFor("home", overrides)} /></button>{/if}
         <button class="shortcut-toggle" type="button" aria-expanded={shortcutsOpen} on:click={toggleShortcutSettings}>Keyboard shortcuts <ShortcutBadge binding={shortcutFor("help", overrides)} /></button>
@@ -4300,7 +4301,7 @@
           <button type="button" on:click={installApp}>Install Sheetplayer</button>
           {#if showInstallHelp}<p class="muted">Open your browser menu and choose Install app or Add to Home Screen. In Safari on iPhone or iPad, use Share, then Add to Home Screen.</p>{/if}
         {/if}
-        <p class="muted settings-revision">Revision {__SHEETPLAYER_REVISION__}</p>
+        <p class="muted settings-revision"><RevisionInfo deployedAt={data.deployedAt} /></p>
       </section>
     {#if !settingsOpen && settingsError}
       <p class="feedback" role="alert">{settingsError}</p>

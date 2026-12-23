@@ -1,8 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import RevisionInfo from "$lib/components/RevisionInfo.svelte";
+  import type { PageData } from "./$types";
   import { dismissOnBackdrop } from "$lib/client/dialog";
   import { builtInVoiceGroups, defaultVoiceGroupConfig, type VoiceGroupConfig, type VoiceGroupId } from "$lib/voice-groups";
+
+  export let data: PageData;
 
   type Group = { id: string; name: string };
   type Share = { id: string; name: string; url: string; groups: Group[] };
@@ -380,7 +384,7 @@
 
 <main>
   <header>
-    <a href="/">Sheetplayer{#if session?.authenticated}<sup class="brand-revision" aria-label={"Revision " + __SHEETPLAYER_REVISION__}>{__SHEETPLAYER_REVISION__}</sup>{/if}</a>
+    <a href="/">Sheetplayer{#if session?.authenticated}<sup class="brand-revision"><RevisionInfo deployedAt={data.deployedAt} compact /></sup>{/if}</a>
     <h1>Choir access</h1>
     {#if session?.authenticated && session.passwordRequired}<button type="button" disabled={busy} onclick={logout}>Sign out</button>{/if}
   </header>

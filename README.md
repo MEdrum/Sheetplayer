@@ -93,7 +93,9 @@ docker compose up -d --build
 
 Docker Compose uses a pinned MuseScore Studio converter on ARM64 and x86-64, a headless X display, and a named data volume. Set `ORIGIN=http://localhost:3000` for direct local access, or set the exact public HTTPS origin when using a reverse proxy. The health check covers application readiness.
 
-The bottom of Settings shows the revision baked into the running build. Full Git checkouts use the commit count on the deployment branch. Shallow checkouts and source archives use the tracked `REVISION` file. Update that file in each commit intended for source-only deployment, or have the deployment pipeline supply the full commit count as the numeric `SHEETPLAYER_REVISION` build argument or environment variable.
+Settings and the admin heading show the running build's revision and abbreviated commit hash. The build obtains these from Git; shallow checkouts cannot provide a full revision count. Source-archive or shallow deployment pipelines can supply the numeric `SHEETPLAYER_REVISION` and hexadecimal `SHEETPLAYER_COMMIT` build arguments. Unavailable metadata is shown as unknown, never read from a manually maintained fallback file.
+
+For Docker deployments, the entrypoint records when a new container first starts. During its first hour, the display also shows minutes since deployment; the timestamp survives container restarts and resets when a container is replaced. Native deployment pipelines can provide an ISO 8601 `SHEETPLAYER_DEPLOYED_AT` environment variable when starting the service; if unavailable, the deployment age is omitted.
 
 Share listings for Nextcloud and Google Drive are stored on disk and refreshed daily. Use **Settings → Shared files → Refresh shared files** to check immediately. Listed scores, recordings associated with scores, and companion PDFs are warmed in the background if created, changed, or used in the last 92 days. When a listing has no dates, the server uses when it first discovered the file and checks the content hash for changes. A cache miss fetches the file on demand.
 

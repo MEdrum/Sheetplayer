@@ -8,8 +8,9 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 COPY src ./src
 COPY static ./static
-COPY REVISION jsconfig.json svelte.config.js vite.config.ts ./
+COPY jsconfig.json svelte.config.js vite.config.ts ./
 ARG SHEETPLAYER_REVISION
+ARG SHEETPLAYER_COMMIT
 RUN --mount=type=bind,source=.,target=/source SHEETPLAYER_GIT_ROOT=/source npm run build
 
 FROM node:24-trixie-slim AS runtime
@@ -46,6 +47,7 @@ RUN npm ci --omit=dev && npm cache clean --force \
   && mkdir -p /app/data && chown -R node:node /app/data
 
 COPY --chmod=755 deploy/start.sh /usr/local/bin/start-sheetplayer
+COPY --chmod=644 deploy/deployment-time.sh /usr/local/lib/sheetplayer/deployment-time.sh
 USER node
 ENV HOME=/home/node
 ENV BODY_SIZE_LIMIT=256M

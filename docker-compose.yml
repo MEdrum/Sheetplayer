@@ -5,6 +5,7 @@ services:
       dockerfile: Dockerfile
       args:
         SHEETPLAYER_REVISION: ${SHEETPLAYER_REVISION:-}
+        SHEETPLAYER_COMMIT: ${SHEETPLAYER_COMMIT:-}
     image: sheetplayer:local
     ports:
       - "${PORT:-3000}:3000"
