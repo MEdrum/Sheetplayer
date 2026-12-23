@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-. /usr/local/lib/sheetplayer/deployment-time.sh
+. /usr/local/lib/sheetplayer-deployment-time.sh
 
 export DISPLAY=:99
 Xvfb "$DISPLAY" -screen 0 640x480x24 -nolisten tcp &

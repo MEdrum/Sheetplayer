@@ -47,7 +47,7 @@ RUN npm ci --omit=dev && npm cache clean --force \
   && mkdir -p /app/data && chown -R node:node /app/data
 
 COPY --chmod=755 deploy/start.sh /usr/local/bin/start-sheetplayer
-COPY --chmod=644 deploy/deployment-time.sh /usr/local/lib/sheetplayer/deployment-time.sh
+COPY --chmod=644 deploy/deployment-time.sh /usr/local/lib/sheetplayer-deployment-time.sh
 USER node
 ENV HOME=/home/node
 ENV BODY_SIZE_LIMIT=256M
