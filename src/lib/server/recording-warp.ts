@@ -530,7 +530,7 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
   const hints = timingHints(automatic, tapHints, opening);
   const constrained = Boolean(opening) || targets.length > 0 || hints.length > 0;
   const cache = shareCache();
-  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v7", targets, hints,
+  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v8", targets, hints,
     ...(opening ? [opening] : [])])).digest("hex") : key;
   if (next === revision) return recordingAlignment(score, source);
   const controller = new AbortController();

@@ -89,16 +89,44 @@ function timingSimilarity(score: ReturnType<typeof frames>, recording: ReturnTyp
   return { active, similarity, checkFit };
 }
 
+export function smoothWarpHints(hints: WarpHint[]): WarpHint[] {
+  const ordered = [...hints].sort((a, b) => a.score - b.score);
+  if (ordered.length < 3) return ordered;
+  const smoothed = ordered.map((hint) => {
+    const neighborhood = ordered.filter((other) => Math.abs(other.score - hint.score) <= 2.5);
+    const recording = median(neighborhood.map(({ recording }) => recording));
+    const tolerance = median(neighborhood.map(({ tolerance }) => tolerance));
+    return {
+      ...hint,
+      recording: .6 * hint.recording + .4 * recording,
+      tolerance: Math.max(hint.tolerance, tolerance)
+    };
+  });
+  return smoothed.map((hint, index) => {
+    if (index === 0 || index === smoothed.length - 1) return hint;
+    const before = smoothed[index - 1].recording;
+    const after = smoothed[index + 1].recording;
+    return { ...hint, recording: .25 * before + .5 * hint.recording + .25 * after };
+  });
+}
+
+function median(values: number[]) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const center = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[center] : (sorted[center - 1] + sorted[center]) / 2;
+}
+
 /** Refit pitch activity between hard anchors. Times on the supplied pins stay exact. */
 export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatures, pins: WarpPoint[],
     recordingStart = 0, hints: WarpHint[] = [], pitchTolerance = false): WarpPoint[] | null {
   const { similarity } = timingSimilarity(frames(expected), frames(observed), pitchTolerance);
-  const guidance = new Map<number, { recording: number; tolerance: number; weight: number }>();
   const orderedHints = [...hints].sort((a, b) => a.score - b.score);
-  for (const hint of hints) {
+  const smoothedHints = smoothWarpHints(orderedHints);
+  const guidance = new Map<number, { recording: number; tolerance: number; weight: number }>();
+  for (const hint of smoothedHints) {
     const center = Math.round(hint.score / frameSeconds);
     for (let distance = -3; distance <= 3; distance++) {
-      const weight = .55 * (1 - Math.abs(distance) / 4);
+      const weight = .45 * (1 - Math.abs(distance) / 4);
       if ((guidance.get(center + distance)?.weight ?? 0) >= weight) continue;
       guidance.set(center + distance, { recording: hint.recording - recordingStart + distance * frameSeconds,
         tolerance: hint.tolerance, weight });
@@ -153,12 +181,27 @@ export function fitConstrainedWarp(expected: PitchFeatures, observed: PitchFeatu
             tolerance: Math.max(earlier.tolerance, later.tolerance) };
         }
         // Even a clean tap has reaction-time error. Favor its neighborhood without pinning it.
-        const weight = guide ? Math.max(.25, .92 - .9 * guide.tolerance) : 0;
+        const weight = guide ? Math.max(.22, .65 - .35 * Math.min(1, guide.tolerance)) : 0;
         const target = guide ? fitted + (guide.recording - fitted) * weight : fitted;
         map.push({ score: time, recording: Math.max(min, Math.min(max, target)) });
       }
     }
     map.push(right);
+  }
+  const pinScores = new Set(pins.map(({ score }) => score));
+  for (let pass = 0; pass < 2; pass++) {
+    const smoothed = [...map];
+    for (let index = 1; index < map.length - 1; index++) {
+      if (pinScores.has(map[index].score)) continue;
+      const before = smoothed[index - 1], point = smoothed[index], after = smoothed[index + 1];
+      const target = .25 * before.recording + .5 * point.recording + .25 * after.recording;
+      const beforeDuration = point.score - before.score, afterDuration = after.score - point.score;
+      const min = Math.max(before.recording + beforeDuration * warpMinRate,
+        after.recording - afterDuration * warpMaxRate);
+      const max = Math.min(before.recording + beforeDuration * warpMaxRate,
+        after.recording - afterDuration * warpMinRate);
+      map[index] = { ...point, recording: Math.max(min, Math.min(max, target)) };
+    }
   }
   return map;
 }

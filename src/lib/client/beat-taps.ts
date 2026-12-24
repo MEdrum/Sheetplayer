@@ -103,7 +103,7 @@ export function combineBeatTapRuns(runs: BeatTapRun[]) {
       values.set(key, entry);
     }
   }
-  return [...values].map(([key, { time, samples }]) => {
+  const combined = [...values].map(([key, { time, samples }]) => {
     const best = Math.min(...samples.map(({ cost }) => cost));
     const nearby = samples.filter(({ cost }) => cost <= best + 40);
     const advances = nearby.map(({ advance }) => advance);
@@ -112,5 +112,44 @@ export function combineBeatTapRuns(runs: BeatTapRun[]) {
     const disagreement = Math.round(median(advances.map((value) => Math.abs(value - advance))));
     const tolerance = Math.round(Math.min(500, Math.max(70, median(tolerances), disagreement * 2)));
     return { key, time, advance, count: advances.length, disagreement, tolerance };
+  });
+  return smoothTapSuggestions(combined);
+}
+
+export type TapSuggestion = {
+  key: number;
+  time: number;
+  advance: number;
+  count: number;
+  disagreement: number;
+  tolerance: number;
+};
+
+/** Smooth nearby beat suggestions without converting human tap variation into exact warp pins. */
+export function smoothTapSuggestions(suggestions: TapSuggestion[]): TapSuggestion[] {
+  const ordered = [...suggestions].sort((a, b) => a.time - b.time);
+  if (ordered.length < 3) return ordered;
+  const smoothed = ordered.map((suggestion) => {
+    const neighborhood = ordered.filter((other) => Math.abs(other.time - suggestion.time) <= 2.5);
+    const advances = neighborhood.map(({ advance }) => advance);
+    const local = median(advances);
+    const advance = neighborhood.length >= 3
+      ? Math.round(.6 * suggestion.advance + .4 * local)
+      : suggestion.advance;
+    const neighborhoodDisagreement = neighborhood.length
+      ? median(neighborhood.map(({ advance }) => Math.abs(advance - local)))
+      : 0;
+    const disagreement = Math.round(Math.max(suggestion.disagreement,
+      neighborhoodDisagreement));
+    const tolerance = Math.round(Math.max(suggestion.tolerance,
+      neighborhood.length >= 2 ? median(neighborhood.map(({ disagreement, tolerance }) =>
+        Math.max(disagreement * 2, tolerance))) : suggestion.tolerance));
+    return { ...suggestion, advance, disagreement, tolerance: Math.min(500, tolerance) };
+  });
+  return smoothed.map((suggestion, index) => {
+    const before = smoothed[index - 1]?.advance ?? suggestion.advance;
+    const after = smoothed[index + 1]?.advance ?? suggestion.advance;
+    if (index === 0 || index === smoothed.length - 1) return suggestion;
+    return { ...suggestion, advance: Math.round(.25 * before + .5 * suggestion.advance + .25 * after) };
   });
 }

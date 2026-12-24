@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { TapBeat } from "../src/lib/client/beat-taps";
-import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, tapRunCountIn, tapScoreTime, type BeatTapRun } from "../src/lib/client/beat-taps";
+import { alignBeatTaps, calibrateBeatTaps, combineBeatTapRuns, smoothTapSuggestions, tapRunCountIn, tapScoreTime, type BeatTapRun } from "../src/lib/client/beat-taps";
 import { sourceTimeAt, warpPreviewDelta } from "../src/lib/score-timing";
 
 const beats = Array.from({ length: 5 }, (_, i) => ({ key: i + 1, time: i, label: "1." + (i + 1) }));
@@ -55,6 +55,21 @@ it("estimates late tapping and its variability without following an outlier", ()
   const calibration = calibrateBeatTaps(expected, [1.11, 2.09, 3.1, 4.4, 5.09, 6.12, 7.1]);
   expect(calibration).toEqual({ bias: 100, tolerance: 90 });
   expect(calibrateBeatTaps(expected, [1.1, 3.1])).toBeUndefined();
+});
+
+it("applies combined tap suggestions to a smoothed guidance curve instead of exact pins", () => {
+  const combined = [
+    { key: 1, time: 1, advance: 100, count: 3, disagreement: 20, tolerance: 150 },
+    { key: 2, time: 2, advance: 120, count: 3, disagreement: 30, tolerance: 150 },
+    { key: 3, time: 3, advance: 500, count: 2, disagreement: 220, tolerance: 500 },
+    { key: 4, time: 4, advance: 140, count: 3, disagreement: 25, tolerance: 150 },
+    { key: 5, time: 5, advance: 160, count: 3, disagreement: 30, tolerance: 150 }
+  ];
+  const smoothed = smoothTapSuggestions(combined);
+  expect(smoothed.find(({ key }) => key === 3)?.advance).not.toBe(500);
+  expect(smoothed.find(({ key }) => key === 3)?.advance).toBeLessThan(300);
+  expect(smoothed.find(({ key }) => key === 3)?.tolerance).toBe(500);
+  expect(smoothed.map(({ advance }) => advance)).not.toEqual(combined.map(({ advance }) => advance));
 });
 
 it("keeps a saved slider offset while auditioning the same source point on a newer warp", () => {

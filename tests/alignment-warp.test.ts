@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { bestRecordingVersion, localWarpRecording, startWarpPins, warpPreviewDelta } from "../src/lib/score-timing";
 import { scoreFeatures } from "../src/lib/client/alignment-features";
-import { compareRecordingWarp, editableWarpAnchors, fitConstrainedWarp, warpRecordingAt } from "../src/lib/client/alignment-warp";
+import { compareRecordingWarp, editableWarpAnchors, fitConstrainedWarp, smoothWarpHints, warpRecordingAt } from "../src/lib/client/alignment-warp";
 
 it("keeps the automatic beginning pin when a recording start point is added", () => {
   const automatic = [
@@ -198,6 +198,38 @@ it("uses tap guidance with a tolerance instead of forcing the tapped time", () =
   expect(warpRecordingAt(guided, 8)).not.toBeCloseTo(8.55, 2);
   const pinned = fitConstrainedWarp(expected, observed, [pins[0], { score: 8, recording: 8 }, pins[1]], 0, hints)!;
   expect(warpRecordingAt(pinned, 8)).toBe(8);
+});
+
+it("smooths noisy tap hints and reduces local warp erraticness", () => {
+  const notes = Array.from({ length: 40 }, (_, index) => ({
+    pitch: 60 + (index * 5) % 12, start: index * 400, end: index * 400 + 330
+  }));
+  const score = scoreFeatures(notes, 20);
+  const observed = scoreFeatures(notes, 20);
+  const pins = [{ score: 0, recording: 0 }, { score: 16, recording: 16 }];
+  const hints = [
+    { score: 4, recording: 4.48, tolerance: .35 },
+    { score: 6, recording: 6.05, tolerance: .35 },
+    { score: 8, recording: 8.70, tolerance: .35 },
+    { key: 9, score: 10, recording: 10.12, tolerance: .35 },
+    { score: 12, recording: 12.55, tolerance: .35 }
+  ].map(({ key: _key, ...hint }) => hint);
+  const unguided = fitConstrainedWarp(score, observed, pins)!;
+  const guided = fitConstrainedWarp(score, observed, pins, 0, smoothWarpHints(hints))!;
+
+  expect(warpRecordingAt(guided, 8)).toBeGreaterThan(warpRecordingAt(unguided, 8) + .02);
+  expect(warpRecordingAt(guided, 8)).toBeLessThan(8.55);
+  const guidanceFit = smoothWarpHints(hints);
+  expect(guidanceFit[2].recording).toBeLessThan(hints[2].recording);
+  const erratic = (map: typeof guided) => map.slice(1).reduce((maximum, point, index) => {
+    const previous = map[index];
+    const before = (point.recording - previous.recording) / (point.score - previous.score);
+    const next = map[index + 2];
+    if (!next) return maximum;
+    const following = (next.recording - point.recording) / (next.score - point.score);
+    return Math.max(maximum, Math.abs(following - before));
+  }, 0);
+  expect(erratic(guided)).toBeLessThanOrEqual(erratic(unguided) + .05);
 });
 
 it("keeps a consistent half-beat tap correction in the rendered map between sampled frames", () => {
