@@ -111,7 +111,7 @@
     to: index + 1 < points.length ? (points[index + 1].score + point.score) / 2 : local?.duration ?? point.score
   })) ?? [];
 
-  $: if (canvas && (reference || recording)) draw(continuous || tapping || openingAudition ? 0 : previewDelta(offset, anchor, bufferMap, previewedOffset),
+  $: if (canvas && (reference || recording)) draw(continuous || tapping || openingAudition ? 0 : previewDelta(offset, anchor, bufferMap, previewedOffset, opening),
     recordingStart, openingAudition ? 0 : scoreAdvance / 1000, reference, recording, continuous || tapping || openingAudition ? undefined : anchor);
 
   onMount(() => {
@@ -232,11 +232,12 @@
     }
   }
 
-  function previewDelta(advance: number, point: WarpAnchor | undefined, rendered: WarpPoint[] | undefined, previous: number) {
+  function previewDelta(advance: number, point: WarpAnchor | undefined, rendered: WarpPoint[] | undefined,
+      previous: number, opening: WarpPoint | null | undefined) {
     if (!local || !point) return advance / 1000;
     if (!advance && !(local.offsets[point.index] ?? 0)) return 0;
     if (!local.automaticMap || !rendered) return (advance - previous) / 1000;
-    return warpPreviewDelta(local.automaticMap, rendered, point.score, advance);
+    return warpPreviewDelta(local.automaticMap, rendered, point.score, advance, opening);
   }
 
   function draw(advance: number, origin: number, baseShift: number, synthesized?: AudioBuffer, recorded?: AudioBuffer, point?: WarpAnchor) {
@@ -325,7 +326,7 @@
     const source = audio.createBufferSource();
     const gain = audio.createGain();
     source.buffer = anchor && !continuous && !openingAudition ? auditionBuffer(audio, recording, recordingStart, anchor,
-      previewDelta(advance, anchor, bufferMap, previewedOffset)) : recording;
+      previewDelta(advance, anchor, bufferMap, previewedOffset, opening)) : recording;
     gain.gain.value = 0;
     source.connect(gain).connect(takeOutput!);
     source.onended = () => { source.disconnect(); gain.disconnect(); };

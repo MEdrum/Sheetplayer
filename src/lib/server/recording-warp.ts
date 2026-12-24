@@ -10,7 +10,7 @@ import { env } from "$env/dynamic/private";
 import workerSource from "virtual:recording-timing-worker";
 import { editableWarpAnchors, warpRecordingAt, type WarpComparison, type WarpPoint } from "../client/alignment-warp";
 import type { AlignmentResult } from "../client/alignment-match";
-import { beatTimingSeconds, bestRecordingVersion, scoreTimeAt, sourceTimeAt, startWarpPins, type PitchShift, type RecordingAlignment, type RecordingVersion, type TapHints, type WarpFit, type WarpHint } from "../score-timing";
+import { beatTimingSeconds, bestRecordingVersion, localWarpRecording, scoreTimeAt, sourceTimeAt, startWarpPins, type PitchShift, type RecordingAlignment, type RecordingVersion, type TapHints, type WarpFit, type WarpHint } from "../score-timing";
 import type { Score } from "../types";
 import { voiceGroupOptions } from "../voice-groups";
 import { accessStore } from "./access-instance";
@@ -386,25 +386,34 @@ function pointTime(automatic: WarpPoint[], key: number) {
   return time;
 }
 
-function timingPins(automatic: WarpPoint[], offsets: Record<number, number>) {
+function timingPins(automatic: WarpPoint[], offsets: Record<number, number>, opening?: WarpPoint | null) {
   const pins: WarpPoint[] = [];
   for (const [id, advance] of Object.entries(offsets)) {
     if (!Number.isInteger(advance) || Math.abs(advance) > 1600) throw error(400, "Invalid timing point.");
     const time = pointTime(automatic, Number(id));
     if (!advance) continue;
-    pins.push({ score: time, recording: sourceTimeAt(automatic, time + advance / 1000) });
+    pins.push({
+      score: time,
+      recording: opening
+        ? localWarpRecording(automatic, opening, time, advance)
+        : sourceTimeAt(automatic, time + advance / 1000)
+    });
   }
   return pins.sort((left, right) => left.score - right.score);
 }
 
-function timingHints(automatic: WarpPoint[], hints: TapHints): WarpHint[] {
+function timingHints(automatic: WarpPoint[], hints: TapHints, opening?: WarpPoint | null): WarpHint[] {
   return Object.entries(hints).map(([key, hint]) => {
     if (!hint || !Number.isInteger(hint.advance) || Math.abs(hint.advance) > 1600 ||
         !Number.isInteger(hint.tolerance) || hint.tolerance < 70 || hint.tolerance > 500) throw error(400, "Invalid tap suggestion.");
     const score = pointTime(automatic, Number(key));
-    const center = score + hint.advance / 1000, range = hint.tolerance / 1000;
-    const tolerance = (sourceTimeAt(automatic, center + range) - sourceTimeAt(automatic, center - range)) / 2;
-    return { score, recording: sourceTimeAt(automatic, center), tolerance };
+    const center = opening
+      ? localWarpRecording(automatic, opening, score, hint.advance)
+      : sourceTimeAt(automatic, score + hint.advance / 1000);
+    const range = hint.tolerance / 1000;
+    const baseline = opening ? startWarpPins(automatic, [], opening) : automatic;
+    const tolerance = (sourceTimeAt(baseline, score + range) - sourceTimeAt(baseline, score - range)) / 2;
+    return { score, recording: center, tolerance };
   }).sort((a, b) => a.score - b.score || a.recording - b.recording);
 }
 
@@ -454,8 +463,8 @@ export async function previewRecordingOpening(score: Score, source: RecordingSou
   const { automatic, saved } = savedWarp(score, source, revision);
   const to = Math.min(end, automatic.at(-1)!.score);
   if (to - start < .25 || to - start > 40 || (opening && opening.score >= to)) throw error(400, "Invalid start preview range.");
-  const targets = timingPins(automatic, offsets);
-  const hints = timingHints(automatic, tapHints);
+  const targets = timingPins(automatic, offsets, opening ?? undefined);
+  const hints = timingHints(automatic, tapHints, opening ?? undefined);
   const pins = startPins(automatic, targets, opening ?? undefined);
   if (activePreviews >= 3) throw error(429, "Timing preview is busy. Try again shortly.");
   activePreviews++;
@@ -483,7 +492,7 @@ export async function previewRecordingAnchors(score: Score, source: RecordingSou
   const left = Math.max(from, automatic.findLast((point) => point.score <= time - 2)?.score ?? from);
   const right = Math.min(to, automatic.find((point) => point.score >= time + 2)?.score ?? to);
   const at = (score: number) => ({ score, recording: warpRecordingAt(current, score) });
-  const constrainedPins = startPins(automatic, timingPins(automatic, offsets), opening);
+  const constrainedPins = startPins(automatic, timingPins(automatic, offsets, opening), opening);
   const pins = constrainedPins.filter((point) => point.score >= left && point.score <= right);
   if (!pins.some((point) => Math.abs(point.score - time) < .0005) &&
       (saved.edited?.offsets?.[index] || !Object.keys(tapHints).length)) {
@@ -503,7 +512,7 @@ export async function previewRecordingAnchors(score: Score, source: RecordingSou
   if (activePreviews >= 3) throw error(429, "Timing preview is busy. Try again shortly.");
   activePreviews++;
   try {
-    const hints = timingHints(automatic, tapHints).filter((point) => point.score >= left && point.score <= right);
+    const hints = timingHints(automatic, tapHints, opening).filter((point) => point.score >= left && point.score <= right);
     return await renderConstrained(score, source, bounds, signal, { before, after }, hints, automatic, correctPitch,
       { start: from, end: to });
   } finally {
@@ -515,13 +524,13 @@ export async function editRecordingAnchors(score: Score, source: RecordingSource
     revision: string, offsets: Record<number, number>, tapHints: TapHints = {}, requestedOpening?: WarpPoint | null) {
   const { key, saved, automatic } = savedWarp(score, source, revision);
   if (running.has(key) || running.size >= 24) throw error(409, "Recording timing is busy. Try again shortly.");
-  const targets = timingPins(automatic, offsets);
   const opening = requestedOpening === undefined ? saved.edited?.opening : requestedOpening ?? undefined;
+  const targets = timingPins(automatic, offsets, opening);
   const pins = startPins(automatic, targets, opening);
-  const hints = timingHints(automatic, tapHints);
+  const hints = timingHints(automatic, tapHints, opening);
   const constrained = Boolean(opening) || targets.length > 0 || hints.length > 0;
   const cache = shareCache();
-  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v6", targets, hints,
+  const next = constrained ? createHash("sha256").update(JSON.stringify([key, "constrained-v7", targets, hints,
     ...(opening ? [opening] : [])])).digest("hex") : key;
   if (next === revision) return recordingAlignment(score, source);
   const controller = new AbortController();

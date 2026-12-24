@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { bestRecordingVersion, startWarpPins } from "../src/lib/score-timing";
+import { bestRecordingVersion, localWarpRecording, startWarpPins, warpPreviewDelta } from "../src/lib/score-timing";
 import { scoreFeatures } from "../src/lib/client/alignment-features";
 import { compareRecordingWarp, editableWarpAnchors, fitConstrainedWarp, warpRecordingAt } from "../src/lib/client/alignment-warp";
 
@@ -30,7 +30,7 @@ it("keeps first-measure and measure-5 local timing around the opening anchor", (
   const targets = [
     { score: 1, recording: 1.15 },
     { score: 3, recording: 3.25 },
-    { score: 8, recording: 8.35 },
+    { score: 8, recording: 9.15 },
     { score: 40, recording: 40.65 }
   ];
   const pins = startWarpPins(automatic, targets, opening);
@@ -47,6 +47,35 @@ it("keeps first-measure and measure-5 local timing around the opening anchor", (
   ]);
   expect(map).not.toBeNull();
   for (const pin of pins.slice(0, -1)) expect(map).toContainEqual(pin);
+});
+
+it("uses the manual opening as the local slider baseline", () => {
+  const automatic = [
+    { score: 0, recording: 0 },
+    { score: 8, recording: 12 },
+    { score: 20, recording: 24 },
+    { score: 40, recording: 44 }
+  ];
+  const opening = { score: 8, recording: 9 };
+  expect(localWarpRecording(automatic, opening, 8, 0)).toBe(9);
+  expect(localWarpRecording(automatic, opening, 8, 20)).toBe(9.02);
+  expect(localWarpRecording(automatic, opening, 20, 20)).toBeCloseTo(22.145, 2);
+  expect(localWarpRecording(automatic, undefined, 8, 20)).toBeCloseTo(12.02, 6);
+
+  const rendered = [
+    { score: 0, recording: 0 },
+    { score: 8, recording: 9.02 },
+    { score: 20, recording: 21.02 },
+    { score: 40, recording: 44 }
+  ];
+  expect(warpPreviewDelta(automatic, rendered, 8, 20, opening)).toBeCloseTo(0, 6);
+  const zeroRendered = [
+    { score: 0, recording: 0 },
+    { score: 8, recording: 9 },
+    { score: 20, recording: 22.125 },
+    { score: 40, recording: 44 }
+  ];
+  expect(warpPreviewDelta(automatic, zeroRendered, 8, 0, opening)).toBeCloseTo(0, 6);
 });
 
 it("selects an available 50% warp over a 36% original and favors simpler near-ties", () => {

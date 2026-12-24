@@ -18,15 +18,12 @@ export function startWarpPins(automatic: WarpPoint[], targets: WarpPoint[], open
   if (!automatic.length) return [];
   const pins = new Map<number, WarpPoint>();
   pins.set(automatic[0].score, automatic[0]);
-  const openingTarget = opening && targets.find((target) => Math.abs(target.score - opening.score) < .0005);
   for (const target of targets) {
-    if (target !== openingTarget) pins.set(target.score, target);
+    if (!opening || Math.abs(target.score - opening.score) >= .0005) pins.set(target.score, target);
   }
   if (opening) {
-    const adjustment = openingTarget
-      ? openingTarget.recording - sourceTimeAt(automatic, opening.score)
-      : 0;
-    pins.set(opening.score, { ...opening, recording: opening.recording + adjustment });
+    const openingTarget = targets.find((target) => Math.abs(target.score - opening.score) < .0005);
+    pins.set(opening.score, openingTarget ?? opening);
   }
   pins.set(automatic.at(-1)!.score, automatic.at(-1)!);
   return [...pins.values()].sort((left, right) => left.score - right.score);
@@ -41,8 +38,18 @@ function interpolateTiming(points: WarpPoint[], time: number, reverse: boolean) 
 }
 export const sourceTimeAt = (map: WarpPoint[], time: number) => interpolateTiming(map, time, false);
 export const scoreTimeAt = (map: WarpPoint[], time: number) => interpolateTiming(map, time, true);
-export function warpPreviewDelta(automatic: WarpPoint[], rendered: WarpPoint[], score: number, advance: number) {
-  const delta = scoreTimeAt(rendered, sourceTimeAt(automatic, score + advance / 1000)) - score;
+export function localWarpRecording(automatic: WarpPoint[], opening: WarpPoint | null | undefined,
+    score: number, advance: number) {
+  const baseline = opening ? startWarpPins(automatic, [], opening) : automatic;
+  return sourceTimeAt(baseline, score) + advance / 1000;
+}
+
+export function warpPreviewDelta(_automatic: WarpPoint[], _rendered: WarpPoint[], _score: number, advance: number,
+    opening?: WarpPoint | null) {
+  const target = opening
+    ? localWarpRecording(_automatic, opening, _score, advance)
+    : sourceTimeAt(_automatic, _score + advance / 1000);
+  const delta = scoreTimeAt(_rendered, target) - _score;
   return Math.abs(delta) < .0005 ? 0 : delta;
 }
 export function recordingVoiceSet(value: unknown): number[] | undefined {
