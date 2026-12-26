@@ -292,7 +292,7 @@
     const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
     return luminance > Math.sqrt(0.05 * 1.05) - 0.05 ? "#000" : "#fff";
   }
-  const themeColors = { light: "#f5ecda", dark: "#13081c", amoled: "#000000" };
+  const themeColors = { light: "#efe9ee", dark: "#0d0a0f", amoled: "#000000" };
   let activeTheme: keyof typeof themeColors;
   $: activeTheme = theme === "amoled" ? "amoled" : theme === "dark" || (theme === "system" && systemDark) ? "dark" : "light";
   let transpose = 0;

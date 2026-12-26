@@ -46,10 +46,14 @@ input[type="color"] { width: 2.5rem; height: 2.4rem; cursor: pointer; }
   --muted: #685443;
   --alert: #963b2b;
 }
+:root:has(.app[data-theme="light"]) {
+  --canvas: color-mix(in srgb, #faf8f6, var(--theme-accent, #5c2483) 7%);
+  --surface: color-mix(in srgb, #fffdfa, var(--theme-accent, #5c2483) 3%);
+}
 :root:has(.app[data-theme="dark"]) {
   color-scheme: dark;
-  --canvas: color-mix(in srgb, black, var(--theme-accent, #5c2483) 21%);
-  --surface: color-mix(in srgb, #1d1920, var(--theme-accent, #5c2483) 18%);
+  --canvas: color-mix(in srgb, #080808, var(--theme-accent, #5c2483) 6%);
+  --surface: color-mix(in srgb, #121212, var(--theme-accent, #5c2483) 7%);
   --hover: color-mix(in srgb, var(--surface), var(--theme-accent, #5c2483) 26%);
   --line: color-mix(in srgb, #615766, var(--theme-accent, #5c2483) 22%);
   --text: #f5e8d8;
