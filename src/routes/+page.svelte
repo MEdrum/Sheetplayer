@@ -4214,7 +4214,7 @@
   on:keydown|capture={zoomScoreWithKeyboard} on:keydown={rearmScoreBackStep} on:keydown={keyboard} on:keyup={releaseKey} on:blur={() => { heldKey = captureKey = ""; }} />
 <svelte:document on:visibilitychange={watchListeningPosition} on:fullscreenchange={() => fullscreen = Boolean(document.fullscreenElement)} />
 
-<div class="app" class:score-view={selected} class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--accent-ink={accentInk}>
+<div class="app" class:score-view={selected} class:hide-shortcut-symbols={!showShortcutSymbols} data-theme={activeTheme} style:--chosen-accent={accent} style:--chosen-secondary={secondaryAccent} style:--chosen-accent-ink={accentInk}>
   <div class="app-header">
     <header class="topbar">
       <a class="brand" href="/">Sheetplayer{#if data.canAdmin}<sup class="brand-revision"><RevisionInfo deployedAt={data.deployedAt} compact /></sup>{/if}</a>

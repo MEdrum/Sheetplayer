@@ -72,10 +72,14 @@ input[type="color"] { width: 2.5rem; height: 2.4rem; cursor: pointer; }
 }
 .app {
   --accent: var(--chosen-accent);
+  --accent-ink: var(--chosen-accent-ink);
   --secondary: var(--chosen-secondary);
   min-height: 100dvh;
   background: var(--canvas);
   color: var(--text);
+}
+@supports (color: contrast-color(black)) {
+  .app { --accent-ink: contrast-color(var(--accent)); }
 }
 :root:has(.app.score-view) { overflow: hidden; overscroll-behavior: none; }
 .app.score-view {
