@@ -1,6 +1,7 @@
 import { json, type RequestHandler } from "@sveltejs/kit";
 import { accessStore } from "$lib/server/access-instance";
 import { requireAdmin } from "$lib/server/admin";
+import { inviteCodePattern } from "$lib/invite-code";
 
 const color = /^#[\da-f]{6}$/i;
 const expiry = { day: 1, week: 7, month: 30 } as const;
@@ -16,7 +17,7 @@ export const POST: RequestHandler = async ({ cookies, request, url, setHeaders }
   requireAdmin(cookies);
   let body: {
     name?: unknown; groupIds?: unknown; accent?: unknown;
-    secondaryAccent?: unknown; expiresIn?: unknown; sessionDays?: unknown;
+    secondaryAccent?: unknown; expiresIn?: unknown; sessionDays?: unknown; customToken?: unknown;
   };
   try {
     body = await request.json();
@@ -40,18 +41,25 @@ export const POST: RequestHandler = async ({ cookies, request, url, setHeaders }
   if (sessionDays !== null && (typeof sessionDays !== "number" || !Number.isInteger(sessionDays) || sessionDays < 1 || sessionDays > 3650)) {
     return json({ message: "Choose an access duration from 1 to 3650 days, or leave it blank." }, { status: 400 });
   }
+  const customToken = typeof body.customToken === "string" ? body.customToken.trim() : body.customToken;
+  if (customToken !== undefined && (typeof customToken !== "string" || (customToken && !inviteCodePattern.test(customToken)))) {
+    return json({ message: "Use 1–128 letters, numbers, hyphens, or underscores for the invite code." }, { status: 400 });
+  }
   const expiresAt = body.expiresIn === "never" ? null :
     Date.now() + expiry[body.expiresIn as keyof typeof expiry] * 24 * 60 * 60 * 1000;
   try {
     const result = accessStore().createInvitation({
       name: body.name, groupIds: body.groupIds as string[], accent: body.accent,
-      secondaryAccent: body.secondaryAccent, expiresAt, sessionDays
+      secondaryAccent: body.secondaryAccent, expiresAt, sessionDays, customToken: customToken || undefined
     });
     return json({
       invitation: result.invitation,
       url: new URL(`/invite/${result.token}`, url).toString()
     }, { status: 201 });
   } catch (cause) {
+    if (cause instanceof Error && cause.message === "That invite code is already in use.") {
+      return json({ message: cause.message }, { status: 409 });
+    }
     if (cause instanceof Error && cause.message === "Choose one or more existing groups.") {
       return json({ message: cause.message }, { status: 400 });
     }

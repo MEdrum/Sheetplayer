@@ -29,6 +29,7 @@
   let issuedCode = "";
   let groupName = "";
   let inviteName = "";
+  let customToken = "";
   let groups: Group[] = [];
   let shares: Share[] = [];
   let invitations: Invitation[] = [];
@@ -331,10 +332,12 @@
     generatedUrl = "";
     try {
       const result = await api<{ url: string }>("/api/admin/invitations", "POST", {
-        name: inviteName, groupIds: selectedGroups, accent, secondaryAccent, expiresIn, sessionDays: sessionDays ?? null
+        name: inviteName, groupIds: selectedGroups, accent, secondaryAccent, expiresIn, sessionDays: sessionDays ?? null,
+        customToken: customToken.trim() || undefined
       });
       generatedUrl = result.url;
       inviteName = "";
+      customToken = "";
       await refresh();
     } catch (error) {
       message = error instanceof Error ? error.message : "Could not create invitation.";
@@ -583,6 +586,11 @@
       <h2>Create invitation</h2>
       <form onsubmit={createInvitation}>
         <label>Invitation name <input bind:value={inviteName} maxlength="80" required /></label>
+        <label>Custom invite code (optional)
+          <input bind:value={customToken} maxlength="128" pattern="[A-Za-z0-9_\-]+" autocomplete="off"
+            autocapitalize="off" spellcheck="false" placeholder="Generate automatically" aria-describedby="invite-code-help" />
+        </label>
+        <small id="invite-code-help">Use letters, numbers, hyphens, or underscores.</small>
         <fieldset>
           <legend>Choirs this invitation can access</legend>
           {#each groups as group (group.id)}

@@ -1,10 +1,11 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { chmodSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import { parseMidiTrackAssignment, type MidiTrackAssignments } from "../midi-track-assignment";
 import { defaultVoiceGroupConfig, parseVoiceGroupConfig, type VoiceGroupConfig } from "../voice-groups";
+import { inviteCodePattern } from "../invite-code";
 
 const { DatabaseSync: SqliteDatabase } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -34,6 +35,7 @@ export interface Invitation {
 
 export interface NewInvitation {
   name: string;
+  customToken?: string;
   groupIds: string[];
   accent: string;
   secondaryAccent: string;
@@ -161,6 +163,10 @@ export class AccessStore {
       `);
     }
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS invitation_codes (
+        invitation_id TEXT PRIMARY KEY REFERENCES invitations(id) ON DELETE CASCADE,
+        encrypted_code BLOB NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS invitation_grants (
         profile TEXT NOT NULL, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
         invitation_id TEXT NOT NULL, added_at INTEGER NOT NULL, expires_at INTEGER,
@@ -461,13 +467,28 @@ export class AccessStore {
         input.groupIds.length !== new Set(input.groupIds).size) {
       throw new Error("Choose one or more existing groups.");
     }
+    if (input.customToken !== undefined && !inviteCodePattern.test(input.customToken)) {
+      throw new Error("Use 1–128 letters, numbers, hyphens, or underscores for the invite code.");
+    }
     const invitationId = id();
-    const inviteToken = this.invitationToken(invitationId);
-    this.db.prepare(`
-      INSERT INTO invitations (id, token_hash, name, group_ids, accent, secondary_accent, created_at, expires_at, session_days)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(invitationId, digest(inviteToken), input.name.trim(), JSON.stringify(input.groupIds),
-      input.accent, input.secondaryAccent, now, input.expiresAt, input.sessionDays ?? null);
+    const inviteToken = input.customToken ?? this.invitationToken(invitationId);
+    const encryptedCode = input.customToken === undefined ? null : this.encryptInvitationCode(inviteToken);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare(`
+        INSERT INTO invitations (id, token_hash, name, group_ids, accent, secondary_accent, created_at, expires_at, session_days)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(token_hash) DO NOTHING
+      `).run(invitationId, digest(inviteToken), input.name.trim(), JSON.stringify(input.groupIds),
+        input.accent, input.secondaryAccent, now, input.expiresAt, input.sessionDays ?? null);
+      if (!result.changes) throw new Error("That invite code is already in use.");
+      if (encryptedCode) {
+        this.db.prepare("INSERT INTO invitation_codes VALUES (?, ?)").run(invitationId, encryptedCode);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
     return {
       invitation: {
         id: invitationId, name: input.name.trim(), groups, accent: input.accent,
@@ -493,7 +514,7 @@ export class AccessStore {
     });
   }
 
-  private invitationToken(invitationId: string): string {
+  private invitationKey(): Buffer {
     if (!this.inviteKey) {
       try {
         this.inviteKey = readFileSync(this.inviteKeyPath);
@@ -510,20 +531,54 @@ export class AccessStore {
       }
     }
     if (this.inviteKey.length !== 32) throw new Error("Invalid invitation link key.");
-    return createHmac("sha256", this.inviteKey).update("sheetplayer invitation:" + invitationId).digest("base64url");
+    return this.inviteKey;
+  }
+
+  private invitationToken(invitationId: string): string {
+    return createHmac("sha256", this.invitationKey()).update("sheetplayer invitation:" + invitationId).digest("base64url");
+  }
+
+  private encryptInvitationCode(code: string): Buffer {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.invitationKey(), nonce);
+    const ciphertext = Buffer.concat([cipher.update(code, "utf8"), cipher.final()]);
+    return Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]);
   }
 
   invitationLink(invitationId: string): { exists: boolean; token?: string } {
-    const row = this.db.prepare("SELECT token_hash AS hash FROM invitations WHERE id = ?").get(invitationId);
+    const row = this.db.prepare(`
+      SELECT token_hash AS hash, encrypted_code AS encryptedCode FROM invitations
+      LEFT JOIN invitation_codes ON invitation_id = id WHERE id = ?
+    `).get(invitationId) as { hash: string; encryptedCode: Uint8Array | null } | undefined;
     if (!row) return { exists: false };
-    const token = this.invitationToken(invitationId);
+    let token: string;
+    if (row.encryptedCode) {
+      const encrypted = Buffer.from(row.encryptedCode);
+      try {
+        const cipher = createDecipheriv("aes-256-gcm", this.invitationKey(), encrypted.subarray(0, 12));
+        cipher.setAuthTag(encrypted.subarray(12, 28));
+        token = Buffer.concat([cipher.update(encrypted.subarray(28)), cipher.final()]).toString("utf8");
+      } catch {
+        return { exists: true };
+      }
+    } else {
+      token = this.invitationToken(invitationId);
+    }
     return { exists: true, token: row.hash === digest(token) ? token : undefined };
   }
 
   replaceInvitationLink(invitationId: string): string | undefined {
     const token = this.invitationToken(invitationId);
-    return this.db.prepare("UPDATE invitations SET token_hash = ? WHERE id = ?").run(digest(token), invitationId).changes
-      ? token : undefined;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare("UPDATE invitations SET token_hash = ? WHERE id = ?").run(digest(token), invitationId);
+      this.db.prepare("DELETE FROM invitation_codes WHERE invitation_id = ?").run(invitationId);
+      this.db.exec("COMMIT");
+      return result.changes ? token : undefined;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   reactivateInvitation(invitationId: string, now = Date.now()): boolean {

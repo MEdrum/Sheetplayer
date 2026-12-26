@@ -150,6 +150,25 @@ input[type="color"] { width: 2.5rem; height: 2.4rem; cursor: pointer; }
 .score-group { margin-top: 1rem; }
 .score-group h2 { margin: 0 0 .4rem; color: var(--muted); font: 600 .95rem/1.3 system-ui, sans-serif; }
 .invite-notice { padding: .65rem 1rem; background: var(--surface); color: var(--accent); text-align: center; }
+.invite-entry {
+  width: min(36rem, calc(100% - 2rem));
+  margin: 1rem auto;
+  padding: 1rem;
+  background: var(--surface);
+  border-radius: .75rem;
+}
+.invite-entry h2 { margin: 0; }
+.invite-entry form { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; }
+.invite-entry label { display: grid; flex: 1 1 14rem; gap: .3rem; }
+.invite-entry input {
+  min-width: 0;
+  min-height: 2.45rem;
+  padding: .4rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  background: var(--surface);
+  color: var(--text);
+}
 h1, h2, h3, p { margin: 0; }
 h1, h3 { font-size: 1rem; }
 h2 { font-family: Georgia, serif; font-size: clamp(1.5rem, 3.4vw, 2.75rem); font-weight: 500; overflow-wrap: anywhere; }

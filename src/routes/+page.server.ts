@@ -1,4 +1,5 @@
-import type { PageServerLoad } from "./$types";
+import type { Actions, PageServerLoad } from "./$types";
+import { invitationTokenFromInput, redeemInvitation } from "$lib/server/redeem-invitation";
 import { settingsStore } from "$lib/server/settings-instance";
 import { accessStore } from "$lib/server/access-instance";
 import { voiceGroupOptions } from "$lib/voice-groups";
@@ -25,10 +26,19 @@ export const load: PageServerLoad = async ({ locals, cookies, setHeaders }) => {
     }
   }
   return {
+    hasChoirAccess: accessStore().groupsForProfile(settingsStore().profile(locals.sessionId)).length > 0,
     initialSettings: await settingsStore().get(locals.sessionId),
     invitationTheme,
     invitationError,
     canAdmin: adminStatus(cookies).authenticated,
     voiceGroups: voiceGroupOptions(accessStore().getVoiceGroupConfig())
   };
+};
+
+export const actions: Actions = {
+  invite: async (event) => {
+    event.setHeaders({ "cache-control": "no-store" });
+    const input = (await event.request.formData()).get("code");
+    redeemInvitation(event, typeof input === "string" ? invitationTokenFromInput(input) : "");
+  }
 };

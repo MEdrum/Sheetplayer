@@ -4227,9 +4227,20 @@
     </header>
 
     {#if inviteNotice}
-      <p class="invite-notice" role="status">Welcome! Your invitation has granted access to its choir group.</p>
+      <p class="invite-notice" role="status">Welcome! You now have access to the choirs on your invitation.</p>
     {:else if data.invitationError}
       <p class="invite-notice" role="alert">That invitation is invalid, expired, or revoked.</p>
+    {/if}
+
+    {#if !data.hasChoirAccess}
+      <section class="invite-entry" aria-labelledby="invite-heading">
+        <h2 id="invite-heading">Join your choir</h2>
+        <p>Open the invite link you received, or enter your invite code here.</p>
+        <form method="POST" action="/?/invite">
+          <label>Invite code <input name="code" required autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+          <button type="submit">Join choir</button>
+        </form>
+      </section>
     {/if}
 
       <section class="preferences" aria-label="Settings" hidden={!settingsOpen}>

@@ -52,6 +52,28 @@ describe("shared score timing", () => {
 });
 
 describe("group invitations", () => {
+  it("recovers custom codes after restart and rejects duplicates", () => {
+    const { access, directory } = open();
+    const choir = access.createGroup("Choir");
+    const input = {
+      name: "Rehearsal", groupIds: [choir.id], accent: "#111111", secondaryAccent: "#eeeeee",
+      expiresAt: null, customToken: "Choir-Rehearsal"
+    };
+    const { invitation, token } = access.createInvitation(input);
+    expect(token).toBe(input.customToken);
+    expect(() => access.createInvitation(input)).toThrow("That invite code is already in use.");
+    const reopened = new AccessStore(directory);
+    try {
+      expect(reopened.invitationLink(invitation.id)).toEqual({ exists: true, token });
+      expect(reopened.acceptInvitation("visitor", token)).not.toBeNull();
+      expect(reopened.groupsForProfile("visitor")).toEqual([choir]);
+      const replacement = reopened.replaceInvitationLink(invitation.id);
+      expect(replacement).not.toBe(token);
+      expect(reopened.invitationLink(invitation.id)).toEqual({ exists: true, token: replacement });
+      expect(reopened.acceptInvitation("another-visitor", token)).toBeNull();
+    } finally { reopened.close(); }
+  });
+
   it("recovers new invite links after restart and reactivates without restoring revoked grants", () => {
     const { access, directory } = open();
     const choir = access.createGroup("Choir");
