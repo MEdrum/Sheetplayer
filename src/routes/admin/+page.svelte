@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import AccentColor from "$lib/components/AccentColor.svelte";
   import Icon from "$lib/components/Icon.svelte";
   import RevisionInfo from "$lib/components/RevisionInfo.svelte";
   import type { PageData } from "./$types";
@@ -51,6 +52,10 @@
   let shareUrl = "";
   let accent = "#7554a4";
   let secondaryAccent = "#d97755";
+  let primaryInvalid = false;
+  let secondaryInvalid = false;
+  let themeSelection = 0;
+  $: invalidColors = primaryInvalid || secondaryInvalid;
   let expiresIn = "week";
   let sessionDays: number | undefined;
   let generatedUrl = "";
@@ -297,7 +302,7 @@
   }
 
   function saveTheme() {
-    if (!themeName.trim()) return;
+    if (!themeName.trim() || invalidColors) return;
     void manageAccess(async () => {
       await api("/api/admin/invitation-themes", "POST", { name: themeName, accent, secondaryAccent });
       themeName = "";
@@ -327,6 +332,7 @@
 
   async function createInvitation(event: SubmitEvent) {
     event.preventDefault();
+    if (invalidColors) return;
     busy = true;
     message = "";
     generatedUrl = "";
@@ -604,14 +610,17 @@
           <legend>Invitation theme</legend>
           {#each themes as theme (theme.name)}
             <button class="theme-choice" type="button" aria-pressed={accent === theme.accent && secondaryAccent === theme.secondaryAccent}
-              onclick={() => { accent = theme.accent; secondaryAccent = theme.secondaryAccent; }}>
+              onclick={() => { accent = theme.accent; secondaryAccent = theme.secondaryAccent; themeSelection += 1; }}>
               <span class="swatch" aria-hidden="true" style:--primary={theme.accent} style:--secondary-color={theme.secondaryAccent}></span>{theme.name}
             </button>
           {/each}
-          <label>Primary color <input type="color" bind:value={accent} /></label>
-          <label>Secondary color <input type="color" bind:value={secondaryAccent} /></label>
+          {#key themeSelection}
+            <AccentColor label="Primary color" value={accent} bind:invalid={primaryInvalid} onColor={(color) => accent = color} />
+            <AccentColor label="Secondary color" value={secondaryAccent} bind:invalid={secondaryInvalid} onColor={(color) => secondaryAccent = color} />
+          {/key}
           <label>Theme name <input bind:value={themeName} maxlength="80" /></label>
-          <button type="button" disabled={busy || !themeName.trim()} onclick={saveTheme}>Save theme</button>
+          <button type="button" disabled={busy || invalidColors || !themeName.trim()} onclick={saveTheme}>Save theme</button>
+          {#if invalidColors}<small role="status">Enter six hex digits, with or without #.</small>{/if}
         </fieldset>
         <div class="row">
           <label>Access duration in days <input type="number" min="1" max="3650" placeholder="Indefinite" bind:value={sessionDays} /></label>
@@ -624,7 +633,7 @@
             </select>
           </label>
         </div>
-        <button disabled={busy || !groups.length}>Create reusable invite link</button>
+        <button disabled={busy || invalidColors || !groups.length}>Create reusable invite link</button>
       </form>
       {#if generatedUrl}
         <p class="generated"><a href={generatedUrl}>{generatedUrl}</a> <button type="button" onclick={() => copyLink(generatedUrl)}>Copy invitation link</button></p>
@@ -676,7 +685,7 @@
     min-height: 2.5rem; border: 1px solid #cbb99f; border-radius: .45rem; padding: .5rem; background: white; color: inherit;
   }
   input[type="password"] { width: 100%; }
-  input[type="color"] { width: 3rem; height: 2.5rem; }
+  fieldset :global(.accent-color input[type="color"]) { width: 3rem; height: 2.5rem; }
   button { min-height: 2.5rem; padding: .45rem .75rem; border: 1px solid #b19d82; border-radius: .45rem; background: white; color: inherit; cursor: pointer; }
   button[aria-pressed="true"] { background: #62428f; border-color: #62428f; color: white; }
   button:disabled { opacity: .6; cursor: default; }

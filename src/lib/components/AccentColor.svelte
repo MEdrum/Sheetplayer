@@ -2,8 +2,10 @@
   export let label: string;
   export let value: string;
   export let onColor: (color: string) => void;
+  export let invalid = false;
 
   let hex = value;
+  $: hex = value;
   $: invalid = !/^#?[\da-f]{6}$/i.test(hex.trim());
 
   function enterHex(text: string) {
