@@ -12,13 +12,9 @@
     gains: [GainNode, GainNode, GainNode];
   };
 
-  const variants = [
-    { id: "A", label: "A · Current warp" },
-    { id: "B", label: "B · Candidate" }
-  ] as const;
   const labels = { opening: "Opening", change: "Edited passage", ending: "Ending" };
   let sectionId = "change";
-  let variant: Variant = "A";
+  let recordingBlend = 0;
   let blend = 50;
   let playback: Playback | undefined;
   let loading = false;
@@ -50,9 +46,10 @@
 
   function mixLevels() {
     const reference = blend / 100;
+    const candidate = recordingBlend / 100;
     return [
-      variant === "A" ? 1 - reference : 0,
-      variant === "B" ? 1 - reference : 0,
+      (1 - reference) * (1 - candidate),
+      (1 - reference) * candidate,
       reference
     ];
   }
@@ -61,13 +58,14 @@
     if (!playback || !playing) return;
     const { gains, context } = playback;
     const values = mixLevels();
+    const now = context.currentTime;
     for (const [i, gain] of gains.entries()) {
-      gain.gain.setTargetAtTime(values[i], context.currentTime, .02);
+      gain.gain.setTargetAtTime(values[i], now, .02);
     }
   }
 
-  function chooseVariant(value: Variant) {
-    variant = value;
+  function chooseRecordingBlend(value: number) {
+    recordingBlend = value;
     updateMix();
   }
 
@@ -142,7 +140,7 @@
   {#if data.guide && section}
     <section class="panel" aria-labelledby="passage-heading">
       <h2 id="passage-heading">Compare with the score</h2>
-      <p class="meta">Switch between A and B during playback. Both use the same synthesized score reference.</p>
+      <p class="meta">Blend the recordings with the score, then move between A and B while the passage plays.</p>
 
       <div class="controls">
         <label class="section">
@@ -153,12 +151,6 @@
             {/each}
           </select>
         </label>
-        <div class="versions" role="group" aria-label="Recording version">
-          {#each variants as item}
-            <button type="button" class:selected={variant === item.id} aria-pressed={variant === item.id}
-              on:click={() => chooseVariant(item.id)}>{item.label}</button>
-          {/each}
-        </div>
         <label class="blend">
           <span>
             <span>Recording {100 - blend}%</span>
@@ -167,6 +159,15 @@
           <input type="range" min="0" max="100" value={blend} aria-label="Synthesized score blend"
             aria-valuetext={`Recording ${100 - blend}%, synthesized score ${blend}%`}
             on:input={(event) => chooseBlend(event.currentTarget.valueAsNumber)} />
+        </label>
+        <label class="blend">
+          <span>
+            <span>A · Current warp {100 - recordingBlend}%</span>
+            <span>B · Candidate {recordingBlend}%</span>
+          </span>
+          <input type="range" min="0" max="100" value={recordingBlend} aria-label="A/B recording blend"
+            aria-valuetext={`Current warp ${100 - recordingBlend}%, candidate ${recordingBlend}%`}
+            on:input={(event) => chooseRecordingBlend(event.currentTarget.valueAsNumber)} />
         </label>
         <div class="transport">
           <button type="button" class="primary" on:click={play} disabled={loading}>{playing ? "Replay passage" : "Play passage"}</button>
@@ -198,7 +199,7 @@
   .section, .blend { display: grid; gap: .4rem; font-size: .9rem; }
   .section select { width: 100%; }
   .blend > span { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .3rem .75rem; }
-  .versions, .transport { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
+  .transport { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
   .primary { background: var(--text); color: var(--surface); }
   .primary:hover:not(:disabled) { background: var(--text); color: var(--surface); opacity: .84; }
   .error { color: #b42332; }
