@@ -114,6 +114,8 @@ Shared MIDI and MuseScore sources are cached as compressed MusicXML with a finge
 
 Administrators with filesystem access can install a verified Google Drive lyric correction at `DATA_DIR/score-corrections/<score-id>/<original-source-sha256>.mxl`. The usual score route checks group access and serves the correction only for the matching original source fingerprint. Source change detection follows the normal share refresh schedule. Keep corrected files private and include them in data-volume backups. Cache eviction leaves them in place. To roll back a correction, move its file out of that path.
 
+An admin-only A/B audition is available at `/admin/warp-preview/<candidate>` when its data is installed under `DATA_DIR/warp-candidates/<candidate>`. It uses `preview-guide.json` with score-time sections and note events, plus paired `opening-A.m4a` through `ending-B.m4a` clips on the same score clock. Keep these assets in the data volume. Preview playback uses its own audio transport and does not apply the candidate to a recording.
+
 The server analyzes recordings in the background against the voice in the filename or the full score. Manual offsets take precedence for the original version. Saved analysis is tied to the source files and algorithm version. Docker includes FFmpeg for this step. For a native install, put FFmpeg on `PATH` or set `FFMPEG_BIN`.
 
 For a host installation, run `npm ci && npm run build` and start `node build` with the environment below. Set `HOST` and `PORT` to the desired bind address and port. Set up TLS at the reverse proxy and persist `DATA_DIR`.
