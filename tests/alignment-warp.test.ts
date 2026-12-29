@@ -155,6 +155,26 @@ it("improves a local timing error from the original playback offset", () => {
   expect(Math.abs(warpRecordingAt(alignment.warp!, 8) - stretch(8000) / 1000)).toBeLessThan(.25);
 });
 
+it("keeps steady playback when a short timing error would cause a sharp speed reversal", () => {
+  const notes = Array.from({ length: 48 }, (_, index) => ({
+    pitch: 55 + (index * 13 + Math.floor(index / 5)) % 27,
+    start: index * 500, end: index * 500 + 430
+  }));
+  const shift = (time: number) => time + 500 + Math.max(0, 850 - Math.abs(time - 7700) * 850 / 3000);
+  const observed = scoreFeatures(notes.map(({ pitch, start, end }) => ({
+    pitch, start: shift(start), end: shift(end)
+  })));
+  const alignment = compareRecordingWarp(scoreFeatures(notes), observed, true, 500);
+  expect(alignment.preferred).toBe("original");
+  expect(alignment.warp).not.toBeNull();
+  const map = alignment.warp!;
+  const rates = map.slice(1).map((right, index) => {
+    const left = map[index];
+    return (right.recording - left.recording) / (right.score - left.score);
+  });
+  expect(Math.max(...rates) - Math.min(...rates)).toBeLessThan(.23);
+});
+
 it("aligns phrase entrances after rests when sustained notes overlap at the original offset", () => {
   const notes = Array.from({ length: 10 }, (_, index) => ({
     pitch: 60 + (index * 7) % 17, start: index * 4000, end: index * 4000 + 3000

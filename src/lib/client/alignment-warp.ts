@@ -275,14 +275,16 @@ export function compareRecordingWarp(expected: PitchFeatures, observed: PitchFea
     const nearest = Math.round(bound / 40) * 40;
     if (Math.abs(bound - nearest) < 7) grid.delete(nearest);
   }
-  const phraseEdges = new Set(phraseBounds);
   const anchors = [...grid, ...phraseBounds, n].sort((a, b) => a - b);
-  let optimized = optimizeWarp(anchors, lag, null, similarity, active, checkFit, center.rate, phraseEdges);
+  const rests = anchors.slice(0, -1).map((start, index) => score.slice(start, anchors[index + 1]).every(
+    (frame) => frame.activity.length === 0
+  ));
+  let optimized = optimizeWarp(anchors, lag, null, similarity, active, checkFit, center.rate, rests);
   for (const width of [30, 80]) {
     const alignment = findWarpPath(n, m, center, width, similarity);
     if (!alignment) continue;
     const guide = smoothWarpPath(alignment.path, alignment.end, anchors);
-    const candidate = optimizeWarp(anchors, lag, guide, similarity, active, checkFit, center.rate, phraseEdges);
+    const candidate = optimizeWarp(anchors, lag, guide, similarity, active, checkFit, center.rate, rests);
     if (candidate.merit > optimized.merit) optimized = candidate;
     if (!alignment.touchesEdge && optimized.fit >= threshold) break;
   }
@@ -320,14 +322,14 @@ export function measureWarpFit(expected: PitchFeatures, observed: PitchFeatures,
 type FrameKnot = { x: number; y: number };
 const normalTempoChange = Math.log(1.05);
 const sharpTempoChange = Math.log(1.15);
-const sharpTempoWeight = 8;
+const tempoTransitionFrames = Math.round(.6 / frameSeconds);
 
 function tempoChangeCost(change: number, previousChange: number) {
   const beyondNormal = Math.max(0, Math.abs(change) - normalTempoChange);
   const beyondSharp = Math.max(0, Math.abs(change) - sharpTempoChange);
   const reversal = change * previousChange < 0
     ? Math.min(beyondNormal, Math.max(0, Math.abs(previousChange) - normalTempoChange)) : 0;
-  return 4 * (beyondNormal ** 2 + reversal ** 2) + sharpTempoWeight * beyondSharp ** 2;
+  return tempoTransitionFrames * (4 * beyondNormal ** 2 + 8 * reversal ** 2 + 8 * beyondSharp ** 2);
 }
 
 /**
@@ -336,7 +338,7 @@ function tempoChangeCost(change: number, previousChange: number) {
  */
 function optimizeWarp(anchors: number[], lag: number, guide: FrameKnot[] | null,
     similarity: (i: number, j: number) => number, active: boolean[],
-    checkFit: (frame: number) => boolean, steadyRate: number, phraseEdges: ReadonlySet<number>) {
+    checkFit: (frame: number) => boolean, steadyRate: number, rests: boolean[]) {
   const candidates = anchors.map((x, index) => {
     const baseline = x + lag;
     const proposed = guide?.[index].y;
@@ -349,6 +351,7 @@ function optimizeWarp(anchors: number[], lag: number, guide: FrameKnot[] | null,
     rate: 0, change: 0, changedAt: -Infinity }));
   for (let k = 1; k < anchors.length; k++) {
     const start = anchors[k - 1], end = anchors[k], duration = end - start;
+    const rest = rests[k - 1];
     const used = Array.from({ length: duration }, (_, i) => start + i).filter((frame) => active[frame]);
     const training = used.filter((frame) => !hold(frame));
     const baselineTraining = training.reduce((sum, i) => sum + similarity(i, i + lag), 0);
@@ -372,17 +375,17 @@ function optimizeWarp(anchors: number[], lag: number, guide: FrameKnot[] | null,
         // A small local fit gain does not justify a large change in tempo.
         // Offset-only playback stays a zero-penalty candidate.
         const deviation = Math.min(Math.abs(rate - steadyRate), Math.abs(rate - 1));
-        const change = prior.rate ? Math.log(rate / prior.rate) : 0;
+        const change = prior.rate && !rest ? Math.log(rate / prior.rate) : 0;
         const recent = start - prior.changedAt <= 60 ? prior.change : 0;
-        // A singer can shorten a rest or change articulation without changing the running tempo.
-        const transitionCost = phraseEdges.has(start) ? 0
-          : .125 * Math.min(duration, start - (anchors[k - 2] ?? start), 20) * tempoChangeCost(change, recent);
-        const merit = prior.merit + fit - duration * .4 * deviation ** 2 - transitionCost;
+        // Even a short sounded segment can produce an audible speed jump.
+        // Give the fit room to shorten or lengthen rests between phrases.
+        const transitionCost = tempoChangeCost(change, recent);
+        const merit = prior.merit + fit - duration * .55 * deviation ** 2 - transitionCost;
         const movement = prior.movement + Math.abs(right - end - lag);
         if (merit > best.merit + 1e-8 || (Math.abs(merit - best.merit) <= 1e-8 &&
             (totalSupport > best.training + 1e-8 || (Math.abs(totalSupport - best.training) <= 1e-8 && movement < best.movement)))) {
           const significant = Math.abs(change) > normalTempoChange;
-          best = { fit: total, merit, training: totalSupport, movement, rate,
+          best = { fit: total, merit, training: totalSupport, movement, rate: rest ? prior.rate : rate,
             change: significant ? change : recent, changedAt: significant ? start : prior.changedAt };
           parent[to] = from;
         }
