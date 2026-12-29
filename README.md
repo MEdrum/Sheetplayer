@@ -112,6 +112,8 @@ Share listings for Nextcloud and Google Drive are stored on disk and refreshed d
 
 Shared MIDI and MuseScore sources are cached as compressed MusicXML with a fingerprint of the original. WAV files are compressed to AAC, and M4A files are arranged for streaming when FFmpeg is available. The **Share cache** section in Admin reports usage and the largest files. An optional limit evicts PDFs first, then original recordings, processed recordings, and scores. The limit is off by default.
 
+Administrators with filesystem access can install a verified Google Drive lyric correction at `DATA_DIR/score-corrections/<score-id>/<original-source-sha256>.mxl`. The usual score route checks group access and serves the correction only for the matching original source fingerprint. Source change detection follows the normal share refresh schedule. Keep corrected files private and include them in data-volume backups. Cache eviction leaves them in place. To roll back a correction, move its file out of that path.
+
 The server analyzes recordings in the background against the voice in the filename or the full score. Manual offsets take precedence for the original version. Saved analysis is tied to the source files and algorithm version. Docker includes FFmpeg for this step. For a native install, put FFmpeg on `PATH` or set `FFMPEG_BIN`.
 
 For a host installation, run `npm ci && npm run build` and start `node build` with the environment below. Set `HOST` and `PORT` to the desired bind address and port. Set up TLS at the reverse proxy and persist `DATA_DIR`.

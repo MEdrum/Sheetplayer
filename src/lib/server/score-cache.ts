@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -135,10 +135,29 @@ export function scoreShareFile(score: Score) {
 export async function getMusicXml(score: Score, trackUsage = true): Promise<string> {
   if (!score.localPath) {
     const cached = await shareCache().get(scoreShareFile(score), trackUsage);
-    return decodeMusicXml(cached.bytes, cached.type.endsWith("+xml"));
+    const correction = score.driveFile && await readLyricCorrection(score.id, cached.sourceHash);
+    return correction || decodeMusicXml(cached.bytes, cached.type.endsWith("+xml"));
   }
   if (score.format === "mscz" || score.format === "midi") return getConversion(score, score.format);
   return decodeMusicXml(await downloadSource(score), score.format === "musicxml");
+}
+
+async function readLyricCorrection(scoreId: string, sourceHash: string | null): Promise<string | undefined> {
+  if (!/^[a-f0-9]{20}$/.test(scoreId) || !sourceHash || !/^[a-f0-9]{64}$/.test(sourceHash)) return;
+  const path = join(env.DATA_DIR ?? "./data", "score-corrections", scoreId, sourceHash + ".mxl");
+  try {
+    const file = await open(path, "r");
+    try {
+      if ((await file.stat()).size > xmlLimit) throw new Error("The score correction exceeds the size limit.");
+      return decodeMusicXml(await file.readFile(), false);
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn("Could not read lyric correction", { scoreId });
+    }
+  }
 }
 
 function decodeMusicXml(source: Buffer, plain: boolean) {

@@ -25,7 +25,7 @@ type Entry = {
   key: string; name: string; kind: CacheKind; firstSeen: number; used: number; changed: number;
   version: string | null; hash: string | null; filename: string | null; type: string | null; size: number; checked: number;
 };
-type CachedFile = { bytes: Buffer; type: string; tag: string };
+type CachedFile = { bytes: Buffer; type: string; tag: string; sourceHash: string | null };
 
 export class ShareFileCache {
   private db;
@@ -59,7 +59,12 @@ export class ShareFileCache {
   private async read(entry: Entry): Promise<CachedFile | undefined> {
     if (!entry.filename || !entry.type) return;
     try {
-      return { bytes: await readFile(join(this.directory, entry.filename)), type: entry.type, tag: '"' + entry.filename + '"' };
+      return {
+        bytes: await readFile(join(this.directory, entry.filename)),
+        type: entry.type,
+        tag: '"' + entry.filename + '"',
+        sourceHash: entry.hash
+      };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       this.db.prepare("UPDATE files SET filename=NULL,size=0 WHERE key=? AND filename=?").run(entry.key, entry.filename);
@@ -161,7 +166,7 @@ export class ShareFileCache {
     if (detectOnly && changed < now - shareRetentionMs) {
       this.db.prepare("UPDATE files SET hash=?, version=?, checked=? WHERE key=?").run(hash, file.version, now, file.key);
       // The background caller discards this result. A foreground read retries below if it needs the file.
-      return { bytes: original, type: "", tag: "" };
+      return { bytes: original, type: "", tag: "", sourceHash: hash };
     }
     const prepared = await file.prepare(original);
     const filename = randomUUID();
@@ -171,7 +176,7 @@ export class ShareFileCache {
       await rename(temporary, join(this.directory, filename));
     } catch (error) {
       if (!["ENOSPC", "EDQUOT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-      return { ...prepared, tag: '"' + createHash("sha256").update(prepared.bytes).digest("hex") + '"' };
+      return { ...prepared, tag: '"' + createHash("sha256").update(prepared.bytes).digest("hex") + '"', sourceHash: hash };
     } finally {
       await rm(temporary, { force: true });
     }
@@ -181,7 +186,7 @@ export class ShareFileCache {
     if (entry.filename) await rm(join(this.directory, entry.filename), { force: true });
     await file.discardLegacy?.();
     await this.trim();
-    return { ...prepared, tag: '"' + filename + '"' };
+    return { ...prepared, tag: '"' + filename + '"', sourceHash: hash };
   }
 
   stats() {
